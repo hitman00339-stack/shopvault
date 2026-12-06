@@ -23,8 +23,14 @@ import {
 import type { MediatorProfile, MediatorStatus } from '../../data/mediator';
 import { fetchMediators, updateMediatorStatus } from '../../lib/api';
 
-type UserFilter = 'All' | UserStanding;
-const FILTERS: UserFilter[] = ['All', 'Active', 'Suspended', 'Pending'];
+type UserFilter = 'All' | 'Pending Mediators' | UserStanding;
+const FILTERS: UserFilter[] = [
+  'All',
+  'Pending Mediators',
+  'Active',
+  'Suspended',
+  'Pending',
+];
 
 function standingTone(status: UserStanding): ChipTone {
   switch (status) {
@@ -287,12 +293,64 @@ export function UsersPage() {
                 className="rounded-full"
                 onClick={() => setFilter(f)}
               >
-                {f}
+                {f === 'Pending Mediators'
+                  ? `Pending Mediators (${pendingMediators.length})`
+                  : f}
               </Button>
             ))}
           </div>
 
-          {visibleUsers.length === 0 ? (
+          {filter === 'Pending Mediators' ? (
+            pendingMediators.length === 0 ? (
+              <EmptyState
+                title="No pending mediator applications"
+                description="When members apply to become a mediator from their profile, their request appears here for approval."
+                action={{ label: 'Show all users', onClick: () => setFilter('All') }}
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {pendingMediators.map((med) => (
+                  <Card key={med.id} className="flex flex-col gap-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar name={med.name} size="md" />
+                        <div className="flex flex-col min-w-0">
+                          <span className="sv-body font-semibold text-ink truncate">
+                            {med.name}
+                          </span>
+                          <span className="sv-label text-ink-secondary truncate">
+                            {med.email}
+                          </span>
+                        </div>
+                      </div>
+                      <Chip tone={mediatorTone(med.status)}>Pending</Chip>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-2 border-t border-line">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        fullWidth
+                        leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                        onClick={() => handleMediatorDecision(med, 'approved')}
+                      >
+                        Approve
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        fullWidth
+                        leftIcon={<XCircle className="w-4 h-4" />}
+                        onClick={() => handleMediatorDecision(med, 'rejected')}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )
+          ) : visibleUsers.length === 0 ? (
             <EmptyState
               title={`No ${filter.toLowerCase()} accounts`}
               description="No user or mediator accounts match the selected standing filter."

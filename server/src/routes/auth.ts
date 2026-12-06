@@ -422,7 +422,16 @@ router.get('/me', authenticate, async (req: AuthenticatedRequest, res: Response)
 router.get('/mediators', async (_req, res: Response): Promise<void> => {
   try {
     const mediators = await prisma.user.findMany({
-      where: { role: 'mediator' },
+      where: {
+        OR: [
+          { role: 'mediator' },
+          {
+            mediatorStatus: {
+              in: ['pending', 'PENDING', 'approved', 'APPROVED', 'rejected', 'REJECTED'],
+            },
+          },
+        ],
+      },
       orderBy: { joinedAt: 'desc' },
     });
     res.json(
@@ -430,7 +439,12 @@ router.get('/mediators', async (_req, res: Response): Promise<void> => {
         id: m.id,
         name: m.name,
         email: m.email,
-        status: (m.mediatorStatus ?? 'pending') as 'pending' | 'approved' | 'rejected',
+        status: ((m.mediatorStatus ?? 'pending').toLowerCase() === 'none'
+          ? 'pending'
+          : (m.mediatorStatus ?? 'pending').toLowerCase()) as
+          | 'pending'
+          | 'approved'
+          | 'rejected',
         joinedAt: m.joinedAt.toISOString(),
         trustScore: m.trustScore,
       })),
@@ -449,21 +463,25 @@ router.patch(
     try {
       const id = String(req.params.id);
       const { status } = req.body as { status?: string };
-      if (!status || !['pending', 'approved', 'rejected'].includes(status)) {
+      const normalized = (status ?? '').trim().toLowerCase();
+      if (!['pending', 'approved', 'rejected'].includes(normalized)) {
         res.status(400).json({ error: 'Invalid mediator status.' });
         return;
       }
 
       const updated = await prisma.user.update({
         where: { id },
-        data: { mediatorStatus: status },
+        data: {
+          mediatorStatus: normalized,
+          ...(normalized === 'approved' ? { role: 'mediator' } : {}),
+        },
       });
 
       res.json({
         id: updated.id,
         name: updated.name,
         email: updated.email,
-        status: updated.mediatorStatus,
+        status: (updated.mediatorStatus ?? 'pending').toLowerCase(),
         joinedAt: updated.joinedAt.toISOString(),
         trustScore: updated.trustScore,
       });

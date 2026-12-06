@@ -151,6 +151,28 @@ const INITIAL_PRODUCTS = [
   },
 ];
 
+export async function ensureAdminExists(): Promise<void> {
+  const existing = await prisma.user.findUnique({
+    where: { email: 'admin@shapvault.com' },
+  });
+  if (!existing) {
+    const adminPassword = await bcrypt.hash('shapvault123', 10);
+    await prisma.user.create({
+      data: {
+        name: 'ShopVault Admin',
+        email: 'admin@shapvault.com',
+        password: adminPassword,
+        role: 'admin',
+        mediatorStatus: 'NONE',
+        isVerified: true,
+        phone: '9999999999',
+        trustScore: 100,
+      },
+    });
+    console.log('Admin account ensured: admin@shapvault.com');
+  }
+}
+
 export async function seedIfEmpty(): Promise<void> {
   const userCount = await prisma.user.count();
   if (userCount === 0) {

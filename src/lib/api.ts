@@ -24,7 +24,7 @@ export interface AuthSession {
   email: string;
   role: AuthRole;
   mediatorId?: string;
-  mediatorStatus?: MediatorStatus | null;
+  mediatorStatus?: 'NONE' | 'none' | MediatorStatus | null;
   phone?: string;
   isVerified?: boolean;
   bankName?: string;
@@ -348,6 +348,18 @@ export async function updateBankDetails(input: {
   });
   saveSession(data.user);
   return data.user;
+}
+
+export async function applyToBecomeMediator(): Promise<{
+  message: string;
+  user: AuthSession;
+}> {
+  const data = await apiClient<{ message: string; user: AuthSession }>(
+    '/api/users/apply-mediator',
+    { method: 'POST' },
+  );
+  saveSession(data.user);
+  return data;
 }
 
 export async function fetchMediators(): Promise<MediatorProfile[]> {

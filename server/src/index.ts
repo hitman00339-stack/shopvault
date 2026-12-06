@@ -10,7 +10,7 @@ import productsRouter from './routes/products';
 import brandsRouter from './routes/brands';
 import ordersRouter from './routes/orders';
 import usersRouter from './routes/users';
-import { seedIfEmpty } from './seed';
+import { ensureAdminExists, seedIfEmpty } from './seed';
 
 dotenv.config();
 
@@ -55,7 +55,9 @@ app.use((req, res) => {
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`ShopVault API listening on port ${PORT}`);
-  seedIfEmpty().catch((err) => {
-    console.error('Seed check error:', err);
-  });
+  ensureAdminExists()
+    .then(() => seedIfEmpty())
+    .catch((err) => {
+      console.error('Startup seed/admin check error:', err);
+    });
 });

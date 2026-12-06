@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Landmark } from 'lucide-react';
+import { Landmark, ShieldCheck } from 'lucide-react';
 import { AppShell, type PortalVariant } from '../../components/layout/AppShell';
 import { Avatar, Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { useTheme } from '../../lib/theme';
 import {
+  applyToBecomeMediator,
   fetchCurrentUser,
   fetchMediatorOrders,
   fetchUserOrders,
@@ -28,6 +29,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   const [accountNumber, setAccountNumber] = useState(session?.accountNumber ?? '');
   const [ifscCode, setIfscCode] = useState(session?.ifscCode ?? '');
   const [savingBank, setSavingBank] = useState(false);
+  const [applyingMediator, setApplyingMediator] = useState(false);
   const [bankError, setBankError] = useState<string | undefined>();
   const [toast, setToast] = useState<string | null>(null);
 
@@ -79,7 +81,33 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
     }
   };
 
+  const handleApplyMediator = async () => {
+    setApplyingMediator(true);
+    try {
+      const res = await applyToBecomeMediator();
+      setSession(res.user);
+      setToast(res.message);
+    } catch (err) {
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to submit mediator application.',
+      );
+    } finally {
+      setApplyingMediator(false);
+    }
+  };
+
   const displayName = session?.name ?? 'ShopVault Member';
+  const normalizedMediatorStatus = (
+    session?.mediatorStatus ?? 'NONE'
+  ).toUpperCase();
+  const isVerifiedMediator =
+    session?.role === 'mediator' &&
+    (normalizedMediatorStatus === 'APPROVED' ||
+      normalizedMediatorStatus === 'NONE');
+  const isPendingMediator = normalizedMediatorStatus === 'PENDING';
+  const isRejectedMediator = normalizedMediatorStatus === 'REJECTED';
 
   return (
     <AppShell variant={variant} title="Profile & Bank Details">
@@ -90,6 +118,47 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
             Account summary, payout bank details, saved drops, and appearance preferences.
           </p>
         </header>
+
+        {/* Upgrade to Mediator */}
+        <Card className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <ShieldCheck
+              className="w-5 h-5 text-accent shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="sv-h2 text-ink">Upgrade to Mediator</h2>
+                {isVerifiedMediator && (
+                  <Chip tone="success">Verified Mediator</Chip>
+                )}
+                {isPendingMediator && <Chip tone="warning">Pending</Chip>}
+                {isRejectedMediator && <Chip tone="danger">Rejected</Chip>}
+              </div>
+              <p className="sv-label text-ink-secondary m-0">
+                {isVerifiedMediator
+                  ? 'You have full Mediator access to verify deals and place orders for customers.'
+                  : isPendingMediator
+                    ? 'Your application is under review by an Admin.'
+                    : isRejectedMediator
+                      ? 'Your previous application was declined. You may re-apply after updating your profile.'
+                      : 'Earn commissions by verifying deals and placing orders for customers.'}
+              </p>
+            </div>
+          </div>
+
+          {!isVerifiedMediator && !isPendingMediator && (
+            <Button
+              variant="primary"
+              size="md"
+              loading={applyingMediator}
+              onClick={handleApplyMediator}
+              className="shrink-0"
+            >
+              {applyingMediator ? 'Applying...' : 'Apply Now'}
+            </Button>
+          )}
+        </Card>
 
         <Card className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
