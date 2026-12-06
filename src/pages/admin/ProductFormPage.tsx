@@ -478,7 +478,7 @@ export function ProductFormPage() {
               <Input
                 size="lg"
                 type="number"
-                label="ShapVault offer price"
+                label="ShopVault offer price"
                 leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
                 value={offerPrice}
                 onChange={(e) => setOfferPrice(e.target.value)}

@@ -21,7 +21,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { Avatar } from '../ui';
+import { Avatar, Logo } from '../ui';
 import { loadSession } from '../../lib/api';
 import { useTheme } from '../../lib/theme';
 
@@ -236,12 +236,9 @@ export function AppShell({ variant, children }: AppShellProps) {
           <Link
             to="/"
             className="flex items-center gap-3 text-inherit no-underline min-w-0"
-            aria-label="ShapVault home"
+            aria-label="ShopVault home"
           >
-            <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
-              SV
-            </span>
-            {!railCollapsed && <span className="sv-h2 truncate">ShapVault</span>}
+            <Logo size="md" />
           </Link>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -359,16 +356,14 @@ export function AppShell({ variant, children }: AppShellProps) {
 
       {/* Main Column */}
       <div className="flex flex-col flex-1 min-w-0">
-        {/* Mobile (<768) Sticky Glass Top Bar: ShapVault left, search + theme right */}
+        {/* Mobile (<768) Sticky Glass Top Bar: ShopVault left, search + theme right */}
         <header className="sv-mobile-topbar sv-glass">
           <Link
             to="/"
             className="sv-tap-link gap-2 min-w-0 no-underline text-ink"
+            aria-label="ShopVault home"
           >
-            <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
-              SV
-            </span>
-            <span className="sv-h2 text-ink truncate">ShapVault</span>
+            <Logo size="sm" />
           </Link>
 
           <div className="flex items-center gap-2 shrink-0">

@@ -863,3 +863,32 @@
   background-color: var(--ink-tertiary);
   margin: 0 auto var(--space-16);
 }
+
+/* Official ShopVault Logo */
+.sv-logo {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.sv-logo-sm {
+  height: 28px;
+}
+
+.sv-logo-md {
+  height: 36px;
+}
+
+.sv-logo-lg {
+  height: 56px;
+}
+
+[data-theme="dark"] .sv-logo,
+.sv-auth-brand-panel .sv-logo {
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--r-md);
+  background-color: rgba(255, 255, 255, 0.94);
+}
+

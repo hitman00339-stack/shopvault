@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Lock, Moon, ShieldCheck, Sun, Zap } from 'lucide-react';
-import { Button, Input } from '../components/ui';
+import { Button, Input, Logo } from '../components/ui';
 import { signupUser } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
@@ -64,17 +64,15 @@ export function SignupPage() {
   return (
     <div className="sv-auth-split">
       {/* Left Brand Panel (Desktop >= 1024px) */}
-      <aside className="sv-auth-brand-panel" aria-label="ShapVault highlights">
+      <aside className="sv-auth-brand-panel" aria-label="ShopVault highlights">
         <div className="sv-auth-brand-glow" aria-hidden="true" />
 
         <Link
           to="/"
           className="relative z-10 inline-flex items-center gap-3 no-underline text-inherit self-start"
+          aria-label="ShopVault home"
         >
-          <span className="sv-avatar sv-avatar--md" aria-hidden="true">
-            SV
-          </span>
-          <span className="sv-h2">ShapVault</span>
+          <Logo size="lg" />
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
@@ -83,7 +81,7 @@ export function SignupPage() {
             Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Unlock verified member pricing on Amazon and Flipkart drops, or apply to verify claims as a ShapVault Mediator.
+            Unlock verified member pricing on Amazon and Flipkart drops, or apply to verify claims as a ShopVault Mediator.
           </p>
         </div>
 
@@ -126,11 +124,9 @@ export function SignupPage() {
             <Link
               to="/"
               className="sv-tap-link gap-3 min-w-0 no-underline text-ink"
+              aria-label="ShopVault home"
             >
-              <span className="sv-avatar sv-avatar--sm" aria-hidden="true">
-                SV
-              </span>
-              <span className="sv-h2 text-ink truncate">ShapVault</span>
+              <Logo size="sm" />
             </Link>
             <button
               type="button"

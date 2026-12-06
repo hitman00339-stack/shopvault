@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 're
 import { Link } from 'react-router-dom';
 import { ChevronRight, Lock, Moon, Search, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
-import { Button, Card, EmptyState, Skeleton, Toast } from '../components/ui';
+import { Button, Card, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
 import type { Brand, Product } from '../data/products';
 import { fetchBrands, fetchProducts } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
@@ -85,13 +85,9 @@ export function LandingPage() {
           <Link
             to="/"
             className="sv-tap-link gap-2 sm:gap-3 min-w-0 no-underline text-ink"
+            aria-label="ShopVault home"
           >
-            <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
-              SV
-            </span>
-            <span className="sv-h2 text-ink truncate hidden min-[380px]:inline">
-              ShapVault
-            </span>
+            <Logo size="md" />
           </Link>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -128,7 +124,7 @@ export function LandingPage() {
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10 flex flex-col gap-8 sm:gap-12">
         {/* Hero Section */}
         <section
-          aria-label="ShapVault hero"
+          aria-label="ShopVault hero"
           className="sv-landing-hero sv-page-enter"
         >
           <div className="sv-hero-glow-center" aria-hidden="true" />

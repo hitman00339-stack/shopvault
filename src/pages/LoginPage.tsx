@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Lock, Moon, ShieldCheck, Sun, Zap } from 'lucide-react';
-import { Button, Chip, Input } from '../components/ui';
+import { Button, Chip, Input, Logo } from '../components/ui';
 import type { MediatorProfile } from '../data/mediator';
 import { fetchMediators, loginUser, type AuthRole } from '../lib/api';
 import { useTheme } from '../lib/theme';
@@ -83,17 +83,15 @@ export function LoginPage() {
   return (
     <div className="sv-auth-split">
       {/* Left Brand Panel (Desktop >= 1024px) */}
-      <aside className="sv-auth-brand-panel" aria-label="ShapVault highlights">
+      <aside className="sv-auth-brand-panel" aria-label="ShopVault highlights">
         <div className="sv-auth-brand-glow" aria-hidden="true" />
 
         <Link
           to="/"
           className="relative z-10 inline-flex items-center gap-3 no-underline text-inherit self-start"
+          aria-label="ShopVault home"
         >
-          <span className="sv-avatar sv-avatar--md" aria-hidden="true">
-            SV
-          </span>
-          <span className="sv-h2">ShapVault</span>
+          <Logo size="lg" />
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
@@ -145,11 +143,9 @@ export function LoginPage() {
             <Link
               to="/"
               className="sv-tap-link gap-3 min-w-0 no-underline text-ink"
+              aria-label="ShopVault home"
             >
-              <span className="sv-avatar sv-avatar--sm" aria-hidden="true">
-                SV
-              </span>
-              <span className="sv-h2 text-ink truncate">ShapVault</span>
+              <Logo size="sm" />
             </Link>
             <button
               type="button"
@@ -191,7 +187,7 @@ export function LoginPage() {
             <header className="flex flex-col gap-2">
               <h2 className="sv-h1 text-ink">Sign in</h2>
               <p className="sv-label text-ink-secondary m-0">
-                Access your ShapVault shopper, mediator, or admin workspace.
+                Access your ShopVault shopper, mediator, or admin workspace.
               </p>
             </header>
 
@@ -309,7 +305,7 @@ export function LoginPage() {
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
-              <span className="sv-label text-ink-secondary">New to ShapVault?</span>
+              <span className="sv-label text-ink-secondary">New to ShopVault?</span>
               <Link
                 to="/signup"
                 className="sv-tap-link sv-label font-semibold text-accent no-underline"

@@ -6,6 +6,7 @@ export { Chip, type ChipProps, type ChipTone } from './Chip';
 export { ConfirmSheet, type ConfirmSheetProps } from './ConfirmSheet';
 export { EmptyState, type EmptyStateAction, type EmptyStateProps } from './EmptyState';
 export { Input, type InputProps, type InputSize } from './Input';
+export { Logo, type LogoProps, type LogoSize } from './Logo';
 export { Skeleton, type SkeletonProps, type SkeletonVariant } from './Skeleton';
 export { Table, type TableColumn, type TableProps } from './Table';
 export { Toast, type ToastProps } from './Toast';

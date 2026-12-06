@@ -28,7 +28,7 @@ export function ProfilePage() {
     };
   }, []);
 
-  const displayName = session?.name ?? 'ShapVault Member';
+  const displayName = session?.name ?? 'ShopVault Member';
 
   return (
     <AppShell variant="user" title="Profile">

@@ -307,7 +307,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         <header className="flex flex-col gap-1">
           <h1 className="sv-h1 text-ink">Available Deals</h1>
           <p className="sv-body text-ink-secondary m-0">
-            Curated Amazon and Flipkart offers with verified ShapVault pricing.
+            Curated Amazon and Flipkart offers with verified ShopVault pricing.
           </p>
         </header>
 

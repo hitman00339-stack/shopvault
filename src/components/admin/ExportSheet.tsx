@@ -155,7 +155,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const handleDownloadPdf = () => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     doc.setFontSize(16);
-    doc.text('ShapVault — Verified Order Export', 40, 42);
+    doc.text('ShopVault — Verified Order Export', 40, 42);
 
     doc.setFontSize(10);
     const brandLabel =
