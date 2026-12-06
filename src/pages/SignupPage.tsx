@@ -11,12 +11,12 @@ import {
   Sun,
   Zap,
 } from 'lucide-react';
-import { Button, Input, Logo } from '../components/ui';
+import { Button, Input, Logo, OtpInput } from '../components/ui';
 import { sendOtp, setAccountPassword, verifyOtp } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const SIGNUP_ROLES: Array<'mediator' | 'user'> = ['mediator', 'user'];
+const SIGNUP_ROLES: Array<'mediator' | 'user'> = ['user', 'mediator'];
 const OTP_METHODS: Array<'email' | 'voice'> = ['email', 'voice'];
 
 type SignupStep = 'details' | 'otp' | 'password';
@@ -25,7 +25,7 @@ export function SignupPage() {
   const navigate = useNavigate();
   const { theme, toggle } = useTheme();
   const [step, setStep] = useState<SignupStep>('details');
-  const [role, setRole] = useState<'mediator' | 'user'>('mediator');
+  const [role, setRole] = useState<'mediator' | 'user'>('user');
   const [method, setMethod] = useState<'email' | 'voice'>('email');
 
   const [name, setName] = useState('');
@@ -92,6 +92,7 @@ export function SignupPage() {
         type: 'signup',
       });
       setStatusNote(res.message);
+      setOtp('');
       setSubmitted(false);
       setStep('otp');
     } catch (err) {
@@ -150,13 +151,14 @@ export function SignupPage() {
       {/* Left Brand Panel (Desktop >= 1024px) */}
       <aside className="sv-auth-brand-panel" aria-label="ShopVault highlights">
         <div className="sv-auth-brand-glow" aria-hidden="true" />
+        <div className="sv-auth-brand-glow-secondary" aria-hidden="true" />
 
         <Link
           to="/"
           className="relative z-10 inline-flex items-center gap-3 no-underline text-inherit self-start"
           aria-label="ShopVault home"
         >
-          <Logo size="lg" />
+          <Logo size="xl" />
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
@@ -165,7 +167,7 @@ export function SignupPage() {
             Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Unlock verified member pricing on Amazon and Flipkart drops, or apply to verify claims as a ShopVault Mediator.
+            Unlock verified member pricing on curated drops, or verify claims cleanly as a ShopVault Mediator.
           </p>
         </div>
 
@@ -247,43 +249,36 @@ export function SignupPage() {
           </button>
         </div>
 
-        <main className="flex-1 flex items-center justify-center px-6 py-8 sm:px-12">
-          <div className="w-full max-w-md flex flex-col gap-6 sv-page-enter">
+        <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-8">
+          <div className="w-full max-w-md sv-auth-card flex flex-col gap-6 sv-page-enter">
             <header className="flex flex-col gap-2">
               <span className="sv-micro text-accent">
                 {step === 'details'
-                  ? 'STEP 1 OF 3 · ACCOUNT DETAILS'
+                  ? 'STEP 1 OF 3 · DETAILS'
                   : step === 'otp'
-                    ? 'STEP 2 OF 3 · VERIFY OTP'
-                    : 'STEP 3 OF 3 · SET PASSWORD'}
+                    ? 'STEP 2 OF 3 · VERIFICATION'
+                    : 'STEP 3 OF 3 · SECURITY'}
               </span>
-              <h2 className="sv-h1 text-ink">
+              <h2 className="sv-display font-bold text-ink">
                 {step === 'details'
                   ? 'Create account'
                   : step === 'otp'
-                    ? 'Enter verification code'
-                    : 'Secure your account'}
+                    ? 'Verify code'
+                    : 'Set password'}
               </h2>
-              <p className="sv-label text-ink-secondary m-0">
+              <p className="sv-body text-ink-secondary m-0">
                 {step === 'details'
-                  ? 'Sign up as a Mediator for Admin verification or join as a Member.'
+                  ? 'Get started with instant OTP verification.'
                   : step === 'otp'
                     ? (statusNote ?? 'Enter the 6-digit code we just sent you.')
-                    : 'Create a password to finish setting up your ShopVault account.'}
+                    : 'Create a password to finish setting up your account.'}
               </p>
             </header>
 
             {step === 'details' && (
               <>
                 <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="sv-micro text-ink-secondary">Account type</span>
-                    <span className="sv-micro text-accent">
-                      {role === 'mediator'
-                        ? 'Requires Admin approval'
-                        : 'Instant shop access'}
-                    </span>
-                  </div>
+                  <span className="sv-micro text-ink-secondary">Account type</span>
                   <div
                     role="group"
                     aria-label="Account type"
@@ -309,7 +304,7 @@ export function SignupPage() {
                             selected ? 'sv-segmented-option--active' : ''
                           }`.trim()}
                         >
-                          {r === 'mediator' ? 'Mediator' : 'Member'}
+                          {r === 'user' ? 'Member' : 'Mediator'}
                         </button>
                       );
                     })}
@@ -368,7 +363,7 @@ export function SignupPage() {
                     label="Full Name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Aarav Sharma"
+                    placeholder="Enter your full name"
                     error={nameError}
                     required
                   />
@@ -379,7 +374,7 @@ export function SignupPage() {
                     label="Email address"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="aarav@example.com"
+                    placeholder="name@example.com"
                     error={emailError}
                     required
                   />
@@ -389,7 +384,7 @@ export function SignupPage() {
                     type="tel"
                     label={
                       method === 'voice'
-                        ? 'Phone Number (for Voice Call OTP) *'
+                        ? 'Phone Number *'
                         : 'Phone Number'
                     }
                     value={phone}
@@ -405,7 +400,7 @@ export function SignupPage() {
                     size="lg"
                     fullWidth
                     disabled={submitting}
-                    className="sv-btn-lift mt-1"
+                    className="sv-btn-lift mt-2"
                     rightIcon={<ArrowRight className="w-4 h-4" />}
                   >
                     {submitting ? 'Sending OTP...' : 'Send OTP'}
@@ -418,19 +413,14 @@ export function SignupPage() {
               <form
                 onSubmit={handleVerifyOtp}
                 noValidate
-                className="flex flex-col gap-4"
+                className="flex flex-col gap-5"
               >
-                <Input
-                  size="lg"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  label="6-digit OTP Code"
+                <OtpInput
+                  label="6-digit OTP code"
                   value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
+                  onChange={setOtp}
                   error={otpError ?? apiError}
-                  required
+                  disabled={submitting}
                 />
 
                 <Button
@@ -442,7 +432,7 @@ export function SignupPage() {
                   className="sv-btn-lift"
                   rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
-                  {submitting ? 'Verifying...' : 'Verify OTP'}
+                  {submitting ? 'Verifying...' : 'Verify'}
                 </Button>
 
                 <div className="flex items-center justify-between gap-2">
@@ -490,7 +480,7 @@ export function SignupPage() {
                 <Input
                   size="lg"
                   type="password"
-                  label="Set Password"
+                  label="Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
@@ -504,7 +494,7 @@ export function SignupPage() {
                   size="lg"
                   fullWidth
                   disabled={submitting}
-                  className="sv-btn-lift"
+                  className="sv-btn-lift mt-2"
                   rightIcon={<ArrowRight className="w-4 h-4" />}
                 >
                   {submitting
@@ -514,7 +504,7 @@ export function SignupPage() {
               </form>
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
+            <div className="flex items-center justify-between gap-2 pt-4 border-t border-line">
               <span className="sv-label text-ink-secondary">Already registered?</span>
               <Link
                 to="/login"

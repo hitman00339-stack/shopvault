@@ -1,4 +1,4 @@
-export type LogoSize = 'sm' | 'md' | 'lg';
+export type LogoSize = 'sm' | 'md' | 'lg' | 'xl';
 
 export interface LogoProps {
   size?: LogoSize;

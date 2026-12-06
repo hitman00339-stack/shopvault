@@ -915,6 +915,10 @@
   height: 56px;
 }
 
+.sv-logo-xl {
+  height: 68px;
+}
+
 [data-theme="dark"] .sv-logo,
 .sv-auth-brand-panel .sv-logo {
   padding: var(--space-4) var(--space-12);
