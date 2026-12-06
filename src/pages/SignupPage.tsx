@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   CheckCircle2,
+  Clock,
   Lock,
   Mail,
   Moon,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Button, Input, Logo, OtpInput } from '../components/ui';
 import { sendOtp, setAccountPassword, verifyOtp } from '../lib/api';
+import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -37,7 +39,21 @@ export function SignupPage() {
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [statusNote, setStatusNote] = useState<string | undefined>();
+  const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
   const [apiError, setApiError] = useState<string | undefined>();
+
+  const applyCaughtError = (err: unknown, fallback: string) => {
+    if (
+      err instanceof ServerWakeUpError ||
+      (err instanceof Error && err.message === SERVER_WAKEUP_MESSAGE)
+    ) {
+      setApiError(undefined);
+      setWakeUpNotice(err.message);
+      return;
+    }
+    setWakeUpNotice(undefined);
+    setApiError(err instanceof Error ? err.message : fallback);
+  };
 
   const cleanPhoneDigits = phone.replace(/\D/g, '');
 
@@ -72,6 +88,7 @@ export function SignupPage() {
     e.preventDefault();
     setSubmitted(true);
     setApiError(undefined);
+    setWakeUpNotice(undefined);
 
     if (
       name.trim().length < 2 ||
@@ -96,9 +113,7 @@ export function SignupPage() {
       setSubmitted(false);
       setStep('otp');
     } catch (err) {
-      setApiError(
-        err instanceof Error ? err.message : 'Unable to send OTP code.',
-      );
+      applyCaughtError(err, 'Unable to send OTP code.');
     } finally {
       setSubmitting(false);
     }
@@ -108,6 +123,7 @@ export function SignupPage() {
     e.preventDefault();
     setSubmitted(true);
     setApiError(undefined);
+    setWakeUpNotice(undefined);
     if (otp.trim().length !== 6) return;
 
     setSubmitting(true);
@@ -116,9 +132,7 @@ export function SignupPage() {
       setSubmitted(false);
       setStep('password');
     } catch (err) {
-      setApiError(
-        err instanceof Error ? err.message : 'Invalid or expired OTP code.',
-      );
+      applyCaughtError(err, 'Invalid or expired OTP code.');
     } finally {
       setSubmitting(false);
     }
@@ -128,6 +142,7 @@ export function SignupPage() {
     e.preventDefault();
     setSubmitted(true);
     setApiError(undefined);
+    setWakeUpNotice(undefined);
     if (password.length < 6) return;
 
     setSubmitting(true);
@@ -135,9 +150,7 @@ export function SignupPage() {
       const session = await setAccountPassword({ email, password });
       navigate(session.role === 'mediator' ? '/mediator/queue' : '/user');
     } catch (err) {
-      setApiError(
-        err instanceof Error ? err.message : 'Failed to save password.',
-      );
+      applyCaughtError(err, 'Failed to save password.');
     } finally {
       setSubmitting(false);
     }
@@ -155,10 +168,12 @@ export function SignupPage() {
 
         <Link
           to="/"
-          className="relative z-10 inline-flex items-center gap-3 no-underline text-inherit self-start"
+          className="relative z-10 inline-flex items-center no-underline text-inherit self-start"
           aria-label="ShopVault home"
         >
-          <Logo size="xl" />
+          <span className="sv-auth-logo-glass">
+            <Logo size="xl" />
+          </span>
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
@@ -274,6 +289,13 @@ export function SignupPage() {
                     : 'Create a password to finish setting up your account.'}
               </p>
             </header>
+
+            {wakeUpNotice && (
+              <div className="sv-banner-warning" role="status" aria-live="polite">
+                <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="sv-label font-medium">{wakeUpNotice}</span>
+              </div>
+            )}
 
             {step === 'details' && (
               <>

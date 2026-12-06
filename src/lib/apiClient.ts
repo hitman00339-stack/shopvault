@@ -35,6 +35,16 @@ export function resolveAssetUrl(url: string): string {
   return url;
 }
 
+export const SERVER_WAKEUP_MESSAGE =
+  'The server is waking up. Please wait 30 seconds and try again.';
+
+export class ServerWakeUpError extends Error {
+  constructor(message = SERVER_WAKEUP_MESSAGE) {
+    super(message);
+    this.name = 'ServerWakeUpError';
+  }
+}
+
 export async function apiClient<T>(
   path: string,
   options: RequestInit = {},
@@ -53,10 +63,22 @@ export async function apiClient<T>(
   }
 
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    if (
+      err instanceof TypeError ||
+      (err instanceof DOMException &&
+        (err.name === 'AbortError' || err.name === 'TimeoutError'))
+    ) {
+      throw new ServerWakeUpError();
+    }
+    throw err;
+  }
 
   if (response.status === 204) {
     return undefined as T;

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
+  Clock,
   Lock,
   Mail,
   Moon,
@@ -17,6 +18,7 @@ import {
   verifyOtp,
   type AuthRole,
 } from '../lib/api';
+import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
 const PORTAL_ROLES: Array<'user' | 'mediator'> = ['user', 'mediator'];
@@ -38,6 +40,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [statusNote, setStatusNote] = useState<string | undefined>();
+  const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
 
   const redirectForRole = (r: AuthRole) => {
@@ -46,19 +49,40 @@ export function LoginPage() {
     else navigate('/user');
   };
 
+  const applyCaughtError = (err: unknown, fallback: string) => {
+    if (
+      err instanceof ServerWakeUpError ||
+      (err instanceof Error && err.message === SERVER_WAKEUP_MESSAGE)
+    ) {
+      setError(undefined);
+      setWakeUpNotice(err.message);
+      return;
+    }
+    setWakeUpNotice(undefined);
+    setError(err instanceof Error ? err.message : fallback);
+  };
+
   const handleSendLoginOtp = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = email.trim();
+    const cleanPhoneDigits = phone.replace(/\D/g, '');
     if (!trimmed || !trimmed.includes('@')) {
+      setWakeUpNotice(undefined);
       setError('Enter a valid email address.');
       return;
     }
+    if (method === 'voice' && cleanPhoneDigits.length < 10) {
+      setWakeUpNotice(undefined);
+      setError('Enter a valid 10-digit phone number for Voice Call OTP.');
+      return;
+    }
     setError(undefined);
+    setWakeUpNotice(undefined);
     setSubmitting(true);
     try {
       const res = await sendOtp({
         email: trimmed,
-        phone: phone.trim() || undefined,
+        phone: method === 'voice' ? phone.trim() : phone.trim() || undefined,
         method,
         type: 'login',
       });
@@ -66,7 +90,7 @@ export function LoginPage() {
       setOtp('');
       setOtpSent(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send login OTP.');
+      applyCaughtError(err, 'Failed to send login OTP.');
     } finally {
       setSubmitting(false);
     }
@@ -75,16 +99,18 @@ export function LoginPage() {
   const handleVerifyLoginOtp = async (e: FormEvent) => {
     e.preventDefault();
     if (otp.trim().length !== 6) {
+      setWakeUpNotice(undefined);
       setError('Enter the 6-digit verification code.');
       return;
     }
     setError(undefined);
+    setWakeUpNotice(undefined);
     setSubmitting(true);
     try {
       const session = await verifyOtp({ email: email.trim(), otp: otp.trim() });
       redirectForRole(session.role);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid or expired OTP.');
+      applyCaughtError(err, 'Invalid or expired OTP.');
     } finally {
       setSubmitting(false);
     }
@@ -94,20 +120,23 @@ export function LoginPage() {
     e.preventDefault();
     const trimmed = email.trim();
     if (!trimmed || !trimmed.includes('@')) {
+      setWakeUpNotice(undefined);
       setError('Enter a valid email address.');
       return;
     }
     if (!password) {
+      setWakeUpNotice(undefined);
       setError('Enter your password.');
       return;
     }
     setError(undefined);
+    setWakeUpNotice(undefined);
     setSubmitting(true);
     try {
       const session = await loginUser({ email: trimmed, password });
       redirectForRole(session.role);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign in failed.');
+      applyCaughtError(err, 'Sign in failed.');
     } finally {
       setSubmitting(false);
     }
@@ -125,10 +154,12 @@ export function LoginPage() {
 
         <Link
           to="/"
-          className="relative z-10 inline-flex items-center gap-3 no-underline text-inherit self-start"
+          className="relative z-10 inline-flex items-center no-underline text-inherit self-start"
           aria-label="ShopVault home"
         >
-          <Logo size="xl" />
+          <span className="sv-auth-logo-glass">
+            <Logo size="xl" />
+          </span>
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
@@ -232,6 +263,13 @@ export function LoginPage() {
               </p>
             </header>
 
+            {wakeUpNotice && (
+              <div className="sv-banner-warning" role="status" aria-live="polite">
+                <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="sv-label font-medium">{wakeUpNotice}</span>
+              </div>
+            )}
+
             {!isPasswordFallback ? (
               !otpSent ? (
                 <>
@@ -330,10 +368,11 @@ export function LoginPage() {
                       <Input
                         size="lg"
                         type="tel"
-                        label="Phone Number"
+                        label="Phone Number *"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="10-digit mobile number"
+                        required
                       />
                     )}
 
