@@ -1,8 +1,8 @@
-import { Router, type Response } from 'express';
+import express, { type Response } from 'express';
 import { prisma } from '../prisma';
 import { authenticate, requireRole } from '../middleware/auth';
 
-const router = Router();
+const router = express.Router();
 
 router.get('/', async (_req, res: Response): Promise<void> => {
   try {
