@@ -18,7 +18,11 @@ function getJwtSecret(): string {
 }
 
 export function signToken(payload: AuthPayload): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
+  const normalizedPayload: AuthPayload = {
+    ...payload,
+    role: payload.role.toLowerCase() as 'user' | 'mediator' | 'admin',
+  };
+  return jwt.sign(normalizedPayload, getJwtSecret(), { expiresIn: '7d' });
 }
 
 export function authenticate(
@@ -40,7 +44,10 @@ export function authenticate(
 
   try {
     const decoded = jwt.verify(token, getJwtSecret()) as AuthPayload;
-    req.user = decoded;
+    req.user = {
+      ...decoded,
+      role: decoded.role.toLowerCase() as 'user' | 'mediator' | 'admin',
+    };
     next();
   } catch {
     res.status(401).json({ error: 'Invalid or expired authentication token.' });

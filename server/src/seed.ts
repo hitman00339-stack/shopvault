@@ -152,24 +152,37 @@ const INITIAL_PRODUCTS = [
 ];
 
 export async function ensureAdminExists(): Promise<void> {
+  const adminEmail = 'shivanshky@gmail.com';
   const existing = await prisma.user.findUnique({
-    where: { email: 'admin@shapvault.com' },
+    where: { email: adminEmail },
   });
-  if (!existing) {
+  if (existing) {
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        role: 'ADMIN',
+        isVerified: true,
+        ...(existing.password
+          ? {}
+          : { password: await bcrypt.hash('shapvault123', 10) }),
+      },
+    });
+    console.log(`Admin account updated: ${adminEmail}`);
+  } else {
     const adminPassword = await bcrypt.hash('shapvault123', 10);
     await prisma.user.create({
       data: {
-        name: 'System Admin',
-        email: 'admin@shapvault.com',
+        name: 'Shivansh Admin',
+        email: adminEmail,
         password: adminPassword,
-        role: 'admin',
+        role: 'ADMIN',
         mediatorStatus: 'NONE',
         isVerified: true,
         phone: '9999999999',
         trustScore: 100,
       },
     });
-    console.log('Admin account ensured: admin@shapvault.com');
+    console.log(`Admin account created: ${adminEmail}`);
   }
 }
 
