@@ -17,6 +17,9 @@ function formatUserResponse(user: {
   role: string;
   mediatorStatus: string | null;
   trustScore: number;
+  bankName: string | null;
+  accountNumber: string | null;
+  ifscCode: string | null;
   joinedAt: Date;
 }) {
   return {
@@ -27,6 +30,9 @@ function formatUserResponse(user: {
     mediatorStatus: user.mediatorStatus,
     mediatorId: user.role === 'mediator' ? user.id : undefined,
     trustScore: user.trustScore,
+    bankName: user.bankName ?? undefined,
+    accountNumber: user.accountNumber ?? undefined,
+    ifscCode: user.ifscCode ?? undefined,
     joinedAt: user.joinedAt.toISOString(),
   };
 }

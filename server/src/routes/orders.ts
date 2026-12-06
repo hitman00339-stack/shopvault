@@ -36,16 +36,19 @@ const upload = multer({
   },
 });
 
-function serializeOrder(o: {
+type OrderRecordWithUser = {
   id: string;
   productId: string;
   userId: string;
   submittedAt: Date;
   deadline: Date;
-  orderId: string;
-  userEmail: string;
+  orderId: string | null;
+  userEmail: string | null;
   reviewerProfileName: string;
   whatsappNumber: string;
+  forUserName: string | null;
+  forUserPhone: string | null;
+  createdByRole: string;
   orderDate: string;
   orderAmount: number;
   dealType: string;
@@ -56,17 +59,39 @@ function serializeOrder(o: {
   verifiedAt: Date | null;
   verificationNote: string | null;
   userReviewText: string;
-}) {
+  mediatorCommission: number;
+  adminVerificationStatus: string;
+  payoutStatus: string;
+  refundStatus: string;
+  amountReceived: boolean;
+  reviewLink: string | null;
+  finalReviewScreenshotUrl: string | null;
+  reviewSubmittedAt: Date | null;
+  reviewApprovalStatus: string;
+  user?: {
+    name: string;
+    email: string;
+    bankName: string | null;
+    accountNumber: string | null;
+    ifscCode: string | null;
+  };
+};
+
+function serializeOrder(o: OrderRecordWithUser) {
   return {
     id: o.id,
     productId: o.productId,
     userId: o.userId,
     submittedAt: o.submittedAt.toISOString(),
     deadline: o.deadline.toISOString(),
-    orderId: o.orderId,
-    userEmail: o.userEmail,
+    orderId: o.orderId ?? '',
+    platformOrderId: o.orderId ?? undefined,
+    userEmail: o.userEmail ?? '',
     reviewerProfileName: o.reviewerProfileName,
     whatsappNumber: o.whatsappNumber,
+    forUserName: o.forUserName ?? undefined,
+    forUserPhone: o.forUserPhone ?? undefined,
+    createdByRole: (o.createdByRole || 'user') as 'user' | 'mediator' | 'admin',
     orderDate: o.orderDate,
     orderAmount: o.orderAmount,
     dealType: o.dealType as 'review' | 'rating',
@@ -79,6 +104,40 @@ function serializeOrder(o: {
       note: o.verificationNote ?? undefined,
     },
     userReviewText: o.userReviewText,
+    mediatorCommission: o.mediatorCommission,
+    adminVerificationStatus: o.adminVerificationStatus as
+      | 'PENDING'
+      | 'VERIFIED'
+      | 'REJECTED',
+    payoutStatus: o.payoutStatus as
+      | 'PENDING'
+      | 'PAID_TO_USER'
+      | 'COMMISSION_PAID',
+    refundStatus: o.refundStatus as
+      | 'NONE'
+      | 'REQUESTED'
+      | 'APPROVED'
+      | 'REJECTED',
+    amountReceived: o.amountReceived,
+    reviewLink: o.reviewLink ?? undefined,
+    finalReviewScreenshotUrl: o.finalReviewScreenshotUrl ?? undefined,
+    reviewSubmittedAt: o.reviewSubmittedAt
+      ? o.reviewSubmittedAt.toISOString()
+      : undefined,
+    reviewApprovalStatus: o.reviewApprovalStatus as
+      | 'NONE'
+      | 'PENDING'
+      | 'APPROVED'
+      | 'REJECTED',
+    userBank: o.user
+      ? {
+          name: o.user.name,
+          email: o.user.email,
+          bankName: o.user.bankName ?? undefined,
+          accountNumber: o.user.accountNumber ?? undefined,
+          ifscCode: o.user.ifscCode ?? undefined,
+        }
+      : undefined,
   };
 }
 
@@ -96,9 +155,12 @@ router.post(
       const body = req.body as {
         productId?: string;
         orderId?: string;
+        platformOrderId?: string;
         userEmail?: string;
         reviewerProfileName?: string;
         whatsappNumber?: string;
+        forUserName?: string;
+        forUserPhone?: string;
         orderDate?: string;
         orderAmount?: string | number;
         dealType?: string;
@@ -107,23 +169,26 @@ router.post(
         replacingOrderId?: string;
       };
 
+      const isMediatorOrder = req.user.role === 'mediator';
       const productId = (body.productId ?? '').trim();
-      const orderId = (body.orderId ?? '').trim();
+      const rawOrderId = (body.platformOrderId ?? body.orderId ?? '').trim();
       const userEmail = (body.userEmail ?? '').trim();
-      const reviewerProfileName = (body.reviewerProfileName ?? '').trim();
-      const whatsappNumber = (body.whatsappNumber ?? '').trim();
+      const forUserName = (body.forUserName ?? '').trim();
+      const forUserPhone = (body.forUserPhone ?? '').trim();
+      const reviewerProfileName =
+        (body.reviewerProfileName ?? '').trim() || forUserName;
+      const whatsappNumber =
+        (body.whatsappNumber ?? '').trim() || forUserPhone;
       const orderDate = (body.orderDate ?? '').trim();
       const orderAmount = Number(body.orderAmount ?? 0);
       const dealType = body.dealType === 'rating' ? 'rating' : 'review';
-      const mediatorName = (body.mediatorName ?? '').trim();
+      const mediatorName =
+        (body.mediatorName ?? '').trim() ||
+        (isMediatorOrder ? req.user.name : '');
       const userReviewText = (body.userReviewText ?? '').trim();
 
       if (
         !productId ||
-        !orderId ||
-        !userEmail ||
-        !reviewerProfileName ||
-        !whatsappNumber ||
         !orderDate ||
         !Number.isFinite(orderAmount) ||
         orderAmount <= 0 ||
@@ -131,6 +196,20 @@ router.post(
       ) {
         res.status(400).json({ error: 'All required order fields must be provided.' });
         return;
+      }
+
+      if (isMediatorOrder) {
+        if (!forUserName || !forUserPhone) {
+          res.status(400).json({
+            error: 'User Name and User Phone Number are required for mediator orders.',
+          });
+          return;
+        }
+      } else {
+        if (!rawOrderId || !userEmail || !reviewerProfileName || !whatsappNumber) {
+          res.status(400).json({ error: 'All required order fields must be provided.' });
+          return;
+        }
       }
 
       if (!req.file) {
@@ -141,6 +220,8 @@ router.post(
       const screenshotUrl = `/uploads/${req.file.filename}`;
       const now = new Date();
       const deadline = new Date(now.getTime() + 20 * 60 * 60 * 1000);
+      const effectiveOrderId =
+        rawOrderId || (isMediatorOrder ? `MED-${Date.now().toString().slice(-6)}` : '');
 
       if (body.replacingOrderId) {
         const existing = await prisma.order.findUnique({
@@ -153,10 +234,13 @@ router.post(
               productId,
               submittedAt: now,
               deadline,
-              orderId,
-              userEmail,
-              reviewerProfileName,
-              whatsappNumber,
+              orderId: effectiveOrderId || null,
+              userEmail: userEmail || null,
+              reviewerProfileName: reviewerProfileName || forUserName,
+              whatsappNumber: whatsappNumber || forUserPhone,
+              forUserName: forUserName || null,
+              forUserPhone: forUserPhone || null,
+              createdByRole: req.user.role,
               orderDate,
               orderAmount,
               dealType,
@@ -180,10 +264,13 @@ router.post(
           userId: req.user.userId,
           submittedAt: now,
           deadline,
-          orderId,
-          userEmail,
-          reviewerProfileName,
-          whatsappNumber,
+          orderId: effectiveOrderId || null,
+          userEmail: userEmail || null,
+          reviewerProfileName: reviewerProfileName || forUserName,
+          whatsappNumber: whatsappNumber || forUserPhone,
+          forUserName: forUserName || null,
+          forUserPhone: forUserPhone || null,
+          createdByRole: req.user.role,
           orderDate,
           orderAmount,
           dealType,
@@ -191,6 +278,10 @@ router.post(
           screenshotUrl,
           status: 'pending',
           verificationStatus: 'pending',
+          adminVerificationStatus: 'PENDING',
+          payoutStatus: 'PENDING',
+          refundStatus: 'NONE',
+          reviewApprovalStatus: 'NONE',
           userReviewText,
         },
       });
@@ -213,7 +304,12 @@ router.get(
         return;
       }
       const orders = await prisma.order.findMany({
-        where: { userId: req.user.userId },
+        where: {
+          OR: [
+            { userId: req.user.userId },
+            { userEmail: { equals: req.user.email, mode: 'insensitive' } },
+          ],
+        },
         orderBy: { submittedAt: 'desc' },
       });
       res.json(orders.map(serializeOrder));
@@ -238,10 +334,15 @@ router.get(
           req.user.role === 'admin'
             ? undefined
             : {
-                mediatorName: {
-                  equals: req.user.name,
-                  mode: 'insensitive',
-                },
+                OR: [
+                  { userId: req.user.userId },
+                  {
+                    mediatorName: {
+                      equals: req.user.name,
+                      mode: 'insensitive',
+                    },
+                  },
+                ],
               },
         orderBy: { submittedAt: 'desc' },
       });
@@ -260,6 +361,17 @@ router.get(
   async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const orders = await prisma.order.findMany({
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
         orderBy: { submittedAt: 'desc' },
       });
       res.json(orders.map(serializeOrder));
@@ -294,6 +406,15 @@ router.patch(
             ? 'rejected'
             : 'pending';
 
+      const adminStatus =
+        req.user?.role === 'admin'
+          ? status === 'verified'
+            ? 'VERIFIED'
+            : status === 'rejected'
+              ? 'REJECTED'
+              : 'PENDING'
+          : undefined;
+
       const updated = await prisma.order.update({
         where: { id },
         data: {
@@ -301,6 +422,7 @@ router.patch(
           verificationStatus: status,
           verifiedAt: status === 'pending' ? null : new Date(),
           verificationNote: note?.trim() || null,
+          ...(adminStatus ? { adminVerificationStatus: adminStatus } : {}),
         },
       });
 
@@ -308,6 +430,284 @@ router.patch(
     } catch (err) {
       console.error('Verify order error:', err);
       res.status(500).json({ error: 'Failed to update order verification.' });
+    }
+  },
+);
+
+router.post(
+  '/:id/review',
+  authenticate,
+  upload.single('finalReviewScreenshot'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const id = String(req.params.id);
+      const existing = await prisma.order.findUnique({ where: { id } });
+      if (!existing) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const isOwner =
+        existing.userId === req.user.userId ||
+        (existing.userEmail &&
+          existing.userEmail.toLowerCase() === req.user.email.toLowerCase()) ||
+        (req.user.role === 'mediator' &&
+          existing.mediatorName.toLowerCase() === req.user.name.toLowerCase()) ||
+        req.user.role === 'admin';
+
+      if (!isOwner) {
+        res.status(403).json({ error: 'Not authorized to submit review for this order.' });
+        return;
+      }
+
+      if (!req.file) {
+        res.status(400).json({ error: 'Final Review Screenshot is required.' });
+        return;
+      }
+
+      const { reviewLink } = req.body as { reviewLink?: string };
+      const cleanLink = (reviewLink ?? '').trim();
+      const finalReviewScreenshotUrl = `/uploads/${req.file.filename}`;
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data: {
+          reviewLink: cleanLink || null,
+          finalReviewScreenshotUrl,
+          reviewSubmittedAt: new Date(),
+          reviewApprovalStatus: 'PENDING',
+        },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Submit review error:', err);
+      res.status(500).json({ error: 'Failed to submit review.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/review-approval',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const { decision, note } = req.body as {
+        decision?: 'APPROVED' | 'REJECTED';
+        note?: string;
+      };
+
+      if (!decision || !['APPROVED', 'REJECTED'].includes(decision)) {
+        res.status(400).json({ error: 'Invalid review approval decision.' });
+        return;
+      }
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data: {
+          reviewApprovalStatus: decision,
+          status: decision === 'APPROVED' ? 'approved' : 'rejected',
+          verificationNote: note?.trim() || undefined,
+        },
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Review approval error:', err);
+      res.status(500).json({ error: 'Failed to update review approval.' });
+    }
+  },
+);
+
+router.post(
+  '/:id/refund',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const id = String(req.params.id);
+      const existing = await prisma.order.findUnique({ where: { id } });
+      if (!existing) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const isAuthorized =
+        existing.userId === req.user.userId ||
+        (existing.userEmail &&
+          existing.userEmail.toLowerCase() === req.user.email.toLowerCase()) ||
+        (req.user.role === 'mediator' &&
+          existing.mediatorName.toLowerCase() === req.user.name.toLowerCase()) ||
+        req.user.role === 'admin';
+
+      if (!isAuthorized) {
+        res.status(403).json({ error: 'Not authorized to request refund for this order.' });
+        return;
+      }
+
+      if (existing.adminVerificationStatus !== 'VERIFIED') {
+        res.status(400).json({
+          error: 'Only admin-verified orders are eligible for a refund request.',
+        });
+        return;
+      }
+
+      if (existing.reviewApprovalStatus === 'APPROVED') {
+        res.status(400).json({
+          error: 'Completed orders cannot request a refund.',
+        });
+        return;
+      }
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data: { refundStatus: 'REQUESTED' },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Request refund error:', err);
+      res.status(500).json({ error: 'Failed to request refund.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/refund',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const { decision } = req.body as { decision?: 'APPROVED' | 'REJECTED' };
+
+      if (!decision || !['APPROVED', 'REJECTED'].includes(decision)) {
+        res.status(400).json({ error: 'Invalid refund decision.' });
+        return;
+      }
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data: { refundStatus: decision },
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Update refund error:', err);
+      res.status(500).json({ error: 'Failed to update refund status.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/financials',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const {
+        mediatorCommission,
+        payoutStatus,
+        amountReceived,
+        adminVerificationStatus,
+      } = req.body as {
+        mediatorCommission?: number;
+        payoutStatus?: 'PENDING' | 'PAID_TO_USER' | 'COMMISSION_PAID';
+        amountReceived?: boolean;
+        adminVerificationStatus?: 'PENDING' | 'VERIFIED' | 'REJECTED';
+      };
+
+      const data: Record<string, unknown> = {};
+
+      if (typeof mediatorCommission === 'number' && Number.isFinite(mediatorCommission)) {
+        data.mediatorCommission = Math.max(0, mediatorCommission);
+      }
+
+      if (
+        payoutStatus &&
+        ['PENDING', 'PAID_TO_USER', 'COMMISSION_PAID'].includes(payoutStatus)
+      ) {
+        data.payoutStatus = payoutStatus;
+      }
+
+      if (typeof amountReceived === 'boolean') {
+        data.amountReceived = amountReceived;
+      }
+
+      if (
+        adminVerificationStatus &&
+        ['PENDING', 'VERIFIED', 'REJECTED'].includes(adminVerificationStatus)
+      ) {
+        data.adminVerificationStatus = adminVerificationStatus;
+        data.verificationStatus =
+          adminVerificationStatus === 'VERIFIED'
+            ? 'verified'
+            : adminVerificationStatus === 'REJECTED'
+              ? 'rejected'
+              : 'pending';
+        data.status =
+          adminVerificationStatus === 'VERIFIED'
+            ? 'approved'
+            : adminVerificationStatus === 'REJECTED'
+              ? 'rejected'
+              : 'pending';
+        data.verifiedAt = adminVerificationStatus === 'PENDING' ? null : new Date();
+      }
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data,
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Update financials error:', err);
+      res.status(500).json({ error: 'Failed to update order financials.' });
     }
   },
 );

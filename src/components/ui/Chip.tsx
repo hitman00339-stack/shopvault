@@ -1,6 +1,14 @@
 import type { ButtonHTMLAttributes, HTMLAttributes } from 'react';
 
-export type ChipTone = 'success' | 'warning' | 'danger' | 'neutral' | 'info';
+export type ChipTone =
+  | 'success'
+  | 'warning'
+  | 'danger'
+  | 'neutral'
+  | 'info'
+  | 'blue'
+  | 'orange'
+  | 'purple';
 
 export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
   tone?: ChipTone;

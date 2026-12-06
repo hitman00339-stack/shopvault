@@ -1,42 +1,93 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AppShell } from '../../components/layout/AppShell';
-import { Avatar, Button, Card, Chip } from '../../components/ui';
+import { Landmark } from 'lucide-react';
+import { AppShell, type PortalVariant } from '../../components/layout/AppShell';
+import { Avatar, Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { useTheme } from '../../lib/theme';
 import {
+  fetchCurrentUser,
+  fetchMediatorOrders,
   fetchUserOrders,
   loadSavedProductIds,
   loadSession,
+  updateBankDetails,
 } from '../../lib/api';
 
-export function ProfilePage() {
+export interface ProfilePageProps {
+  variant?: PortalVariant;
+}
+
+export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   const navigate = useNavigate();
   const { theme, toggle } = useTheme();
-  const session = loadSession();
+  const [session, setSession] = useState(() => loadSession());
   const [ordersCount, setOrdersCount] = useState(0);
   const savedCount = loadSavedProductIds().length;
 
+  const [bankName, setBankName] = useState(session?.bankName ?? '');
+  const [accountNumber, setAccountNumber] = useState(session?.accountNumber ?? '');
+  const [ifscCode, setIfscCode] = useState(session?.ifscCode ?? '');
+  const [savingBank, setSavingBank] = useState(false);
+  const [bankError, setBankError] = useState<string | undefined>();
+  const [toast, setToast] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
-    fetchUserOrders()
+    fetchCurrentUser().then((fresh) => {
+      if (!active || !fresh) return;
+      setSession(fresh);
+      setBankName(fresh.bankName ?? '');
+      setAccountNumber(fresh.accountNumber ?? '');
+      setIfscCode(fresh.ifscCode ?? '');
+    });
+
+    const loadOrderCount =
+      variant === 'mediator' ? fetchMediatorOrders() : fetchUserOrders();
+    loadOrderCount
       .then((list) => {
         if (active) setOrdersCount(list.length);
       })
       .catch(() => {});
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [variant]);
+
+  const handleSaveBank = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!bankName.trim() || !accountNumber.trim() || !ifscCode.trim()) {
+      setBankError('Bank name, account number, and IFSC code are all required.');
+      return;
+    }
+    setBankError(undefined);
+    setSavingBank(true);
+    try {
+      const updated = await updateBankDetails({
+        bankName: bankName.trim(),
+        accountNumber: accountNumber.trim(),
+        ifscCode: ifscCode.trim().toUpperCase(),
+      });
+      setSession(updated);
+      setToast('Bank details saved for payouts & refunds.');
+    } catch (err) {
+      setBankError(
+        err instanceof Error ? err.message : 'Failed to save bank details.',
+      );
+    } finally {
+      setSavingBank(false);
+    }
+  };
 
   const displayName = session?.name ?? 'ShopVault Member';
 
   return (
-    <AppShell variant="user" title="Profile">
+    <AppShell variant={variant} title="Profile & Bank Details">
       <div className="sv-shop-container mx-auto flex flex-col gap-6">
         <header className="flex flex-col gap-2">
-          <h1 className="sv-h1 text-ink">Profile</h1>
+          <h1 className="sv-h1 text-ink">Profile &amp; Bank Details</h1>
           <p className="sv-body text-ink-secondary m-0">
-            Account summary, saved drops, and appearance preferences.
+            Account summary, payout bank details, saved drops, and appearance preferences.
           </p>
         </header>
 
@@ -46,7 +97,8 @@ export function ProfilePage() {
             <div className="flex flex-col gap-1 min-w-0">
               <span className="sv-h2 text-ink">{displayName}</span>
               <span className="sv-label text-ink-secondary">
-                {session?.email ?? 'Verified shopper'} · Member since 2024
+                {session?.email ?? 'Verified shopper'} ·{' '}
+                {variant === 'mediator' ? 'Mediator' : 'Member'}
               </span>
             </div>
           </div>
@@ -56,10 +108,14 @@ export function ProfilePage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Card
             tappable
-            onClick={() => navigate('/user/orders')}
+            onClick={() =>
+              navigate(variant === 'mediator' ? '/mediator/queue' : '/user/orders')
+            }
             className="flex flex-col gap-1"
           >
-            <span className="sv-label text-ink-secondary">Submitted orders</span>
+            <span className="sv-label text-ink-secondary">
+              {variant === 'mediator' ? 'Assigned orders' : 'Submitted orders'}
+            </span>
             <span className="sv-h1 text-ink">{ordersCount}</span>
           </Card>
           <Card
@@ -71,6 +127,60 @@ export function ProfilePage() {
             <span className="sv-h1 text-ink">{savedCount}</span>
           </Card>
         </div>
+
+        {/* Bank Details Form */}
+        <Card className="flex flex-col gap-5">
+          <div className="flex items-center gap-2">
+            <Landmark className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+            <div className="flex flex-col">
+              <h2 className="sv-h2 text-ink">Bank Details</h2>
+              <span className="sv-label text-ink-secondary">
+                Used for cashback payouts, commissions, and approved refunds.
+              </span>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveBank} noValidate className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                size="lg"
+                label="Bank Name"
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                placeholder="e.g. HDFC Bank"
+                required
+              />
+              <Input
+                size="lg"
+                label="Account Number"
+                value={accountNumber}
+                onChange={(e) => setAccountNumber(e.target.value)}
+                placeholder="e.g. 501004829102"
+                required
+              />
+              <Input
+                size="lg"
+                label="IFSC Code"
+                value={ifscCode}
+                onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                placeholder="e.g. HDFC0001234"
+                error={bankError}
+                required
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                disabled={savingBank}
+              >
+                {savingBank ? 'Saving...' : 'Save Bank Details'}
+              </Button>
+            </div>
+          </form>
+        </Card>
 
         <Card className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-col gap-1">
@@ -84,6 +194,8 @@ export function ProfilePage() {
           </Button>
         </Card>
       </div>
+
+      <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
 }

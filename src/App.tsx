@@ -11,6 +11,7 @@ import { UserDealsPage } from './pages/user/DealsPage';
 import { OrdersPage } from './pages/user/OrdersPage';
 import { ProfilePage } from './pages/user/ProfilePage';
 import { SavedPage } from './pages/user/SavedPage';
+import { SellersPage } from './pages/user/SellersPage';
 import { ThreadPage } from './pages/user/ThreadPage';
 import { QueuePage } from './pages/mediator/QueuePage';
 import { CasePage } from './pages/mediator/CasePage';
@@ -38,6 +39,7 @@ export function App() {
         <Route path="/user/deals" element={<UserDealsPage />} />
         <Route path="/user/orders" element={<OrdersPage />} />
         <Route path="/user/saved" element={<SavedPage />} />
+        <Route path="/user/sellers" element={<SellersPage />} />
         <Route path="/user/profile" element={<ProfilePage />} />
         <Route path="/user/thread" element={<ThreadPage />} />
         <Route path="/user/thread/:id" element={<ThreadPage />} />
@@ -80,6 +82,14 @@ export function App() {
           element={
             <RequireMediator>
               <LogPage />
+            </RequireMediator>
+          }
+        />
+        <Route
+          path="/mediator/profile"
+          element={
+            <RequireMediator>
+              <ProfilePage variant="mediator" />
             </RequireMediator>
           }
         />

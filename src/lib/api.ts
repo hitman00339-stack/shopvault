@@ -1,7 +1,10 @@
+import type { ChipTone } from '../components/ui';
 import type { MediatorProfile, MediatorStatus } from '../data/mediator';
 import type {
+  AdminVerificationStatus,
   Brand,
   OrderSubmission,
+  PayoutStatus,
   Product,
   VerificationStatus,
 } from '../data/products';
@@ -22,6 +25,9 @@ export interface AuthSession {
   role: AuthRole;
   mediatorId?: string;
   mediatorStatus?: MediatorStatus | null;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
 }
 
 interface AuthResponse {
@@ -32,6 +38,151 @@ interface AuthResponse {
 const SESSION_KEY = 'sv_auth_session';
 const SAVED_KEY = 'sv_saved_products';
 const RECENT_KEY = 'sv_recent_products';
+const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+
+export interface DerivedEscrowState {
+  code:
+    | 'REFUND_REQUESTED'
+    | 'REFUND_APPROVED'
+    | 'REFUND_REJECTED'
+    | 'ADMIN_REJECTED'
+    | 'AWAITING_ADMIN'
+    | 'REVIEW_APPROVED'
+    | 'REVIEW_REJECTED'
+    | 'REVIEW_SUBMITTED'
+    | 'WAIT_15_DAYS'
+    | 'PENDING_REVIEW';
+  label: string;
+  tone: ChipTone;
+  canSubmitReview: boolean;
+  canRequestRefund: boolean;
+  waitDaysRemaining: number;
+}
+
+export function deriveEscrowOrderState(
+  order: OrderSubmission,
+  nowMs: number = Date.now(),
+): DerivedEscrowState {
+  const parsedOrderDate = order.orderDate
+    ? new Date(`${order.orderDate}T00:00:00`).getTime()
+    : NaN;
+  const baseTs = Number.isFinite(parsedOrderDate)
+    ? parsedOrderDate
+    : new Date(order.submittedAt).getTime();
+  const unlockTs = baseTs + FIFTEEN_DAYS_MS;
+  const isAfter15Days = unlockTs < nowMs;
+  const waitDaysRemaining = isAfter15Days
+    ? 0
+    : Math.max(1, Math.ceil((unlockTs - nowMs) / (24 * 60 * 60 * 1000)));
+
+  const adminStatus = order.adminVerificationStatus ?? 'PENDING';
+  const refundStatus = order.refundStatus ?? 'NONE';
+  const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
+
+  if (refundStatus === 'REQUESTED') {
+    return {
+      code: 'REFUND_REQUESTED',
+      label: 'Refund Requested',
+      tone: 'danger',
+      canSubmitReview: false,
+      canRequestRefund: false,
+      waitDaysRemaining,
+    };
+  }
+  if (refundStatus === 'APPROVED') {
+    return {
+      code: 'REFUND_APPROVED',
+      label: 'Refund Approved',
+      tone: 'success',
+      canSubmitReview: false,
+      canRequestRefund: false,
+      waitDaysRemaining,
+    };
+  }
+  if (refundStatus === 'REJECTED') {
+    return {
+      code: 'REFUND_REJECTED',
+      label: 'Refund Rejected',
+      tone: 'danger',
+      canSubmitReview: false,
+      canRequestRefund: false,
+      waitDaysRemaining,
+    };
+  }
+
+  if (adminStatus === 'REJECTED') {
+    return {
+      code: 'ADMIN_REJECTED',
+      label: 'Rejected by Admin',
+      tone: 'danger',
+      canSubmitReview: false,
+      canRequestRefund: false,
+      waitDaysRemaining,
+    };
+  }
+
+  if (adminStatus === 'PENDING') {
+    return {
+      code: 'AWAITING_ADMIN',
+      label: 'Awaiting Admin Verification',
+      tone: 'warning',
+      canSubmitReview: false,
+      canRequestRefund: false,
+      waitDaysRemaining,
+    };
+  }
+
+  if (order.finalReviewScreenshotUrl) {
+    if (reviewApproval === 'APPROVED') {
+      return {
+        code: 'REVIEW_APPROVED',
+        label: 'Review Approved',
+        tone: 'success',
+        canSubmitReview: false,
+        canRequestRefund: false,
+        waitDaysRemaining: 0,
+      };
+    }
+    if (reviewApproval === 'REJECTED') {
+      return {
+        code: 'REVIEW_REJECTED',
+        label: 'Review Rejected',
+        tone: 'danger',
+        canSubmitReview: true,
+        canRequestRefund: true,
+        waitDaysRemaining: 0,
+      };
+    }
+    return {
+      code: 'REVIEW_SUBMITTED',
+      label: 'Review Submitted - Awaiting Approval',
+      tone: 'purple',
+      canSubmitReview: false,
+      canRequestRefund: true,
+      waitDaysRemaining: 0,
+    };
+  }
+
+  if (!isAfter15Days) {
+    return {
+      code: 'WAIT_15_DAYS',
+      label: 'Verified - 15 Day Wait',
+      tone: 'blue',
+      canSubmitReview: false,
+      canRequestRefund: true,
+      waitDaysRemaining,
+    };
+  }
+
+  return {
+    code: 'PENDING_REVIEW',
+    label: 'Pending Review/Rating',
+    tone: 'orange',
+    canSubmitReview: true,
+    canRequestRefund: true,
+    waitDaysRemaining: 0,
+  };
+}
 
 export function formatINR(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
@@ -75,6 +226,9 @@ function normalizeOrder(order: OrderSubmission): OrderSubmission {
   return {
     ...order,
     screenshotUrl: resolveAssetUrl(order.screenshotUrl),
+    finalReviewScreenshotUrl: order.finalReviewScreenshotUrl
+      ? resolveAssetUrl(order.finalReviewScreenshotUrl)
+      : undefined,
   };
 }
 
@@ -123,6 +277,19 @@ export async function fetchCurrentUser(): Promise<AuthSession | null> {
   } catch {
     return loadSession();
   }
+}
+
+export async function updateBankDetails(input: {
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+}): Promise<AuthSession> {
+  const data = await apiClient<{ user: AuthSession }>('/api/users/bank', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+  saveSession(data.user);
+  return data.user;
 }
 
 export async function fetchMediators(): Promise<MediatorProfile[]> {
@@ -215,6 +382,80 @@ export async function verifyOrder(
     {
       method: 'PATCH',
       body: JSON.stringify({ status, note }),
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function submitOrderReview(
+  orderId: string,
+  formData: FormData,
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/review`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function approveOrderReview(
+  orderId: string,
+  decision: 'APPROVED' | 'REJECTED',
+  note?: string,
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/review-approval`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ decision, note }),
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function requestOrderRefund(
+  orderId: string,
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/refund`,
+    {
+      method: 'POST',
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function decideOrderRefund(
+  orderId: string,
+  decision: 'APPROVED' | 'REJECTED',
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/refund`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ decision }),
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function updateOrderFinancials(
+  orderId: string,
+  payload: {
+    mediatorCommission?: number;
+    payoutStatus?: PayoutStatus;
+    amountReceived?: boolean;
+    adminVerificationStatus?: AdminVerificationStatus;
+  },
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/financials`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     },
   );
   return normalizeOrder(updated);

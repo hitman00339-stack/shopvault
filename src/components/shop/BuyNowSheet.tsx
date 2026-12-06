@@ -24,7 +24,12 @@ import {
   type OrderSubmission,
   type Product,
 } from '../../data/products';
-import { fetchMediators, formatINR, submitOrder } from '../../lib/api';
+import {
+  fetchMediators,
+  formatINR,
+  loadSession,
+  submitOrder,
+} from '../../lib/api';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
@@ -84,6 +89,8 @@ type TouchedState = {
   userEmail: boolean;
   reviewerProfileName: boolean;
   whatsappNumber: boolean;
+  forUserName: boolean;
+  forUserPhone: boolean;
   orderId: boolean;
   orderDate: boolean;
   orderAmount: boolean;
@@ -96,6 +103,8 @@ const INITIAL_TOUCHED: TouchedState = {
   userEmail: false,
   reviewerProfileName: false,
   whatsappNumber: false,
+  forUserName: false,
+  forUserPhone: false,
   orderId: false,
   orderDate: false,
   orderAmount: false,
@@ -106,6 +115,8 @@ const INITIAL_TOUCHED: TouchedState = {
 
 export interface BuyNowSheetProps {
   product: Product | null;
+  products?: Product[];
+  open?: boolean;
   replacingOrderId?: string | null;
   onClose: () => void;
   onSubmitted?: (order: OrderSubmission, toastMessage: string) => void;
@@ -113,6 +124,8 @@ export interface BuyNowSheetProps {
 
 export function BuyNowSheet({
   product,
+  products = [],
+  open,
   replacingOrderId = null,
   onClose,
   onSubmitted,
@@ -120,6 +133,9 @@ export function BuyNowSheet({
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sampleBtnRef = useRef<HTMLButtonElement>(null);
+  const session = loadSession();
+  const isMediator = session?.role === 'mediator';
+  const isOpen = open ?? Boolean(product);
 
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined'
@@ -127,9 +143,19 @@ export function BuyNowSheet({
       : false,
   );
 
+  const activeCatalog = products.filter((p) => p.status !== 'paused' && p.available > 0);
+  const [selectedProductId, setSelectedProductId] = useState('');
+  const activeProduct =
+    product ??
+    activeCatalog.find((p) => p.id === selectedProductId) ??
+    activeCatalog[0] ??
+    null;
+
   const [userEmail, setUserEmail] = useState('');
   const [reviewerProfileName, setReviewerProfileName] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [forUserName, setForUserName] = useState('');
+  const [forUserPhone, setForUserPhone] = useState('');
   const [orderId, setOrderId] = useState('');
   const [orderDate, setOrderDate] = useState('');
   const [orderAmount, setOrderAmount] = useState('');
@@ -156,7 +182,7 @@ export function BuyNowSheet({
   );
 
   useEffect(() => {
-    if (!product) return;
+    if (!isOpen) return;
     let active = true;
     fetchMediators()
       .then((list) => {
@@ -172,7 +198,7 @@ export function BuyNowSheet({
     return () => {
       active = false;
     };
-  }, [product]);
+  }, [isOpen]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -182,16 +208,22 @@ export function BuyNowSheet({
   }, []);
 
   useEffect(() => {
-    if (!product) return;
+    if (!isOpen) return;
     const now = Date.now();
+    const initialProd = product ?? activeCatalog[0] ?? null;
+    if (!product && initialProd) {
+      setSelectedProductId(initialProd.id);
+    }
     setUserEmail('');
     setReviewerProfileName('');
     setWhatsappNumber('');
+    setForUserName('');
+    setForUserPhone('');
     setOrderId('');
-    setOrderDate('');
-    setOrderAmount('');
-    setDealType(product.dealType === 'rating' ? 'rating' : 'review');
-    setMediatorName('');
+    setOrderDate(new Date().toISOString().slice(0, 10));
+    setOrderAmount(initialProd ? String(initialProd.offerPrice) : '');
+    setDealType(initialProd?.dealType === 'rating' ? 'rating' : 'review');
+    setMediatorName(isMediator && session?.name ? session.name : '');
     setUserReviewText('');
     setScreenshotUrl('');
     setScreenshotFile(null);
@@ -212,7 +244,7 @@ export function BuyNowSheet({
       setNowEpoch(Date.now());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [product]);
+  }, [isOpen, product]);
 
   const markTouched = (field: keyof TouchedState) => {
     setTouched((prev) => ({ ...prev, [field]: true }));
@@ -252,20 +284,27 @@ export function BuyNowSheet({
   };
 
   const platformLabel =
-    product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon';
+    activeProduct?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon';
 
   const cleanPhoneDigits = whatsappNumber.replace(/\D/g, '');
+  const cleanForUserPhoneDigits = forUserPhone.replace(/\D/g, '');
   const parsedAmount = Number(orderAmount);
   const requiresReviewText =
-    dealType === 'review' ||
-    dealType === 'rating' ||
-    product?.dealType === 'review' ||
-    product?.dealType === 'rating';
+    !isMediator &&
+    (dealType === 'review' ||
+      dealType === 'rating' ||
+      activeProduct?.dealType === 'review' ||
+      activeProduct?.dealType === 'rating');
 
-  const emailValid = EMAIL_REGEX.test(userEmail.trim());
-  const reviewerValid = reviewerProfileName.trim().length >= 2;
-  const phoneValid = TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
-  const orderIdValid = orderId.trim().length >= 6;
+  const emailValid = isMediator
+    ? userEmail.trim().length === 0 || EMAIL_REGEX.test(userEmail.trim())
+    : EMAIL_REGEX.test(userEmail.trim());
+  const forUserNameValid = !isMediator || forUserName.trim().length >= 2;
+  const forUserPhoneValid =
+    !isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanForUserPhoneDigits);
+  const reviewerValid = isMediator || reviewerProfileName.trim().length >= 2;
+  const phoneValid = isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
+  const orderIdValid = isMediator || orderId.trim().length >= 6;
   const orderDateValid = orderDate.trim().length > 0;
   const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
   const mediatorValid = mediatorName.trim().length > 0;
@@ -276,7 +315,10 @@ export function BuyNowSheet({
     !screenshotSizeError;
 
   const allFieldsValid =
+    Boolean(activeProduct) &&
     emailValid &&
+    forUserNameValid &&
+    forUserPhoneValid &&
     reviewerValid &&
     phoneValid &&
     orderIdValid &&
@@ -291,6 +333,16 @@ export function BuyNowSheet({
   const emailError =
     (touched.userEmail || submitAttempted) && !emailValid
       ? 'Enter a valid email address.'
+      : undefined;
+
+  const forUserNameError =
+    (touched.forUserName || submitAttempted) && !forUserNameValid
+      ? 'User Name is required (min 2 characters).'
+      : undefined;
+
+  const forUserPhoneError =
+    (touched.forUserPhone || submitAttempted) && !forUserPhoneValid
+      ? 'Enter a valid 10-digit User Phone Number.'
       : undefined;
 
   const reviewerError =
@@ -342,6 +394,8 @@ export function BuyNowSheet({
       userEmail: true,
       reviewerProfileName: true,
       whatsappNumber: true,
+      forUserName: true,
+      forUserPhone: true,
       orderId: true,
       orderDate: true,
       orderAmount: true,
@@ -350,14 +404,32 @@ export function BuyNowSheet({
       screenshot: true,
     });
 
-    if (!product || !canSubmit || !screenshotFile) return;
+    if (!activeProduct || !canSubmit || !screenshotFile) return;
 
     const formData = new FormData();
-    formData.append('productId', product.id);
-    formData.append('orderId', orderId.trim());
-    formData.append('userEmail', userEmail.trim());
-    formData.append('reviewerProfileName', reviewerProfileName.trim());
-    formData.append('whatsappNumber', cleanPhoneDigits);
+    formData.append('productId', activeProduct.id);
+    if (orderId.trim()) {
+      formData.append('orderId', orderId.trim());
+      formData.append('platformOrderId', orderId.trim());
+    }
+    if (userEmail.trim()) {
+      formData.append('userEmail', userEmail.trim());
+    }
+    if (isMediator) {
+      formData.append('forUserName', forUserName.trim());
+      formData.append('forUserPhone', cleanForUserPhoneDigits);
+      formData.append(
+        'reviewerProfileName',
+        reviewerProfileName.trim() || forUserName.trim(),
+      );
+      formData.append(
+        'whatsappNumber',
+        cleanPhoneDigits || cleanForUserPhoneDigits,
+      );
+    } else {
+      formData.append('reviewerProfileName', reviewerProfileName.trim());
+      formData.append('whatsappNumber', cleanPhoneDigits);
+    }
     formData.append('orderDate', orderDate);
     formData.append('orderAmount', String(parsedAmount));
     formData.append('dealType', dealType);
@@ -390,24 +462,60 @@ export function BuyNowSheet({
   return (
     <>
       <BottomSheet
-        open={Boolean(product)}
+        open={isOpen}
         onClose={() => {
           if (!sampleOpen) onClose();
         }}
-        title={submittedOrder ? 'Order Confirmation' : 'Order Submission'}
+        title={
+          submittedOrder
+            ? 'Order Confirmation'
+            : isMediator
+              ? 'Place Order for User'
+              : 'Order Submission'
+        }
         variant={isDesktop ? 'modal' : 'sheet'}
       >
-        {product && !submittedOrder && (
+        {activeProduct && !submittedOrder && (
           <form
             onSubmit={handleSubmit}
             noValidate
             className="flex flex-col gap-5 pt-1"
           >
+            {!product && activeCatalog.length > 0 && (
+              <div className="sv-input-wrap">
+                <label htmlFor="sv-mediator-product" className="sv-label text-ink">
+                  Select Product *
+                </label>
+                <select
+                  id="sv-mediator-product"
+                  value={activeProduct.id}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedProductId(nextId);
+                    const found = activeCatalog.find((p) => p.id === nextId);
+                    if (found) {
+                      setOrderAmount(String(found.offerPrice));
+                      setDealType(found.dealType === 'rating' ? 'rating' : 'review');
+                    }
+                  }}
+                  className="sv-select"
+                >
+                  {activeCatalog.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({formatINR(item.offerPrice)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Header Strip */}
             <div className="flex flex-col gap-3 pb-4 border-b border-line">
               <div className="flex items-center justify-between gap-3">
                 <p className="sv-label text-ink-secondary m-0">
-                  Enter your verified purchase details below
+                  {isMediator
+                    ? 'Place a verified escrow order on behalf of your user'
+                    : 'Enter your verified purchase details below'}
                 </p>
                 <Chip tone="success" className="shrink-0">
                   <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -416,18 +524,18 @@ export function BuyNowSheet({
               </div>
               <div className="flex items-center gap-3 min-w-0">
                 <div className="sv-checkout-thumb">
-                  <img src={product.imageUrl} alt={product.name} />
+                  <img src={activeProduct.imageUrl} alt={activeProduct.name} />
                 </div>
                 <div className="flex flex-col gap-1 min-w-0">
                   <span className="sv-label font-semibold text-ink truncate">
-                    {product.name}
+                    {activeProduct.name}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="sv-label font-semibold text-accent">
-                      {formatINR(product.offerPrice)}
+                      {formatINR(activeProduct.offerPrice)}
                     </span>
                     <a
-                      href={product.sourceUrl}
+                      href={activeProduct.sourceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
@@ -441,7 +549,7 @@ export function BuyNowSheet({
             </div>
 
             {/* Review / Rating Instructions Callout */}
-            {product.reviewInstructions && (
+            {activeProduct.reviewInstructions && (
               <div className="sv-instructions-card">
                 <div className="flex items-center gap-2">
                   <FileText
@@ -449,11 +557,11 @@ export function BuyNowSheet({
                     aria-hidden="true"
                   />
                   <span className="sv-micro text-ink-secondary">
-                    REVIEW / RATING INSTRUCTIONS ({product.dealType.toUpperCase()})
+                    REVIEW / RATING INSTRUCTIONS ({activeProduct.dealType.toUpperCase()})
                   </span>
                 </div>
                 <p className="sv-label text-ink m-0">
-                  {product.reviewInstructions}
+                  {activeProduct.reviewInstructions}
                 </p>
               </div>
             )}
@@ -461,42 +569,73 @@ export function BuyNowSheet({
             {/* Product Code (read-only auto-filled) */}
             <Input
               label="Product Code"
-              value={product.id}
+              value={activeProduct.id}
               readOnly
               aria-readonly="true"
             />
+
+            {isMediator && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Input
+                  type="text"
+                  label="User Name *"
+                  value={forUserName}
+                  onChange={(e) => setForUserName(e.target.value)}
+                  onBlur={() => markTouched('forUserName')}
+                  placeholder="Full name of shopper"
+                  error={forUserNameError}
+                  required
+                />
+                <Input
+                  type="tel"
+                  label="User Phone Number *"
+                  value={forUserPhone}
+                  onChange={(e) => setForUserPhone(e.target.value)}
+                  onBlur={() => markTouched('forUserPhone')}
+                  placeholder="10-digit mobile number"
+                  error={forUserPhoneError}
+                  required
+                />
+              </div>
+            )}
 
             {/* Grid Row 1 (3 Columns Desktop, Stacked Mobile) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <Input
                 type="email"
-                label="User Email *"
+                label={isMediator ? 'User Email (Optional)' : 'User Email *'}
                 value={userEmail}
                 onChange={(e) => setUserEmail(e.target.value)}
                 onBlur={() => markTouched('userEmail')}
                 placeholder="you@example.com"
                 error={emailError}
-                required
+                required={!isMediator}
               />
               <Input
                 type="text"
-                label="Reviewer Profile Name *"
+                label={
+                  isMediator
+                    ? 'Reviewer Profile Name (Optional)'
+                    : 'Reviewer Profile Name *'
+                }
                 value={reviewerProfileName}
                 onChange={(e) => setReviewerProfileName(e.target.value)}
                 onBlur={() => markTouched('reviewerProfileName')}
                 placeholder="Amazon/Flipkart profile name"
-                error={reviewerError}
-                required
+                error={isMediator ? undefined : reviewerError}
+                required={!isMediator}
               />
               <Input
                 type="tel"
-                label="WhatsApp Number *"
+                label={
+                  isMediator ? 'WhatsApp Number (Optional)' : 'WhatsApp Number *'
+                }
                 value={whatsappNumber}
                 onChange={(e) => setWhatsappNumber(e.target.value)}
                 onBlur={() => markTouched('whatsappNumber')}
                 placeholder="10-digit mobile number"
-                error={phoneError}
-                required
+                error={isMediator ? undefined : phoneError}
+                required={!isMediator}
               />
             </div>
 
@@ -504,13 +643,13 @@ export function BuyNowSheet({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <Input
                 type="text"
-                label="Order ID *"
+                label={isMediator ? 'Platform Order ID (Optional)' : 'Order ID *'}
                 value={orderId}
                 onChange={(e) => setOrderId(e.target.value)}
                 onBlur={() => markTouched('orderId')}
                 placeholder="e.g. 402-1234567-8901234"
-                error={orderIdError}
-                required
+                error={isMediator ? undefined : orderIdError}
+                required={!isMediator}
               />
               <Input
                 type="date"
@@ -528,7 +667,7 @@ export function BuyNowSheet({
                 value={orderAmount}
                 onChange={(e) => setOrderAmount(e.target.value)}
                 onBlur={() => markTouched('orderAmount')}
-                placeholder={String(product.offerPrice)}
+                placeholder={String(activeProduct.offerPrice)}
                 error={amountError}
                 required
               />
@@ -541,7 +680,8 @@ export function BuyNowSheet({
                 {(['review', 'rating'] as const).map((dt) => {
                   const selected = dealType === dt;
                   const disabled =
-                    product.dealType !== 'both' && product.dealType !== dt;
+                    activeProduct.dealType !== 'both' &&
+                    activeProduct.dealType !== dt;
                   return (
                     <button
                       key={dt}
@@ -769,7 +909,7 @@ export function BuyNowSheet({
           </form>
         )}
 
-        {product && submittedOrder && (
+        {activeProduct && submittedOrder && (
           <div className="sv-content-crossfade flex flex-col gap-6 pt-2">
             <div className="flex flex-col items-center gap-3 text-left sm:text-center">
               <CheckCircle2 className="sv-success-icon" aria-hidden="true" />
@@ -788,17 +928,17 @@ export function BuyNowSheet({
             </span>
 
             <div className="flex flex-col gap-3">
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
-                onClick={() => {
-                  onClose();
-                  navigate('/user/orders');
-                }}
-              >
-                View in Order History
-              </Button>
+                <Button
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  onClick={() => {
+                    onClose();
+                    navigate(isMediator ? '/mediator/queue' : '/user/orders');
+                  }}
+                >
+                  {isMediator ? 'View in Queue' : 'View in Order History'}
+                </Button>
               <Button variant="ghost" fullWidth onClick={onClose}>
                 Back to shop
               </Button>

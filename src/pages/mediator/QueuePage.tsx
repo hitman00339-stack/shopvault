@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
   MoreVertical,
+  Plus,
   ShieldAlert,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -12,45 +13,37 @@ import {
   Button,
   Card,
   Chip,
+  ConfirmSheet,
   EmptyState,
   Table,
-  type ChipTone,
+  Toast,
   type TableColumn,
 } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type OrderSubmission,
   type Product,
-  type VerificationStatus,
 } from '../../data/products';
 import {
+  deriveEscrowOrderState,
   fetchMediatorOrders,
   fetchProducts,
   formatINR,
   loadSession,
+  requestOrderRefund,
 } from '../../lib/api';
 
-function verificationTone(status: VerificationStatus): ChipTone {
-  switch (status) {
-    case 'pending':
-      return 'warning';
-    case 'verified':
-      return 'success';
-    case 'rejected':
-      return 'danger';
-  }
-}
+const BuyNowSheet = lazy(() =>
+  import('../../components/shop/BuyNowSheet').then((m) => ({
+    default: m.BuyNowSheet,
+  })),
+);
 
-function verificationLabel(status: VerificationStatus): string {
-  switch (status) {
-    case 'pending':
-      return 'Pending Verification';
-    case 'verified':
-      return 'Verified';
-    case 'rejected':
-      return 'Rejected';
-  }
-}
+const SubmitReviewSheet = lazy(() =>
+  import('../../components/shop/SubmitReviewSheet').then((m) => ({
+    default: m.SubmitReviewSheet,
+  })),
+);
 
 function buildSparklinePoints(values: number[]): string {
   const min = Math.min(...values);
@@ -73,6 +66,10 @@ export function QueuePage() {
   const [selectedOrder, setSelectedOrder] = useState<OrderSubmission | null>(
     null,
   );
+  const [orderSheetOpen, setOrderSheetOpen] = useState(false);
+  const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
+  const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -100,8 +97,9 @@ export function QueuePage() {
     if (!currentMediator) return [];
     return orders.filter(
       (o) =>
+        o.userId === currentMediator.id ||
         o.mediatorName.trim().toLowerCase() ===
-        currentMediator.name.trim().toLowerCase(),
+          currentMediator.name.trim().toLowerCase(),
     );
   }, [orders, currentMediator]);
 
@@ -139,6 +137,21 @@ export function QueuePage() {
     ];
   }, [assignedOrders]);
 
+  const handleConfirmRefund = async () => {
+    if (!refundTarget) return;
+    try {
+      const updated = await requestOrderRefund(refundTarget.id);
+      setOrders((prev) =>
+        prev.map((o) => (o.id === updated.id ? updated : o)),
+      );
+      setToast('Refund requested. Funds will return to your saved bank account.');
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to request refund.',
+      );
+    }
+  };
+
   const columns: TableColumn<OrderSubmission>[] = [
     {
       key: 'order',
@@ -146,6 +159,8 @@ export function QueuePage() {
       align: 'left',
       render: (row) => {
         const prod = productById[row.productId];
+        const customerLabel =
+          row.forUserName || row.reviewerProfileName || 'Shopper';
         return (
           <div className="flex items-center gap-3 min-w-0">
             <div className="sv-table-thumb">
@@ -159,7 +174,7 @@ export function QueuePage() {
                 {prod?.name ?? 'Shop Product'}
               </span>
               <span className="sv-label text-ink-secondary truncate">
-                #{row.orderId} · {row.reviewerProfileName}
+                #{row.orderId || row.id.slice(-6)} · {customerLabel}
               </span>
             </div>
           </div>
@@ -178,13 +193,12 @@ export function QueuePage() {
     },
     {
       key: 'status',
-      header: 'Verification',
+      header: 'Escrow State',
       align: 'left',
-      render: (row) => (
-        <Chip tone={verificationTone(row.mediatorVerification.status)}>
-          {verificationLabel(row.mediatorVerification.status)}
-        </Chip>
-      ),
+      render: (row) => {
+        const escrow = deriveEscrowOrderState(row);
+        return <Chip tone={escrow.tone}>{escrow.label}</Chip>;
+      },
     },
     {
       key: 'amount',
@@ -210,37 +224,73 @@ export function QueuePage() {
       key: 'action',
       header: 'Action',
       align: 'right',
-      render: (row) => (
-        <Button
-          variant={
-            row.mediatorVerification.status === 'pending' ? 'primary' : 'ghost'
-          }
-          size="sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            navigate(`/mediator/case/${row.id}`);
-          }}
-        >
-          {row.mediatorVerification.status === 'pending'
-            ? 'Verify Order'
-            : 'Inspect'}
-        </Button>
-      ),
+      render: (row) => {
+        const escrow = deriveEscrowOrderState(row);
+        return (
+          <div
+            className="inline-flex items-center justify-end gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {escrow.canSubmitReview && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setReviewTarget(row)}
+              >
+                Submit Review
+              </Button>
+            )}
+            {escrow.canRequestRefund && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setRefundTarget(row)}
+              >
+                Request Refund
+              </Button>
+            )}
+            <Button
+              variant={
+                row.mediatorVerification.status === 'pending'
+                  ? 'primary'
+                  : 'ghost'
+              }
+              size="sm"
+              onClick={() => navigate(`/mediator/case/${row.id}`)}
+            >
+              {row.mediatorVerification.status === 'pending'
+                ? 'Verify Order'
+                : 'Inspect'}
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
   return (
     <AppShell variant="mediator" title="Verification Queue">
-      <div className="flex flex-col gap-6">
-        <header className="flex flex-col gap-2">
-          <h1 className="sv-h1 text-ink">Verification Queue</h1>
-          <p className="sv-body text-ink-secondary m-0">
-            Active user orders assigned to{' '}
-            <strong className="font-semibold text-ink">
-              {currentMediator?.name ?? 'Mediator'}
-            </strong>
-            . Verify screenshots and review submissions promptly.
-          </p>
+      <div className="flex flex-col gap-6 pb-24 md:pb-16">
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-col gap-2">
+            <h1 className="sv-h1 text-ink">Verification Queue</h1>
+            <p className="sv-body text-ink-secondary m-0">
+              Active user orders assigned to{' '}
+              <strong className="font-semibold text-ink">
+                {currentMediator?.name ?? 'Mediator'}
+              </strong>
+              . Place orders for users, track 15-day review timers, and verify proofs.
+            </p>
+          </div>
+
+          <Button
+            variant="primary"
+            className="hidden md:inline-flex sv-btn-lift shrink-0"
+            leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => setOrderSheetOpen(true)}
+          >
+            Place Order for User
+          </Button>
         </header>
 
         {/* Three Semantic Metric Cards */}
@@ -291,7 +341,11 @@ export function QueuePage() {
           {assignedOrders.length === 0 ? (
             <EmptyState
               title="No active orders assigned"
-              description={`Orders assigned to ${currentMediator?.name ?? 'your account'} via user Buy Now checkout will appear here.`}
+              description={`Orders placed for users or assigned to ${currentMediator?.name ?? 'your account'} will appear here.`}
+              action={{
+                label: 'Place Order for User',
+                onClick: () => setOrderSheetOpen(true),
+              }}
             />
           ) : (
             <>
@@ -306,30 +360,25 @@ export function QueuePage() {
               <div className="sv-mobile-cards">
                 {assignedOrders.map((row) => {
                   const prod = productById[row.productId];
+                  const escrow = deriveEscrowOrderState(row);
+                  const customerLabel =
+                    row.forUserName || row.reviewerProfileName || 'Shopper';
                   return (
                     <Card key={row.id} className="flex flex-col gap-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-3 min-w-0">
                           <div className="sv-table-thumb">
                             <img
-                              src={row.screenshotUrl}
-                              alt={`Order ${row.orderId} screenshot`}
+                              src={row.finalReviewScreenshotUrl || row.screenshotUrl}
+                              alt={`Order ${row.orderId || row.id} screenshot`}
                             />
                           </div>
                           <div className="flex flex-col gap-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="sv-micro text-ink-secondary">
-                                #{row.orderId}
+                                #{row.orderId || row.id.slice(-6)}
                               </span>
-                              <Chip
-                                tone={verificationTone(
-                                  row.mediatorVerification.status,
-                                )}
-                              >
-                                {verificationLabel(
-                                  row.mediatorVerification.status,
-                                )}
-                              </Chip>
+                              <Chip tone={escrow.tone}>{escrow.label}</Chip>
                             </div>
                             <h2 className="sv-h2 text-ink">
                               {prod?.name ?? 'Shop Product'}
@@ -340,7 +389,7 @@ export function QueuePage() {
                         <button
                           type="button"
                           className="sv-icon-btn shrink-0"
-                          aria-label={`Actions for order ${row.orderId}`}
+                          aria-label={`Actions for order ${row.orderId || row.id}`}
                           onClick={() => setSelectedOrder(row)}
                         >
                           <MoreVertical className="w-5 h-5" aria-hidden="true" />
@@ -349,26 +398,46 @@ export function QueuePage() {
 
                       <div className="flex items-center justify-between gap-2 text-ink-secondary sv-label">
                         <span className="truncate">
-                          {row.reviewerProfileName} · {row.orderDate}
+                          {customerLabel} · {row.orderDate}
                         </span>
                         <span className="font-semibold text-ink shrink-0">
                           {formatINR(row.orderAmount)}
                         </span>
                       </div>
 
-                      <Button
-                        variant={
-                          row.mediatorVerification.status === 'pending'
-                            ? 'primary'
-                            : 'secondary'
-                        }
-                        fullWidth
-                        onClick={() => navigate(`/mediator/case/${row.id}`)}
-                      >
-                        {row.mediatorVerification.status === 'pending'
-                          ? 'Verify Order'
-                          : 'Inspect order'}
-                      </Button>
+                      <div className="flex flex-wrap gap-2">
+                        {escrow.canSubmitReview && (
+                          <Button
+                            variant="primary"
+                            fullWidth
+                            onClick={() => setReviewTarget(row)}
+                          >
+                            Submit Review
+                          </Button>
+                        )}
+                        {escrow.canRequestRefund && (
+                          <Button
+                            variant="ghost"
+                            fullWidth
+                            onClick={() => setRefundTarget(row)}
+                          >
+                            Request Refund
+                          </Button>
+                        )}
+                        <Button
+                          variant={
+                            row.mediatorVerification.status === 'pending'
+                              ? 'primary'
+                              : 'secondary'
+                          }
+                          fullWidth
+                          onClick={() => navigate(`/mediator/case/${row.id}`)}
+                        >
+                          {row.mediatorVerification.status === 'pending'
+                            ? 'Verify Order'
+                            : 'Inspect order'}
+                        </Button>
+                      </div>
                     </Card>
                   );
                 })}
@@ -378,10 +447,24 @@ export function QueuePage() {
         </section>
       </div>
 
+      {/* Floating Place Order for User CTA (Mobile + Desktop) */}
+      <Button
+        variant="primary"
+        className="sv-fab-mobile rounded-full sv-btn-lift"
+        leftIcon={<Plus className="w-4 h-4" />}
+        onClick={() => setOrderSheetOpen(true)}
+      >
+        Place Order for User
+      </Button>
+
       <BottomSheet
         open={Boolean(selectedOrder)}
         onClose={() => setSelectedOrder(null)}
-        title={selectedOrder ? `Order #${selectedOrder.orderId}` : 'Order actions'}
+        title={
+          selectedOrder
+            ? `Order #${selectedOrder.orderId || selectedOrder.id.slice(-6)}`
+            : 'Order actions'
+        }
       >
         {selectedOrder && (
           <div className="flex flex-col gap-2">
@@ -396,6 +479,32 @@ export function QueuePage() {
             >
               Verify &amp; inspect order
             </Button>
+            {deriveEscrowOrderState(selectedOrder).canSubmitReview && (
+              <Button
+                variant="secondary"
+                fullWidth
+                onClick={() => {
+                  const target = selectedOrder;
+                  setSelectedOrder(null);
+                  setReviewTarget(target);
+                }}
+              >
+                Submit Review
+              </Button>
+            )}
+            {deriveEscrowOrderState(selectedOrder).canRequestRefund && (
+              <Button
+                variant="ghost"
+                fullWidth
+                onClick={() => {
+                  const target = selectedOrder;
+                  setSelectedOrder(null);
+                  setRefundTarget(target);
+                }}
+              >
+                Request Refund
+              </Button>
+            )}
             <Button
               variant="secondary"
               fullWidth
@@ -409,6 +518,53 @@ export function QueuePage() {
           </div>
         )}
       </BottomSheet>
+
+      {orderSheetOpen && (
+        <Suspense fallback={null}>
+          <BuyNowSheet
+            open={orderSheetOpen}
+            product={null}
+            products={products}
+            onClose={() => setOrderSheetOpen(false)}
+            onSubmitted={(created, msg) => {
+              setOrders((prev) => [created, ...prev]);
+              setToast(msg);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {reviewTarget && (
+        <Suspense fallback={null}>
+          <SubmitReviewSheet
+            order={reviewTarget}
+            product={productById[reviewTarget.productId]}
+            onClose={() => setReviewTarget(null)}
+            onSubmitted={(updated, msg) => {
+              setOrders((prev) =>
+                prev.map((o) => (o.id === updated.id ? updated : o)),
+              );
+              setToast(msg);
+            }}
+          />
+        </Suspense>
+      )}
+
+      <ConfirmSheet
+        open={Boolean(refundTarget)}
+        onClose={() => setRefundTarget(null)}
+        title="Request Refund"
+        targetLabel={
+          refundTarget
+            ? `Order #${refundTarget.orderId || refundTarget.id.slice(-6)} (${formatINR(refundTarget.orderAmount)})`
+            : ''
+        }
+        consequence="Are you sure? Funds will be returned to your saved bank account."
+        confirmLabel="Confirm Refund Request"
+        onConfirm={handleConfirmRefund}
+      />
+
+      <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
 }

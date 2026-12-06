@@ -63,8 +63,14 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
+      to: '/user/sellers',
+      label: 'Seller Reports',
+      shortLabel: 'Sellers',
+      icon: <Briefcase className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/user/profile',
-      label: 'Rewards & Wallet',
+      label: 'Rewards & Bank',
       shortLabel: 'Profile',
       icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
@@ -93,6 +99,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Activity Log',
       shortLabel: 'Log',
       icon: <MessageSquare className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/profile',
+      label: 'Bank & Profile',
+      shortLabel: 'Bank',
+      icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
   ],
   admin: [

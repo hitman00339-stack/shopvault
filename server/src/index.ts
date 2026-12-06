@@ -7,6 +7,7 @@ import authRoutes from './routes/auth';
 import brandRoutes from './routes/brands';
 import productRoutes from './routes/products';
 import orderRoutes from './routes/orders';
+import userRoutes from './routes/users';
 import { seedIfEmpty } from './seed';
 
 dotenv.config();
@@ -34,6 +35,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/brands', brandRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/users', userRoutes);
 
 async function start() {
   try {

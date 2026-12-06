@@ -27,11 +27,23 @@ export interface Product {
 export type OrderStatus = 'pending' | 'approved' | 'rejected';
 export type DealType = 'review' | 'rating';
 export type VerificationStatus = 'pending' | 'verified' | 'rejected';
+export type AdminVerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
+export type PayoutStatus = 'PENDING' | 'PAID_TO_USER' | 'COMMISSION_PAID';
+export type RefundStatus = 'NONE' | 'REQUESTED' | 'APPROVED' | 'REJECTED';
+export type ReviewApprovalStatus = 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export interface MediatorVerification {
   status: VerificationStatus;
   verifiedAt?: string;
   note?: string;
+}
+
+export interface OrderUserBank {
+  name: string;
+  email: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
 }
 
 export interface OrderSubmission {
@@ -41,9 +53,13 @@ export interface OrderSubmission {
   submittedAt: string;
   deadline: string;
   orderId: string;
+  platformOrderId?: string;
   userEmail: string;
   reviewerProfileName: string;
   whatsappNumber: string;
+  forUserName?: string;
+  forUserPhone?: string;
+  createdByRole?: 'user' | 'mediator' | 'admin';
   orderDate: string;
   orderAmount: number;
   dealType: DealType;
@@ -52,6 +68,16 @@ export interface OrderSubmission {
   status: OrderStatus;
   mediatorVerification: MediatorVerification;
   userReviewText: string;
+  mediatorCommission?: number;
+  adminVerificationStatus?: AdminVerificationStatus;
+  payoutStatus?: PayoutStatus;
+  refundStatus?: RefundStatus;
+  amountReceived?: boolean;
+  reviewLink?: string;
+  finalReviewScreenshotUrl?: string;
+  reviewSubmittedAt?: string;
+  reviewApprovalStatus?: ReviewApprovalStatus;
+  userBank?: OrderUserBank;
 }
 
 export { AVAILABLE_MEDIATORS } from './mediator';
