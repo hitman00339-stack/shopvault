@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id             String   @id @default(cuid())
+  name           String
+  email          String   @unique
+  password       String
+  role           String   @default("user")
+  mediatorStatus String?
+  trustScore     Int      @default(80)
+  joinedAt       DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  orders         Order[]
+}
+
+model Brand {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  createdAt DateTime  @default(now())
+  products  Product[]
+}
+
+model Product {
+  id                 String   @id @default(cuid())
+  name               String
+  imageUrl           String
+  sourcePlatform     String
+  sourceUrl          String
+  available          Int      @default(0)
+  actualPrice        Float
+  offerPrice         Float
+  status             String   @default("active")
+  brandId            String
+  brand              Brand    @relation(fields: [brandId], references: [id])
+  dealType           String   @default("review")
+  reviewInstructions String
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  orders             Order[]
+}
+
+model Order {
+  id                  String    @id @default(cuid())
+  productId           String
+  product             Product   @relation(fields: [productId], references: [id])
+  userId              String
+  user                User      @relation(fields: [userId], references: [id])
+  submittedAt         DateTime  @default(now())
+  deadline            DateTime
+  orderId             String
+  userEmail           String
+  reviewerProfileName String
+  whatsappNumber      String
+  orderDate           String
+  orderAmount         Float
+  dealType            String
+  mediatorName        String
+  screenshotUrl       String
+  status              String    @default("pending")
+  verificationStatus  String    @default("pending")
+  verifiedAt          DateTime?
+  verificationNote    String?
+  userReviewText      String    @default("")
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}

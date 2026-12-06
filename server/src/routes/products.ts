@@ -1,0 +1,194 @@
+import { Router, type Response } from 'express';
+import { prisma } from '../prisma';
+import { authenticate, requireRole } from '../middleware/auth';
+
+const router = Router();
+
+function serializeProduct(p: {
+  id: string;
+  name: string;
+  imageUrl: string;
+  sourcePlatform: string;
+  sourceUrl: string;
+  available: number;
+  actualPrice: number;
+  offerPrice: number;
+  status: string;
+  brandId: string;
+  dealType: string;
+  reviewInstructions: string;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: p.id,
+    name: p.name,
+    imageUrl: p.imageUrl,
+    sourcePlatform: p.sourcePlatform,
+    sourceUrl: p.sourceUrl,
+    available: p.available,
+    actualPrice: p.actualPrice,
+    offerPrice: p.offerPrice,
+    status: p.status,
+    brandId: p.brandId,
+    dealType: p.dealType,
+    reviewInstructions: p.reviewInstructions,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString(),
+  };
+}
+
+router.get('/', async (_req, res: Response): Promise<void> => {
+  try {
+    const products = await prisma.product.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(products.map(serializeProduct));
+  } catch (err) {
+    console.error('Get products error:', err);
+    res.status(500).json({ error: 'Failed to load products.' });
+  }
+});
+
+router.post(
+  '/',
+  authenticate,
+  requireRole('admin'),
+  async (req, res: Response): Promise<void> => {
+    try {
+      const body = req.body as {
+        id?: string;
+        name?: string;
+        imageUrl?: string;
+        sourcePlatform?: string;
+        sourceUrl?: string;
+        available?: number;
+        actualPrice?: number;
+        offerPrice?: number;
+        status?: string;
+        brandId?: string;
+        dealType?: string;
+        reviewInstructions?: string;
+      };
+
+      const name = (body.name ?? '').trim();
+      const sourceUrl = (body.sourceUrl ?? '').trim();
+      const reviewInstructions = (body.reviewInstructions ?? '').trim();
+      const brandId = (body.brandId ?? '').trim();
+
+      if (!name || !sourceUrl || !brandId || !reviewInstructions) {
+        res.status(400).json({ error: 'Missing required product fields.' });
+        return;
+      }
+
+      const available = Number(body.available ?? 0);
+      const actualPrice = Number(body.actualPrice ?? 0);
+      const offerPrice = Number(body.offerPrice ?? 0);
+      const status =
+        available <= 0
+          ? 'sold_out'
+          : body.status === 'paused'
+            ? 'paused'
+            : 'active';
+
+      const created = await prisma.product.create({
+        data: {
+          name,
+          imageUrl:
+            body.imageUrl?.trim() ||
+            'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&q=80',
+          sourcePlatform: body.sourcePlatform === 'flipkart' ? 'flipkart' : 'amazon',
+          sourceUrl,
+          available,
+          actualPrice,
+          offerPrice,
+          status,
+          brandId,
+          dealType:
+            body.dealType === 'rating' || body.dealType === 'both'
+              ? body.dealType
+              : 'review',
+          reviewInstructions,
+        },
+      });
+
+      res.status(201).json(serializeProduct(created));
+    } catch (err) {
+      console.error('Create product error:', err);
+      res.status(500).json({ error: 'Failed to create product.' });
+    }
+  },
+);
+
+router.put(
+  '/:id',
+  authenticate,
+  requireRole('admin'),
+  async (req, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const body = req.body as {
+        name?: string;
+        imageUrl?: string;
+        sourcePlatform?: string;
+        sourceUrl?: string;
+        available?: number;
+        actualPrice?: number;
+        offerPrice?: number;
+        status?: string;
+        brandId?: string;
+        dealType?: string;
+        reviewInstructions?: string;
+      };
+
+      const available = Number(body.available ?? 0);
+      const status =
+        available <= 0
+          ? 'sold_out'
+          : body.status === 'paused'
+            ? 'paused'
+            : 'active';
+
+      const updated = await prisma.product.update({
+        where: { id },
+        data: {
+          name: body.name?.trim(),
+          imageUrl: body.imageUrl?.trim(),
+          sourcePlatform: body.sourcePlatform,
+          sourceUrl: body.sourceUrl?.trim(),
+          available,
+          actualPrice: body.actualPrice !== undefined ? Number(body.actualPrice) : undefined,
+          offerPrice: body.offerPrice !== undefined ? Number(body.offerPrice) : undefined,
+          status,
+          brandId: body.brandId,
+          dealType: body.dealType,
+          reviewInstructions: body.reviewInstructions?.trim(),
+        },
+      });
+
+      res.json(serializeProduct(updated));
+    } catch (err) {
+      console.error('Update product error:', err);
+      res.status(500).json({ error: 'Failed to update product.' });
+    }
+  },
+);
+
+router.delete(
+  '/:id',
+  authenticate,
+  requireRole('admin'),
+  async (req, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      await prisma.order.deleteMany({ where: { productId: id } });
+      await prisma.product.delete({ where: { id } });
+      res.status(204).send();
+    } catch (err) {
+      console.error('Delete product error:', err);
+      res.status(500).json({ error: 'Failed to delete product.' });
+    }
+  },
+);
+
+export default router;

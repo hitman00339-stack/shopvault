@@ -1,0 +1,699 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Bookmark,
+  Clock,
+  ExternalLink,
+  LayoutGrid,
+  List,
+  MapPin,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { AppShell } from '../../components/layout/AppShell';
+import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
+import { ProductCard } from '../../components/shop/ProductCard';
+import { SourceBadge } from '../../components/shop/SourceBadge';
+import {
+  BottomSheet,
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Input,
+  Skeleton,
+  Table,
+  Toast,
+  type TableColumn,
+} from '../../components/ui';
+import { DISCOVER_LOCATIONS } from '../../data/deals';
+import type { OrderSubmission, Product } from '../../data/products';
+import {
+  fetchProducts,
+  fetchUserOrders,
+  formatINR,
+  loadRecentProductIds,
+  loadSavedProductIds,
+  recordRecentProductId,
+  toggleSavedProductId,
+} from '../../lib/api';
+
+type ShopFilter =
+  | 'All'
+  | 'Amazon'
+  | 'Flipkart'
+  | 'Under ₹2000'
+  | 'Under ₹5000'
+  | 'Available now';
+
+type ViewMode = 'grid' | 'table';
+
+const SHOP_FILTERS: ShopFilter[] = [
+  'All',
+  'Amazon',
+  'Flipkart',
+  'Under ₹2000',
+  'Under ₹5000',
+  'Available now',
+];
+
+export interface DiscoverPageProps {
+  onOpenBuyNow?: (product: Product) => void;
+}
+
+export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
+  const navigate = useNavigate();
+  const [loading, setLoading] = useState(true);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<OrderSubmission[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>(() =>
+    loadSavedProductIds(),
+  );
+  const [recentIds, setRecentIds] = useState<string[]>(() =>
+    loadRecentProductIds(),
+  );
+  const [query, setQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<ShopFilter>('All');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [location, setLocation] = useState(DISCOVER_LOCATIONS[0]);
+  const [locationSheetOpen, setLocationSheetOpen] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const locationBtnRef = useRef<HTMLButtonElement>(null);
+  const filterBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetchProducts().catch(() => []),
+      fetchUserOrders().catch(() => []),
+    ]).then(([prods, ords]) => {
+      if (!active) return;
+      setProducts(prods);
+      setOrders(ords);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const orderedProductIds = useMemo(
+    () => new Set(orders.map((o) => o.productId)),
+    [orders],
+  );
+
+  const visibleCatalog = useMemo(
+    () => products.filter((p) => p.status !== 'paused'),
+    [products],
+  );
+
+  const filteredProducts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return visibleCatalog.filter((p) => {
+      if (activeFilter === 'Amazon' && p.sourcePlatform !== 'amazon')
+        return false;
+      if (activeFilter === 'Flipkart' && p.sourcePlatform !== 'flipkart')
+        return false;
+      if (activeFilter === 'Under ₹2000' && p.offerPrice >= 2000) return false;
+      if (activeFilter === 'Under ₹5000' && p.offerPrice >= 5000) return false;
+      if (
+        activeFilter === 'Available now' &&
+        (p.status === 'sold_out' || p.available === 0)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sourcePlatform.toLowerCase().includes(q)
+      );
+    });
+  }, [visibleCatalog, activeFilter, query]);
+
+  const indexedRows = useMemo(
+    () => filteredProducts.map((product, index) => ({ product, index: index + 1 })),
+    [filteredProducts],
+  );
+
+  const savedProducts = useMemo(
+    () => visibleCatalog.filter((p) => savedIds.includes(p.id)),
+    [visibleCatalog, savedIds],
+  );
+
+  const recentProducts = useMemo(
+    () =>
+      recentIds
+        .map((id) => visibleCatalog.find((p) => p.id === id))
+        .filter((p): p is Product => Boolean(p)),
+    [visibleCatalog, recentIds],
+  );
+
+  const handleToggleSave = (id: string) => {
+    setSavedIds(toggleSavedProductId(id));
+  };
+
+  const handleBuyNow = (product: Product) => {
+    setRecentIds(recordRecentProductId(product.id));
+    if (onOpenBuyNow) {
+      onOpenBuyNow(product);
+    } else {
+      setBuyProduct(product);
+    }
+  };
+
+  const handleInspect = (product: Product) => {
+    setRecentIds(recordRecentProductId(product.id));
+  };
+
+  const hasActiveFilter = activeFilter !== 'All';
+
+  const tableColumns: TableColumn<{ product: Product; index: number }>[] = [
+    {
+      key: 'index',
+      header: '#',
+      align: 'left',
+      render: ({ index }) => (
+        <span className="sv-label text-ink-secondary tabular-nums">{index}</span>
+      ),
+    },
+    {
+      key: 'product',
+      header: 'PRODUCT',
+      align: 'left',
+      render: ({ product }) => (
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="sv-table-thumb">
+            <img src={product.imageUrl} alt={product.name} />
+          </div>
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="sv-body font-semibold text-ink truncate max-w-xs">
+              {product.name}
+            </span>
+            <div className="flex items-center gap-2">
+              <SourceBadge platform={product.sourcePlatform} />
+              <a
+                href={product.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+              >
+                <span>Order link</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'details',
+      header: 'DEAL DETAILS',
+      align: 'left',
+      render: ({ product }) => (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-1">
+            {(product.dealType === 'review' || product.dealType === 'both') && (
+              <Chip tone="neutral">Review</Chip>
+            )}
+            {(product.dealType === 'rating' || product.dealType === 'both') && (
+              <Chip tone="neutral">Rating</Chip>
+            )}
+          </div>
+          <span className="sv-micro text-ink-secondary">
+            {product.available} slots · Offer {formatINR(product.offerPrice)}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'price',
+      header: 'ORIGINAL PRICE',
+      align: 'right',
+      render: ({ product }) => (
+        <span className="sv-body font-medium text-ink tabular-nums">
+          {formatINR(product.actualPrice)}
+        </span>
+      ),
+    },
+    {
+      key: 'slots',
+      header: 'AVAILABLE SLOTS',
+      align: 'left',
+      render: ({ product }) => {
+        const isLowOrOut = product.available < 5 || product.status === 'sold_out';
+        return (
+          <div className="inline-flex items-center gap-2">
+            <span
+              className={`sv-avail-dot ${
+                isLowOrOut ? 'sv-avail-dot--danger' : 'sv-avail-dot--ok'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="sv-label text-ink tabular-nums">
+              {product.available} left
+            </span>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'action',
+      header: 'ACTION',
+      align: 'right',
+      render: ({ product }) => {
+        const isOrdered = orderedProductIds.has(product.id);
+        const isSoldOut =
+          product.status === 'sold_out' || product.available === 0;
+
+        if (isOrdered) {
+          return (
+            <Button variant="ghost" size="sm" disabled>
+              Pending
+            </Button>
+          );
+        }
+        if (isSoldOut) {
+          return (
+            <Button variant="secondary" size="sm" disabled>
+              Sold out
+            </Button>
+          );
+        }
+        return (
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => handleBuyNow(product)}
+          >
+            Buy Now
+          </Button>
+        );
+      },
+    },
+  ];
+
+  return (
+    <AppShell variant="user" title="Available Deals">
+      <div className="sv-shop-container mx-auto flex flex-col gap-8">
+        <header className="flex flex-col gap-1">
+          <h1 className="sv-h1 text-ink">Available Deals</h1>
+          <p className="sv-body text-ink-secondary m-0">
+            Curated Amazon and Flipkart offers with verified ShapVault pricing.
+          </p>
+        </header>
+
+        {/* Clean Toolbar: Location Pill + Search + Filter + View Mode Toggle */}
+        <section
+          aria-label="Location, search, filters, and view options"
+          className="sv-shop-toolbar sv-glass"
+        >
+          <button
+            ref={locationBtnRef}
+            type="button"
+            className="sv-location-pill"
+            onClick={() => setLocationSheetOpen(true)}
+            aria-label={`Change location, currently ${location}`}
+          >
+            <MapPin className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+            <span className="truncate">{location}</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+            <div className="flex-1 min-w-36">
+              <Input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onClear={() => setQuery('')}
+                placeholder="Search products"
+                aria-label="Search shop products"
+              />
+            </div>
+
+            <button
+              ref={filterBtnRef}
+              type="button"
+              onClick={() => setFilterSheetOpen(true)}
+              className="sv-icon-btn sv-filter-btn"
+              aria-label={
+                hasActiveFilter
+                  ? `Filter products (${activeFilter} active)`
+                  : 'Filter products'
+              }
+            >
+              <SlidersHorizontal className="w-5 h-5" aria-hidden="true" />
+              {hasActiveFilter && (
+                <span className="sv-filter-dot" aria-hidden="true" />
+              )}
+            </button>
+
+            <div
+              className="sv-view-toggle"
+              role="group"
+              aria-label="Catalog layout view"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                aria-pressed={viewMode === 'grid'}
+                aria-label="Grid View"
+                className={`sv-view-btn ${
+                  viewMode === 'grid' ? 'sv-view-btn--active' : ''
+                }`.trim()}
+              >
+                <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                aria-pressed={viewMode === 'table'}
+                aria-label="Table View"
+                className={`sv-view-btn ${
+                  viewMode === 'table' ? 'sv-view-btn--active' : ''
+                }`.trim()}
+              >
+                <List className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Table</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {loading ? (
+          <div
+            className="sv-product-grid"
+            aria-busy="true"
+            aria-label="Loading products"
+          >
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+              <Card key={idx} className="flex flex-col gap-3">
+                <Skeleton variant="card" />
+                <Skeleton variant="heading" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <div className="sv-content-crossfade flex flex-col gap-10">
+            <section aria-label="Shop catalog" className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="sv-h2 text-ink">All products</h2>
+                  {hasActiveFilter && (
+                    <Chip tone="neutral">{activeFilter}</Chip>
+                  )}
+                </div>
+                {(hasActiveFilter || query.trim()) && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setActiveFilter('All');
+                      setQuery('');
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                )}
+              </div>
+
+              {filteredProducts.length === 0 ? (
+                <EmptyState
+                  title="No matching products"
+                  description="No shop listings match your current search or filter."
+                  action={{
+                    label: 'Reset filters',
+                    onClick: () => {
+                      setActiveFilter('All');
+                      setQuery('');
+                    },
+                  }}
+                />
+              ) : viewMode === 'grid' ? (
+                <div className="sv-product-grid">
+                  {filteredProducts.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      saved={savedIds.includes(product.id)}
+                      onToggleSave={handleToggleSave}
+                      onBuyNow={handleBuyNow}
+                      onInspect={handleInspect}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <Table
+                    ariaLabel="Available deals catalog table"
+                    columns={tableColumns}
+                    rows={indexedRows}
+                    keyExtractor={({ product }) => product.id}
+                  />
+
+                  <div className="sv-mobile-cards">
+                    {indexedRows.map(({ product, index }) => {
+                      const isOrdered = orderedProductIds.has(product.id);
+                      const isSoldOut =
+                        product.status === 'sold_out' || product.available === 0;
+                      const isLowOrOut =
+                        product.available < 5 || product.status === 'sold_out';
+
+                      return (
+                        <Card key={product.id} className="flex flex-col gap-4">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span className="sv-micro text-ink-secondary pt-1 tabular-nums">
+                              #{index}
+                            </span>
+                            <div className="sv-table-thumb">
+                              <img src={product.imageUrl} alt={product.name} />
+                            </div>
+                            <div className="flex-1 min-w-0 flex flex-col gap-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <SourceBadge platform={product.sourcePlatform} />
+                                <a
+                                  href={product.sourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+                                >
+                                  <span>Order link</span>
+                                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                </a>
+                              </div>
+                              <h3 className="sv-body font-semibold text-ink m-0">
+                                {product.name}
+                              </h3>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1">
+                              {(product.dealType === 'review' ||
+                                product.dealType === 'both') && (
+                                <Chip tone="neutral">Review</Chip>
+                              )}
+                              {(product.dealType === 'rating' ||
+                                product.dealType === 'both') && (
+                                <Chip tone="neutral">Rating</Chip>
+                              )}
+                            </div>
+                            <div className="inline-flex items-center gap-2">
+                              <span
+                                className={`sv-avail-dot ${
+                                  isLowOrOut
+                                    ? 'sv-avail-dot--danger'
+                                    : 'sv-avail-dot--ok'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span className="sv-label text-ink tabular-nums">
+                                {product.available} left
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
+                            <div className="flex flex-col">
+                              <span className="sv-micro text-ink-tertiary">
+                                ORIGINAL MRP
+                              </span>
+                              <span className="sv-h2 font-semibold text-ink tabular-nums">
+                                {formatINR(product.actualPrice)}
+                              </span>
+                            </div>
+
+                            {isOrdered ? (
+                              <Button variant="ghost" size="sm" disabled>
+                                Pending
+                              </Button>
+                            ) : isSoldOut ? (
+                              <Button variant="secondary" size="sm" disabled>
+                                Sold out
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleBuyNow(product)}
+                              >
+                                Buy Now
+                              </Button>
+                            )}
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </section>
+
+            {/* Saved Section at Bottom */}
+            {savedProducts.length > 0 && (
+              <section aria-label="Saved products" className="flex flex-col gap-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bookmark className="w-4 h-4 text-accent" aria-hidden="true" />
+                    <h2 className="sv-h2 text-ink">Saved</h2>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => navigate('/user/saved')}
+                  >
+                    See all
+                  </Button>
+                </div>
+                <div className="sv-product-grid">
+                  {savedProducts.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      saved
+                      onToggleSave={handleToggleSave}
+                      onBuyNow={handleBuyNow}
+                      onInspect={handleInspect}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Recently Viewed Section at Bottom */}
+            {recentProducts.length > 0 && (
+              <section
+                aria-label="Recently viewed products"
+                className="flex flex-col gap-4"
+              >
+                <div className="flex items-center gap-2">
+                  <Clock
+                    className="w-4 h-4 text-ink-secondary"
+                    aria-hidden="true"
+                  />
+                  <h2 className="sv-h2 text-ink">Recently viewed</h2>
+                </div>
+                <div className="sv-product-grid">
+                  {recentProducts.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      saved={savedIds.includes(product.id)}
+                      onToggleSave={handleToggleSave}
+                      onBuyNow={handleBuyNow}
+                      onInspect={handleInspect}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Filter BottomSheet */}
+      <BottomSheet
+        open={filterSheetOpen}
+        onClose={() => setFilterSheetOpen(false)}
+        title="Filter deals"
+        triggerRef={filterBtnRef}
+      >
+        <div className="flex flex-col gap-6">
+          <div
+            role="group"
+            aria-label="Product filters"
+            className="flex flex-wrap gap-2"
+          >
+            {SHOP_FILTERS.map((f) => (
+              <Chip
+                key={f}
+                interactive
+                active={activeFilter === f}
+                onClick={() => {
+                  setActiveFilter(f);
+                  setFilterSheetOpen(false);
+                }}
+              >
+                {f}
+              </Chip>
+            ))}
+          </div>
+          {hasActiveFilter && (
+            <Button
+              variant="secondary"
+              fullWidth
+              onClick={() => {
+                setActiveFilter('All');
+                setFilterSheetOpen(false);
+              }}
+            >
+              Reset filter
+            </Button>
+          )}
+        </div>
+      </BottomSheet>
+
+      {/* Location Picker BottomSheet */}
+      <BottomSheet
+        open={locationSheetOpen}
+        onClose={() => setLocationSheetOpen(false)}
+        title="Select marketplace location"
+        triggerRef={locationBtnRef}
+      >
+        <div className="flex flex-col gap-2">
+          {DISCOVER_LOCATIONS.map((city) => (
+            <Button
+              key={city}
+              variant={city === location ? 'primary' : 'secondary'}
+              fullWidth
+              className="justify-start"
+              onClick={() => {
+                setLocation(city);
+                setLocationSheetOpen(false);
+              }}
+            >
+              {city}
+            </Button>
+          ))}
+        </div>
+      </BottomSheet>
+
+      <BuyNowSheet
+        product={buyProduct}
+        onClose={() => setBuyProduct(null)}
+        onSubmitted={(order, message) => {
+          setOrders((prev) => [order, ...prev]);
+          fetchUserOrders()
+            .then(setOrders)
+            .catch(() => {});
+          setToast(message);
+        }}
+      />
+
+      <Toast message={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}

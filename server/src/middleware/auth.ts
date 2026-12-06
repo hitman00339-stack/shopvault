@@ -1,0 +1,62 @@
+import type { NextFunction, Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
+
+export interface AuthPayload {
+  userId: string;
+  email: string;
+  name: string;
+  role: 'user' | 'mediator' | 'admin';
+  mediatorStatus?: string | null;
+}
+
+export interface AuthenticatedRequest extends Request {
+  user?: AuthPayload;
+}
+
+function getJwtSecret(): string {
+  return process.env.JWT_SECRET || 'shapvault-super-secret-key';
+}
+
+export function signToken(payload: AuthPayload): string {
+  return jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
+}
+
+export function authenticate(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const token = header.slice(7).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Authentication token missing.' });
+    return;
+  }
+
+  try {
+    const decoded = jwt.verify(token, getJwtSecret()) as AuthPayload;
+    req.user = decoded;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+  }
+}
+
+export function requireRole(...roles: Array<'user' | 'mediator' | 'admin'>) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!roles.includes(req.user.role)) {
+      res.status(403).json({ error: 'Insufficient permissions.' });
+      return;
+    }
+    next();
+  };
+}

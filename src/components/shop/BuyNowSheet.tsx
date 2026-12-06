@@ -1,0 +1,840 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  FileText,
+  ImagePlus,
+  Lock,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { BottomSheet, Button, Chip, Input } from '../ui';
+import {
+  type DealType,
+  type OrderSubmission,
+  type Product,
+} from '../../data/products';
+import { fetchMediators, formatINR, submitOrder } from '../../lib/api';
+
+const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
+const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const TEN_DIGIT_PHONE_REGEX = /^\d{10}$/;
+
+function formatRemainingHms(ms: number): string {
+  if (ms <= 0) return '00h 00m 00s';
+  const totalSeconds = Math.floor(ms / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(hours).padStart(2, '0')}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`;
+}
+
+function formatDeadlineStamp(iso: string): string {
+  const date = new Date(iso);
+  const day = date.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+  });
+  const time = date.toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return `${day}, ${time}`;
+}
+
+function DeadlineNotice({ countdown }: { countdown?: string }) {
+  return (
+    <div className="sv-deadline-card flex items-start gap-3">
+      <Clock
+        className="w-5 h-5 text-warning shrink-0 mt-0.5"
+        aria-hidden="true"
+      />
+      <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex items-center gap-2">
+          <span className="sv-deadline-dot" aria-hidden="true" />
+          <span className="sv-micro text-warning">20-HOUR RULE</span>
+        </div>
+        <p className="sv-label text-ink m-0">
+          Please submit your order form within 20 hours of placing the order —
+          otherwise your order will not be considered at the offer price.
+        </p>
+        {countdown && (
+          <span className="sv-micro text-warning pt-1 tabular-nums">
+            Time remaining: {countdown}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type TouchedState = {
+  userEmail: boolean;
+  reviewerProfileName: boolean;
+  whatsappNumber: boolean;
+  orderId: boolean;
+  orderDate: boolean;
+  orderAmount: boolean;
+  mediatorName: boolean;
+  userReviewText: boolean;
+  screenshot: boolean;
+};
+
+const INITIAL_TOUCHED: TouchedState = {
+  userEmail: false,
+  reviewerProfileName: false,
+  whatsappNumber: false,
+  orderId: false,
+  orderDate: false,
+  orderAmount: false,
+  mediatorName: false,
+  userReviewText: false,
+  screenshot: false,
+};
+
+export interface BuyNowSheetProps {
+  product: Product | null;
+  replacingOrderId?: string | null;
+  onClose: () => void;
+  onSubmitted?: (order: OrderSubmission, toastMessage: string) => void;
+}
+
+export function BuyNowSheet({
+  product,
+  replacingOrderId = null,
+  onClose,
+  onSubmitted,
+}: BuyNowSheetProps) {
+  const navigate = useNavigate();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const sampleBtnRef = useRef<HTMLButtonElement>(null);
+
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false,
+  );
+
+  const [userEmail, setUserEmail] = useState('');
+  const [reviewerProfileName, setReviewerProfileName] = useState('');
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [orderId, setOrderId] = useState('');
+  const [orderDate, setOrderDate] = useState('');
+  const [orderAmount, setOrderAmount] = useState('');
+  const [dealType, setDealType] = useState<DealType>('review');
+  const [mediatorName, setMediatorName] = useState('');
+  const [userReviewText, setUserReviewText] = useState('');
+  const [screenshotUrl, setScreenshotUrl] = useState('');
+  const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
+  const [screenshotName, setScreenshotName] = useState('');
+  const [screenshotSizeError, setScreenshotSizeError] = useState<string | undefined>();
+  const [submitError, setSubmitError] = useState<string | undefined>();
+  const [submitting, setSubmitting] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [sampleOpen, setSampleOpen] = useState(false);
+  const [approvedMediators, setApprovedMediators] = useState<string[]>([]);
+
+  const [touched, setTouched] = useState<TouchedState>(INITIAL_TOUCHED);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [deadlineEpoch, setDeadlineEpoch] = useState(0);
+  const [nowEpoch, setNowEpoch] = useState(0);
+  const [submittedOrder, setSubmittedOrder] = useState<OrderSubmission | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!product) return;
+    let active = true;
+    fetchMediators()
+      .then((list) => {
+        if (active) {
+          setApprovedMediators(
+            list.filter((m) => m.status === 'approved').map((m) => m.name),
+          );
+        }
+      })
+      .catch(() => {
+        if (active) setApprovedMediators([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [product]);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = () => setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!product) return;
+    const now = Date.now();
+    setUserEmail('');
+    setReviewerProfileName('');
+    setWhatsappNumber('');
+    setOrderId('');
+    setOrderDate('');
+    setOrderAmount('');
+    setDealType(product.dealType === 'rating' ? 'rating' : 'review');
+    setMediatorName('');
+    setUserReviewText('');
+    setScreenshotUrl('');
+    setScreenshotFile(null);
+    setScreenshotName('');
+    setScreenshotSizeError(undefined);
+    setSubmitError(undefined);
+    setSubmitting(false);
+    setDragOver(false);
+    setConfirmed(false);
+    setSampleOpen(false);
+    setTouched(INITIAL_TOUCHED);
+    setSubmitAttempted(false);
+    setSubmittedOrder(null);
+    setNowEpoch(now);
+    setDeadlineEpoch(now + TWENTY_HOURS_MS);
+
+    const interval = window.setInterval(() => {
+      setNowEpoch(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [product]);
+
+  const markTouched = (field: keyof TouchedState) => {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+  };
+
+  const handleFile = (file: File | undefined) => {
+    markTouched('screenshot');
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setScreenshotSizeError('Please upload a valid image file (PNG, JPG, or WebP).');
+      return;
+    }
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      setScreenshotSizeError('Screenshot exceeds 2MB limit. Choose a smaller image.');
+      return;
+    }
+    setScreenshotSizeError(undefined);
+    setScreenshotFile(file);
+    setScreenshotName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setScreenshotUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    handleFile(e.target.files?.[0]);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    handleFile(e.dataTransfer.files?.[0]);
+  };
+
+  const platformLabel =
+    product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon';
+
+  const cleanPhoneDigits = whatsappNumber.replace(/\D/g, '');
+  const parsedAmount = Number(orderAmount);
+  const requiresReviewText =
+    dealType === 'review' ||
+    dealType === 'rating' ||
+    product?.dealType === 'review' ||
+    product?.dealType === 'rating';
+
+  const emailValid = EMAIL_REGEX.test(userEmail.trim());
+  const reviewerValid = reviewerProfileName.trim().length >= 2;
+  const phoneValid = TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
+  const orderIdValid = orderId.trim().length >= 6;
+  const orderDateValid = orderDate.trim().length > 0;
+  const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const mediatorValid = mediatorName.trim().length > 0;
+  const reviewValid = !requiresReviewText || userReviewText.trim().length > 0;
+  const screenshotValid =
+    screenshotFile !== null &&
+    screenshotUrl.trim().length > 0 &&
+    !screenshotSizeError;
+
+  const allFieldsValid =
+    emailValid &&
+    reviewerValid &&
+    phoneValid &&
+    orderIdValid &&
+    orderDateValid &&
+    amountValid &&
+    mediatorValid &&
+    reviewValid &&
+    screenshotValid;
+
+  const canSubmit = allFieldsValid && confirmed;
+
+  const emailError =
+    (touched.userEmail || submitAttempted) && !emailValid
+      ? 'Enter a valid email address.'
+      : undefined;
+
+  const reviewerError =
+    (touched.reviewerProfileName || submitAttempted) && !reviewerValid
+      ? 'Reviewer profile name is required (min 2 characters).'
+      : undefined;
+
+  const phoneError =
+    (touched.whatsappNumber || submitAttempted) && !phoneValid
+      ? 'Enter a valid 10-digit WhatsApp number.'
+      : undefined;
+
+  const orderIdError =
+    (touched.orderId || submitAttempted) && !orderIdValid
+      ? `Enter a valid ${platformLabel} order ID (minimum 6 characters).`
+      : undefined;
+
+  const orderDateError =
+    (touched.orderDate || submitAttempted) && !orderDateValid
+      ? 'Order date is required.'
+      : undefined;
+
+  const amountError =
+    (touched.orderAmount || submitAttempted) && !amountValid
+      ? 'Enter a valid total order amount greater than ₹0.'
+      : undefined;
+
+  const mediatorError =
+    (touched.mediatorName || submitAttempted) && !mediatorValid
+      ? 'Please select an assigned mediator.'
+      : undefined;
+
+  const reviewError =
+    (touched.userReviewText || submitAttempted) && !reviewValid
+      ? 'Please enter your review or rating submission text.'
+      : undefined;
+
+  const screenshotError =
+    screenshotSizeError ??
+    ((touched.screenshot || submitAttempted) && !screenshotUrl
+      ? 'Order screenshot upload is required.'
+      : undefined);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitAttempted(true);
+    setSubmitError(undefined);
+    setTouched({
+      userEmail: true,
+      reviewerProfileName: true,
+      whatsappNumber: true,
+      orderId: true,
+      orderDate: true,
+      orderAmount: true,
+      mediatorName: true,
+      userReviewText: true,
+      screenshot: true,
+    });
+
+    if (!product || !canSubmit || !screenshotFile) return;
+
+    const formData = new FormData();
+    formData.append('productId', product.id);
+    formData.append('orderId', orderId.trim());
+    formData.append('userEmail', userEmail.trim());
+    formData.append('reviewerProfileName', reviewerProfileName.trim());
+    formData.append('whatsappNumber', cleanPhoneDigits);
+    formData.append('orderDate', orderDate);
+    formData.append('orderAmount', String(parsedAmount));
+    formData.append('dealType', dealType);
+    formData.append('mediatorName', mediatorName);
+    formData.append('userReviewText', userReviewText.trim());
+    formData.append('screenshot', screenshotFile);
+    if (replacingOrderId) {
+      formData.append('replacingOrderId', replacingOrderId);
+    }
+
+    setSubmitting(true);
+    try {
+      const record = await submitOrder(formData);
+      setSubmittedOrder(record);
+      onSubmitted?.(
+        record,
+        "Order submitted. Don't forget the 20-hour window.",
+      );
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to submit order. Please sign in and try again.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <BottomSheet
+        open={Boolean(product)}
+        onClose={() => {
+          if (!sampleOpen) onClose();
+        }}
+        title={submittedOrder ? 'Order Confirmation' : 'Order Submission'}
+        variant={isDesktop ? 'modal' : 'sheet'}
+      >
+        {product && !submittedOrder && (
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className="flex flex-col gap-5 pt-1"
+          >
+            {/* Header Strip */}
+            <div className="flex flex-col gap-3 pb-4 border-b border-line">
+              <div className="flex items-center justify-between gap-3">
+                <p className="sv-label text-ink-secondary m-0">
+                  Enter your verified purchase details below
+                </p>
+                <Chip tone="success" className="shrink-0">
+                  <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Verified &amp; Secure</span>
+                </Chip>
+              </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="sv-checkout-thumb">
+                  <img src={product.imageUrl} alt={product.name} />
+                </div>
+                <div className="flex flex-col gap-1 min-w-0">
+                  <span className="sv-label font-semibold text-ink truncate">
+                    {product.name}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="sv-label font-semibold text-accent">
+                      {formatINR(product.offerPrice)}
+                    </span>
+                    <a
+                      href={product.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+                    >
+                      <span>Order link</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Review / Rating Instructions Callout */}
+            {product.reviewInstructions && (
+              <div className="sv-instructions-card">
+                <div className="flex items-center gap-2">
+                  <FileText
+                    className="w-4 h-4 text-accent shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="sv-micro text-ink-secondary">
+                    REVIEW / RATING INSTRUCTIONS ({product.dealType.toUpperCase()})
+                  </span>
+                </div>
+                <p className="sv-label text-ink m-0">
+                  {product.reviewInstructions}
+                </p>
+              </div>
+            )}
+
+            {/* Product Code (read-only auto-filled) */}
+            <Input
+              label="Product Code"
+              value={product.id}
+              readOnly
+              aria-readonly="true"
+            />
+
+            {/* Grid Row 1 (3 Columns Desktop, Stacked Mobile) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                type="email"
+                label="User Email *"
+                value={userEmail}
+                onChange={(e) => setUserEmail(e.target.value)}
+                onBlur={() => markTouched('userEmail')}
+                placeholder="you@example.com"
+                error={emailError}
+                required
+              />
+              <Input
+                type="text"
+                label="Reviewer Profile Name *"
+                value={reviewerProfileName}
+                onChange={(e) => setReviewerProfileName(e.target.value)}
+                onBlur={() => markTouched('reviewerProfileName')}
+                placeholder="Amazon/Flipkart profile name"
+                error={reviewerError}
+                required
+              />
+              <Input
+                type="tel"
+                label="WhatsApp Number *"
+                value={whatsappNumber}
+                onChange={(e) => setWhatsappNumber(e.target.value)}
+                onBlur={() => markTouched('whatsappNumber')}
+                placeholder="10-digit mobile number"
+                error={phoneError}
+                required
+              />
+            </div>
+
+            {/* Grid Row 2 (3 Columns Desktop, Stacked Mobile) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                type="text"
+                label="Order ID *"
+                value={orderId}
+                onChange={(e) => setOrderId(e.target.value)}
+                onBlur={() => markTouched('orderId')}
+                placeholder="e.g. 402-1234567-8901234"
+                error={orderIdError}
+                required
+              />
+              <Input
+                type="date"
+                label="Order Date *"
+                value={orderDate}
+                onChange={(e) => setOrderDate(e.target.value)}
+                onBlur={() => markTouched('orderDate')}
+                error={orderDateError}
+                required
+              />
+              <Input
+                type="number"
+                label="Total Order Amount *"
+                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                value={orderAmount}
+                onChange={(e) => setOrderAmount(e.target.value)}
+                onBlur={() => markTouched('orderAmount')}
+                placeholder={String(product.offerPrice)}
+                error={amountError}
+                required
+              />
+            </div>
+
+            {/* Deal Type: Two Selectable Tiles */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Deal Type *</span>
+              <div className="grid grid-cols-2 gap-3">
+                {(['review', 'rating'] as const).map((dt) => {
+                  const selected = dealType === dt;
+                  const disabled =
+                    product.dealType !== 'both' && product.dealType !== dt;
+                  return (
+                    <button
+                      key={dt}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setDealType(dt)}
+                      aria-pressed={selected}
+                      className={`sv-platform-tile ${
+                        selected ? 'sv-platform-tile--selected' : ''
+                      } ${disabled ? 'opacity-45 cursor-not-allowed' : ''}`.trim()}
+                    >
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <span className="sv-body font-semibold">
+                          {dt === 'review' ? 'Review' : 'Rating'}
+                        </span>
+                        <span className="sv-micro text-ink-secondary">
+                          {dt === 'review'
+                            ? 'Written + photo feedback'
+                            : 'Star rating submission'}
+                        </span>
+                      </div>
+                      {selected && (
+                        <Check
+                          className="w-5 h-5 text-accent shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Your Review / Rating Textarea */}
+            <div className="flex flex-col gap-2">
+              <label htmlFor="sv-user-review" className="sv-label text-ink">
+                Your Review/Rating *
+              </label>
+              <textarea
+                id="sv-user-review"
+                value={userReviewText}
+                onChange={(e) => setUserReviewText(e.target.value)}
+                onBlur={() => markTouched('userReviewText')}
+                placeholder="Paste or write your review or rating submission summary..."
+                aria-invalid={Boolean(reviewError) || undefined}
+                className={`sv-textarea ${reviewError ? 'sv-select--error' : ''}`.trim()}
+                required={requiresReviewText}
+              />
+              {reviewError && (
+                <span className="sv-label text-danger" role="alert">
+                  {reviewError}
+                </span>
+              )}
+            </div>
+
+            {/* Mediator Name Dropdown */}
+            <div className="sv-input-wrap">
+              <label htmlFor="sv-mediator-select" className="sv-label text-ink">
+                Mediator Name *
+              </label>
+              <select
+                id="sv-mediator-select"
+                value={mediatorName}
+                onChange={(e) => setMediatorName(e.target.value)}
+                onBlur={() => markTouched('mediatorName')}
+                aria-invalid={Boolean(mediatorError) || undefined}
+                className={`sv-select ${
+                  mediatorError ? 'sv-select--error' : ''
+                }`.trim()}
+                required
+              >
+                <option value="">Select a mediator</option>
+                {approvedMediators.map((med) => (
+                  <option key={med} value={med}>
+                    {med}
+                  </option>
+                ))}
+              </select>
+              {mediatorError && (
+                <span className="sv-label text-danger" role="alert">
+                  {mediatorError}
+                </span>
+              )}
+            </div>
+
+            {/* Order Screenshot Upload + View Sample */}
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="sv-label text-ink">
+                  Order Screenshot (Desktop or Full screen only) *
+                </span>
+                <Button
+                  ref={sampleBtnRef}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSampleOpen(true)}
+                >
+                  View Sample
+                </Button>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
+              />
+
+              {screenshotUrl ? (
+                <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="sv-admin-thumb sv-admin-thumb--lg">
+                      <img src={screenshotUrl} alt="Uploaded order screenshot" />
+                    </div>
+                    <div className="flex flex-col min-w-0">
+                      <span className="sv-label font-medium text-ink truncate">
+                        {screenshotName || 'order-screenshot.png'}
+                      </span>
+                      <span className="sv-micro text-success">
+                        Ready for submission
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="sv-icon-btn shrink-0"
+                    aria-label="Remove uploaded screenshot"
+                    onClick={() => {
+                      setScreenshotUrl('');
+                      setScreenshotFile(null);
+                      setScreenshotName('');
+                      markTouched('screenshot');
+                      if (fileInputRef.current) fileInputRef.current.value = '';
+                    }}
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={handleDrop}
+                  aria-label="Upload order screenshot (max 2MB)"
+                  className={`sv-dropzone ${dragOver ? 'sv-dropzone--active' : ''} ${
+                    screenshotError ? 'sv-dropzone--error' : ''
+                  }`.trim()}
+                >
+                  <ImagePlus
+                    className="w-6 h-6 text-ink-secondary"
+                    aria-hidden="true"
+                  />
+                  <span className="sv-label font-medium text-ink">
+                    Drop desktop or full-screen order screenshot here, or tap to browse
+                  </span>
+                  <span className="sv-micro text-ink-tertiary">
+                    PNG, JPG, or WebP up to 2MB
+                  </span>
+                </div>
+              )}
+
+              {screenshotError && (
+                <span className="sv-label text-danger" role="alert">
+                  {screenshotError}
+                </span>
+              )}
+            </div>
+
+            {/* Confirmation Checkbox */}
+            <label className="sv-checkbox-row">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="sv-checkbox-input"
+              />
+              <span className="sv-label text-ink">
+                I confirm that all provided information, Order ID, and screenshots
+                are authentic and accurate.
+              </span>
+            </label>
+
+            {/* The 20-Hour Rule Warning Card */}
+            <DeadlineNotice
+              countdown={formatRemainingHms(deadlineEpoch - nowEpoch)}
+            />
+
+            {/* Full-width Primary Submit CTA */}
+            {submitError && (
+              <span className="sv-label text-danger" role="alert">
+                {submitError}
+              </span>
+            )}
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={!canSubmit || submitting}
+            >
+              {submitting ? 'Submitting order...' : 'Submit Order Form →'}
+            </Button>
+
+            {/* SSL Footer Micro Text */}
+            <div className="flex items-center gap-2 sv-micro text-ink-secondary">
+              <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>SSL Encrypted • Fast &amp; Verified Submission</span>
+            </div>
+          </form>
+        )}
+
+        {product && submittedOrder && (
+          <div className="sv-content-crossfade flex flex-col gap-6 pt-2">
+            <div className="flex flex-col items-center gap-3 text-left sm:text-center">
+              <CheckCircle2 className="sv-success-icon" aria-hidden="true" />
+              <h3 className="sv-h1 text-ink m-0">Order submitted.</h3>
+              <p className="sv-body text-ink-secondary m-0">
+                Order #{submittedOrder.orderId} (
+                {formatINR(submittedOrder.orderAmount)}) assigned to mediator{' '}
+                {submittedOrder.mediatorName} is pending verification.
+              </p>
+            </div>
+
+            <DeadlineNotice />
+
+            <span className="sv-label text-ink-secondary text-left sm:text-center">
+              Submission window closes: {formatDeadlineStamp(submittedOrder.deadline)}
+            </span>
+
+            <div className="flex flex-col gap-3">
+              <Button
+                variant="primary"
+                size="lg"
+                fullWidth
+                onClick={() => {
+                  onClose();
+                  navigate('/user/orders');
+                }}
+              >
+                View in Order History
+              </Button>
+              <Button variant="ghost" fullWidth onClick={onClose}>
+                Back to shop
+              </Button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Valid Screenshot Sample Sheet */}
+      <BottomSheet
+        open={sampleOpen}
+        onClose={() => setSampleOpen(false)}
+        title="Valid Order Screenshot Sample"
+        triggerRef={sampleBtnRef}
+        variant={isDesktop ? 'modal' : 'sheet'}
+      >
+        <div className="flex flex-col gap-4">
+          <p className="sv-label text-ink-secondary m-0">
+            Capture the full order summary showing the Order ID, item details,
+            order date, and total price clearly.
+          </p>
+          <img
+            src="/samples/order-sample.jpg"
+            alt="Valid desktop and mobile full-screen order confirmation screenshot examples from Flipkart, Amazon, Myntra, and Blinkit"
+            className="sv-sample-img"
+          />
+          <Button
+            variant="secondary"
+            fullWidth
+            onClick={() => setSampleOpen(false)}
+          >
+            Got it
+          </Button>
+        </div>
+      </BottomSheet>
+    </>
+  );
+}

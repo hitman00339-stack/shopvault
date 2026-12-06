@@ -1,0 +1,445 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Briefcase,
+  ClipboardList,
+  Compass,
+  FileText,
+  LayoutDashboard,
+  MessageSquare,
+  Moon,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Scale,
+  Search,
+  Settings,
+  ShoppingBag,
+  Sun,
+  Tag,
+  User,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { Avatar } from '../ui';
+import { loadSession } from '../../lib/api';
+import { useTheme } from '../../lib/theme';
+
+export type PortalVariant = 'user' | 'mediator' | 'admin';
+
+interface NavItem {
+  to: string;
+  label: string;
+  shortLabel: string;
+  end?: boolean;
+  icon: ReactNode;
+}
+
+const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
+  user: [
+    {
+      to: '/user',
+      label: 'Dashboard',
+      shortLabel: 'Dashboard',
+      end: true,
+      icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/discover',
+      label: 'Available Deals',
+      shortLabel: 'Shop',
+      icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/orders',
+      label: 'Order History',
+      shortLabel: 'Orders',
+      icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/deals',
+      label: 'My Appeals',
+      shortLabel: 'Appeals',
+      icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/profile',
+      label: 'Rewards & Wallet',
+      shortLabel: 'Profile',
+      icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/thread',
+      label: 'My Queries',
+      shortLabel: 'Queries',
+      icon: <MessageSquare className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+  ],
+  mediator: [
+    {
+      to: '/mediator/queue',
+      label: 'Dispute Queue',
+      shortLabel: 'Queue',
+      icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/case',
+      label: 'Case Detail',
+      shortLabel: 'Case',
+      icon: <FileText className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/log',
+      label: 'Activity Log',
+      shortLabel: 'Log',
+      icon: <MessageSquare className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+  ],
+  admin: [
+    {
+      to: '/admin/dashboard',
+      label: 'Dashboard',
+      shortLabel: 'Overview',
+      icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/products',
+      label: 'Products',
+      shortLabel: 'Products',
+      icon: <Package className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/brands',
+      label: 'Brands',
+      shortLabel: 'Brands',
+      icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/users',
+      label: 'Users & Mediators',
+      shortLabel: 'Users',
+      icon: <Users className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/deals',
+      label: 'Deals Ledger',
+      shortLabel: 'Deals',
+      icon: <Briefcase className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/settings',
+      label: 'Settings & Roles',
+      shortLabel: 'Settings',
+      icon: <Settings className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+  ],
+};
+
+const USER_MOBILE_TABS: NavItem[] = [
+  {
+    to: '/user',
+    label: 'Dashboard',
+    shortLabel: 'Dashboard',
+    end: true,
+    icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/user/discover',
+    label: 'Available Deals',
+    shortLabel: 'Shop',
+    icon: <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/user/orders',
+    label: 'Order History',
+    shortLabel: 'Orders',
+    icon: <ShoppingBag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/user/profile',
+    label: 'Profile',
+    shortLabel: 'Profile',
+    icon: <User className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+];
+
+const DEV_PORTAL_TARGETS: Record<PortalVariant, string> = {
+  user: '/user',
+  mediator: '/mediator/queue',
+  admin: '/admin/dashboard',
+};
+
+export interface AppShellProps {
+  variant: PortalVariant;
+  title?: string;
+  children: ReactNode;
+}
+
+export function AppShell({ variant, children }: AppShellProps) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { theme, toggle } = useTheme();
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
+
+  const navItems = PORTAL_NAV[variant];
+
+  const bottomTabs = useMemo(() => {
+    if (variant === 'user') {
+      return USER_MOBILE_TABS;
+    }
+    if (variant === 'admin') {
+      return navItems.slice(0, 5);
+    }
+    return [
+      ...navItems,
+      {
+        to: '/',
+        label: 'Home',
+        shortLabel: 'Home',
+        end: true,
+        icon: <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />,
+      },
+    ];
+  }, [navItems, variant]);
+
+  const themeLabel =
+    theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+
+  const session = loadSession();
+  const profileName =
+    variant === 'mediator'
+      ? (session?.role === 'mediator' ? session.name : 'Mediator')
+      : variant === 'admin'
+        ? (session?.role === 'admin' ? session.name.toUpperCase() : 'ADMIN DESK')
+        : session?.role === 'user'
+          ? session.name.toUpperCase()
+          : 'SHIVANSH';
+  const profileRole =
+    variant === 'mediator'
+      ? 'Approved Mediator'
+      : variant === 'admin'
+        ? 'Administrator'
+        : 'Verified Member';
+
+  return (
+    <div className="sv-shell">
+      {/* Desktop (>=1024) Fixed Sidebar / Tablet (768-1023) Collapsible Rail */}
+      <aside
+        className={`sv-sidebar ${railCollapsed ? 'sv-sidebar--collapsed' : ''}`.trim()}
+        aria-label="Primary navigation"
+      >
+        <div className="flex items-center justify-between gap-2 pb-6">
+          <Link
+            to="/"
+            className="flex items-center gap-3 text-inherit no-underline min-w-0"
+            aria-label="ShapVault home"
+          >
+            <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
+              SV
+            </span>
+            {!railCollapsed && <span className="sv-h2 truncate">ShapVault</span>}
+          </Link>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {!railCollapsed && (
+              <button
+                type="button"
+                onClick={toggle}
+                className="sv-icon-btn sv-icon-btn--dark"
+                aria-label={themeLabel}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Moon className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRailCollapsed((v) => !v)}
+              className="sv-icon-btn sv-icon-btn--dark sv-tablet-collapse-btn"
+              aria-label={
+                railCollapsed
+                  ? 'Expand navigation rail'
+                  : 'Collapse navigation rail'
+              }
+              aria-expanded={!railCollapsed}
+            >
+              {railCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        <nav
+          className="flex flex-col gap-1 flex-1"
+          aria-label={`${variant} portal navigation`}
+        >
+          {navItems.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              title={railCollapsed ? item.label : undefined}
+              className={({ isActive }) =>
+                `sv-sidebar-item ${isActive ? 'sv-sidebar-item--active' : ''} ${
+                  railCollapsed ? 'justify-center px-0' : ''
+                }`.trim()
+              }
+            >
+              {item.icon}
+              {!railCollapsed && <span className="truncate">{item.label}</span>}
+            </NavLink>
+          ))}
+        </nav>
+
+        <div className="flex flex-col gap-3 pt-4 border-t border-line">
+          {railCollapsed && (
+            <button
+              type="button"
+              onClick={toggle}
+              className="sv-icon-btn sv-icon-btn--dark mx-auto"
+              aria-label={themeLabel}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {import.meta.env.DEV && !railCollapsed && (
+            <label className="flex flex-col gap-1">
+              <span className="sv-micro text-ink-tertiary">Dev portal</span>
+              <select
+                aria-label="Switch portal (dev)"
+                value={variant}
+                onChange={(e) => {
+                  const next = e.target.value as PortalVariant;
+                  navigate(DEV_PORTAL_TARGETS[next]);
+                }}
+                className="sv-dev-select"
+              >
+                <option value="user">user</option>
+                <option value="mediator">mediator</option>
+                <option value="admin">admin</option>
+              </select>
+            </label>
+          )}
+
+          {/* Bottom User Profile Glass Card */}
+          <Link
+            to="/login"
+            className="sv-sidebar-profile sv-glass no-underline"
+            aria-label="Signed in member profile"
+          >
+            <Avatar name={profileName} size="sm" />
+            {!railCollapsed && (
+              <div className="flex flex-col min-w-0">
+                <span className="sv-label font-semibold text-ink truncate">
+                  {profileName}
+                </span>
+                <span className="sv-micro text-ink-secondary truncate">
+                  {profileRole}
+                </span>
+              </div>
+            )}
+          </Link>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex flex-col flex-1 min-w-0">
+        {/* Mobile (<768) Sticky Glass Top Bar: ShapVault left, search + theme right */}
+        <header className="sv-mobile-topbar sv-glass">
+          <Link
+            to="/"
+            className="sv-tap-link gap-2 min-w-0 no-underline text-ink"
+          >
+            <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
+              SV
+            </span>
+            <span className="sv-h2 text-ink truncate">ShapVault</span>
+          </Link>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {import.meta.env.DEV && (
+              <select
+                aria-label="Dev portal switcher"
+                value={variant}
+                onChange={(e) => {
+                  const next = e.target.value as PortalVariant;
+                  navigate(DEV_PORTAL_TARGETS[next]);
+                }}
+                className="sv-dev-select"
+              >
+                <option value="user">user</option>
+                <option value="mediator">mediator</option>
+                <option value="admin">admin</option>
+              </select>
+            )}
+
+            <Link
+              to="/user/discover"
+              className="sv-icon-btn"
+              aria-label="Search deals"
+            >
+              <Search className="w-5 h-5" aria-hidden="true" />
+            </Link>
+
+            <button
+              type="button"
+              onClick={toggle}
+              className="sv-icon-btn"
+              aria-label={themeLabel}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Moon className="w-5 h-5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Page Content */}
+        <main className="sv-main">
+          <div
+            key={location.pathname}
+            className={`sv-main-inner sv-page-enter ${
+              variant === 'user' ? 'sv-main-inner--user' : ''
+            }`.trim()}
+          >
+            {children}
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile (<768) Glass Bottom Tab Bar */}
+      <nav className="sv-bottom-bar sv-glass" aria-label="Bottom tab navigation">
+        {bottomTabs.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            className={({ isActive }) =>
+              `sv-bottom-tab ${isActive ? 'sv-bottom-tab--active' : ''}`.trim()
+            }
+          >
+            {item.icon}
+            <span className="truncate max-w-full">{item.shortLabel}</span>
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  );
+}

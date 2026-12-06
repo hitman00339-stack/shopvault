@@ -1,0 +1,517 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
+import { AppShell } from '../../components/layout/AppShell';
+import { ProductCard } from '../../components/shop/ProductCard';
+import { Button, Card, Input } from '../../components/ui';
+import {
+  DEFAULT_PRODUCT_IMAGE,
+  type Brand,
+  type Product,
+  type ProductDealType,
+  type ProductStatus,
+  type SourcePlatform,
+} from '../../data/products';
+import {
+  createProduct,
+  fetchBrands,
+  fetchProducts,
+  updateProduct,
+} from '../../lib/api';
+
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+const DEAL_TYPES: { id: ProductDealType; label: string; caption: string }[] = [
+  { id: 'review', label: 'Review', caption: 'Detailed review required' },
+  { id: 'rating', label: 'Rating', caption: 'Star rating required' },
+  { id: 'both', label: 'Both', caption: 'Review or rating eligible' },
+];
+
+export function ProductFormPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [brands, setBrands] = useState<Brand[]>([]);
+  const [existing, setExisting] = useState<Product | undefined>(undefined);
+  const isEdit = Boolean(id);
+
+  const [name, setName] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageError, setImageError] = useState<string | undefined>();
+  const [platform, setPlatform] = useState<SourcePlatform>('amazon');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [brandId, setBrandId] = useState('');
+  const [dealType, setDealType] = useState<ProductDealType>('review');
+  const [reviewInstructions, setReviewInstructions] = useState('');
+  const [available, setAvailable] = useState(10);
+  const [actualPrice, setActualPrice] = useState('');
+  const [offerPrice, setOfferPrice] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetchBrands().catch(() => []),
+      id ? fetchProducts().catch(() => []) : Promise.resolve([]),
+    ]).then(([brandList, prodList]) => {
+      if (!active) return;
+      setBrands(brandList);
+      const found = id ? prodList.find((p) => p.id === id) : undefined;
+      if (found) {
+        setExisting(found);
+        setName(found.name);
+        setImageUrl(found.imageUrl);
+        setPlatform(found.sourcePlatform);
+        setSourceUrl(found.sourceUrl);
+        setBrandId(found.brandId);
+        setDealType(found.dealType);
+        setReviewInstructions(found.reviewInstructions);
+        setAvailable(found.available);
+        setActualPrice(String(found.actualPrice));
+        setOfferPrice(String(found.offerPrice));
+      } else if (brandList.length > 0) {
+        setBrandId((prev) => prev || brandList[0].id);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  const mrpNum = Number(actualPrice);
+  const offerNum = Number(offerPrice);
+
+  const nameError =
+    submitted && name.trim().length === 0
+      ? 'Product name is required.'
+      : name.length > 80
+        ? 'Maximum 80 characters allowed.'
+        : undefined;
+
+  const domainNeedle = platform === 'amazon' ? 'amazon.' : 'flipkart.';
+  const urlValid =
+    sourceUrl.trim().startsWith('https://') &&
+    sourceUrl.trim().toLowerCase().includes(domainNeedle);
+  const urlError =
+    (submitted || sourceUrl.trim().length > 0) && !urlValid
+      ? `URL must start with https:// and include ${domainNeedle}`
+      : undefined;
+
+  const brandError =
+    submitted && !brandId ? 'Please select an internal brand.' : undefined;
+
+  const instructionsError =
+    submitted && reviewInstructions.trim().length === 0
+      ? 'Review instructions are required.'
+      : undefined;
+
+  const mrpError =
+    submitted && (!Number.isFinite(mrpNum) || mrpNum <= 0)
+      ? 'Enter a valid MRP greater than ₹0.'
+      : undefined;
+
+  const offerError =
+    (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
+    (!Number.isFinite(offerNum) || offerNum <= 0 || (mrpNum > 0 && offerNum >= mrpNum))
+      ? 'Offer price must be greater than ₹0 and strictly less than MRP.'
+      : undefined;
+
+  const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_IMAGE_BYTES) {
+      setImageError('Image exceeds 2MB limit. Choose a smaller file.');
+      return;
+    }
+    setImageError(undefined);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImageUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+
+    const hasName = name.trim().length > 0 && name.length <= 80;
+    const hasPrices =
+      Number.isFinite(mrpNum) &&
+      mrpNum > 0 &&
+      Number.isFinite(offerNum) &&
+      offerNum > 0 &&
+      offerNum < mrpNum;
+    const hasBrand = Boolean(brandId);
+    const hasInstructions = reviewInstructions.trim().length > 0;
+
+    if (
+      !hasName ||
+      !urlValid ||
+      !hasPrices ||
+      !hasBrand ||
+      !hasInstructions ||
+      Boolean(imageError)
+    ) {
+      return;
+    }
+
+    const resolvedStatus: ProductStatus =
+      available <= 0 ? 'sold_out' : existing?.status === 'paused' ? 'paused' : 'active';
+
+    const payload = {
+      name: name.trim(),
+      imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
+      sourcePlatform: platform,
+      sourceUrl: sourceUrl.trim(),
+      available,
+      actualPrice: mrpNum,
+      offerPrice: offerNum,
+      status: resolvedStatus,
+      brandId,
+      dealType,
+      reviewInstructions: reviewInstructions.trim(),
+    };
+
+    try {
+      if (isEdit && id) {
+        await updateProduct(id, payload);
+      } else {
+        await createProduct(payload);
+      }
+      navigate('/admin/products', {
+        state: { toast: isEdit ? 'Product updated.' : 'Product added to shop.' },
+      });
+    } catch (err) {
+      setImageError(
+        err instanceof Error ? err.message : 'Failed to save product.',
+      );
+    }
+  };
+
+  const previewProduct: Product = {
+    id: existing?.id ?? 'preview-product',
+    name: name.trim() || 'Sample Product Title',
+    imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
+    sourcePlatform: platform,
+    sourceUrl: sourceUrl.trim() || 'https://www.amazon.in/',
+    available,
+    actualPrice: mrpNum > 0 ? mrpNum : 9999,
+    offerPrice: offerNum > 0 && offerNum < (mrpNum || 9999) ? offerNum : 6999,
+    status: available <= 0 ? 'sold_out' : 'active',
+    brandId: brandId || brands[0]?.id || '',
+    dealType,
+    reviewInstructions:
+      reviewInstructions.trim() || 'Submit verified feedback after delivery.',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  return (
+    <AppShell
+      variant="admin"
+      title={isEdit ? 'Edit Product' : 'Add Product'}
+    >
+      <div className="flex flex-col gap-6">
+        <div>
+          <Link
+            to="/admin/products"
+            className="sv-btn sv-btn--ghost inline-flex items-center gap-2 px-0"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Back to Products</span>
+          </Link>
+        </div>
+
+        <header className="flex flex-col gap-2">
+          <h1 className="sv-h1 text-ink">
+            {isEdit ? 'Edit Product' : 'Add Product'}
+          </h1>
+          <p className="sv-body text-ink-secondary m-0">
+            Configure hidden internal brand, deal type, review instructions, and INR offer pricing.
+          </p>
+        </header>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Form */}
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className="lg:col-span-7 flex flex-col gap-5"
+          >
+            {/* Image Upload */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Product image (max 2MB)</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleImageSelect}
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
+              />
+              {imageUrl ? (
+                <Card className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="sv-admin-thumb sv-admin-thumb--lg">
+                      <img src={imageUrl} alt="Product preview" />
+                    </div>
+                    <span className="sv-label text-ink-secondary truncate">
+                      Image loaded for preview
+                    </span>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    Replace
+                  </Button>
+                </Card>
+              ) : (
+                <Card
+                  tappable
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex flex-col items-center justify-center gap-2 py-8"
+                >
+                  <ImagePlus className="w-6 h-6 text-ink-secondary" aria-hidden="true" />
+                  <span className="sv-label text-ink">Add image</span>
+                  <span className="sv-micro text-ink-tertiary">
+                    PNG, JPG or WebP up to 2MB
+                  </span>
+                </Card>
+              )}
+              {imageError && (
+                <span className="sv-label text-danger" role="alert">
+                  {imageError}
+                </span>
+              )}
+            </div>
+
+            {/* Name */}
+            <Input
+              label="Product name"
+              value={name}
+              maxLength={80}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Sony WH-1000XM5 Wireless Headphones"
+              error={nameError}
+              required
+            />
+
+            {/* Internal Brand Select (Hidden on User Cards) */}
+            <div className="sv-input-wrap">
+              <label htmlFor="sv-product-brand" className="sv-label text-ink">
+                Brand (internal only — hidden from user cards)
+              </label>
+              <select
+                id="sv-product-brand"
+                value={brandId}
+                onChange={(e) => setBrandId(e.target.value)}
+                className={`sv-select ${brandError ? 'sv-select--error' : ''}`.trim()}
+                required
+              >
+                <option value="">Select brand</option>
+                {brands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              {brandError && (
+                <span className="sv-label text-danger" role="alert">
+                  {brandError}
+                </span>
+              )}
+            </div>
+
+            {/* Source Platform Tiles */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Source platform</span>
+              <div className="grid grid-cols-2 gap-3">
+                {(['amazon', 'flipkart'] as const).map((p) => {
+                  const selected = platform === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPlatform(p)}
+                      aria-pressed={selected}
+                      className={`sv-platform-tile ${
+                        selected ? 'sv-platform-tile--selected' : ''
+                      }`.trim()}
+                    >
+                      <span className="sv-h2">
+                        {p === 'amazon' ? 'Amazon' : 'Flipkart'}
+                      </span>
+                      {selected && (
+                        <Check
+                          className="w-5 h-5 text-accent shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Deal Type Tiles */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Deal Type</span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {DEAL_TYPES.map((dt) => {
+                  const selected = dealType === dt.id;
+                  return (
+                    <button
+                      key={dt.id}
+                      type="button"
+                      onClick={() => setDealType(dt.id)}
+                      aria-pressed={selected}
+                      className={`sv-platform-tile ${
+                        selected ? 'sv-platform-tile--selected' : ''
+                      }`.trim()}
+                    >
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <span className="sv-body font-semibold">{dt.label}</span>
+                        <span className="sv-micro text-ink-secondary">
+                          {dt.caption}
+                        </span>
+                      </div>
+                      {selected && (
+                        <Check
+                          className="w-4 h-4 text-accent shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Review Instructions */}
+            <div className="flex flex-col gap-2">
+              <label htmlFor="sv-review-instructions" className="sv-label text-ink">
+                Review Instructions
+              </label>
+              <textarea
+                id="sv-review-instructions"
+                value={reviewInstructions}
+                onChange={(e) => setReviewInstructions(e.target.value)}
+                placeholder="Instructions displayed to shoppers before submitting their review or rating..."
+                aria-invalid={Boolean(instructionsError) || undefined}
+                className={`sv-textarea ${
+                  instructionsError ? 'sv-select--error' : ''
+                }`.trim()}
+                required
+              />
+              {instructionsError && (
+                <span className="sv-label text-danger" role="alert">
+                  {instructionsError}
+                </span>
+              )}
+            </div>
+
+            {/* Source URL */}
+            <Input
+              label="Source product & order URL"
+              value={sourceUrl}
+              onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder={
+                platform === 'amazon'
+                  ? 'https://www.amazon.in/dp/...'
+                  : 'https://www.flipkart.com/...'
+              }
+              error={urlError}
+              required
+            />
+
+            {/* Available Stepper */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Available units</span>
+              <div className="inline-flex items-center gap-3">
+                <button
+                  type="button"
+                  className="sv-icon-btn"
+                  aria-label="Decrease available units"
+                  onClick={() => setAvailable((v) => Math.max(0, v - 1))}
+                >
+                  <Minus className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <span
+                  className="sv-h2 text-ink px-2"
+                  aria-live="polite"
+                >
+                  {available}
+                </span>
+                <button
+                  type="button"
+                  className="sv-icon-btn"
+                  aria-label="Increase available units"
+                  onClick={() => setAvailable((v) => Math.min(9999, v + 1))}
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* Prices */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                type="number"
+                label="Actual price (MRP)"
+                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                value={actualPrice}
+                onChange={(e) => setActualPrice(e.target.value)}
+                placeholder="10999"
+                error={mrpError}
+                required
+              />
+              <Input
+                type="number"
+                label="ShapVault offer price"
+                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                value={offerPrice}
+                onChange={(e) => setOfferPrice(e.target.value)}
+                placeholder="7899"
+                error={offerError}
+                required
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
+              <Button type="submit" variant="primary">
+                {isEdit ? 'Save changes' : 'Save product'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => navigate('/admin/products')}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+
+          {/* Live Shop Card Preview (Brands hidden on User Cards) */}
+          <aside
+            aria-label="Live shop card preview"
+            className="lg:col-span-5 flex flex-col gap-3"
+          >
+            <span className="sv-micro text-ink-secondary">
+              Live shop card preview
+            </span>
+            <div className="max-w-xs">
+              <ProductCard product={previewProduct} />
+            </div>
+          </aside>
+        </div>
+      </div>
+    </AppShell>
+  );
+}
