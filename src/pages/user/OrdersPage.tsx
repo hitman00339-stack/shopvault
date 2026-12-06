@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Clock } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import {
   BottomSheet,
   Button,
@@ -25,6 +24,12 @@ import {
   fetchUserOrders,
   formatINR,
 } from '../../lib/api';
+
+const BuyNowSheet = lazy(() =>
+  import('../../components/shop/BuyNowSheet').then((m) => ({
+    default: m.BuyNowSheet,
+  })),
+);
 
 function verificationTone(status: VerificationStatus): ChipTone {
   switch (status) {
@@ -354,23 +359,27 @@ export function OrdersPage() {
         )}
       </div>
 
-      <BuyNowSheet
-        product={reopenTarget?.product ?? null}
-        replacingOrderId={reopenTarget?.orderId ?? null}
-        onClose={() => setReopenTarget(null)}
-        onSubmitted={(ord, msg) => {
-          setOrders((prev) => {
-            const exists = prev.some((o) => o.id === ord.id);
-            return exists
-              ? prev.map((o) => (o.id === ord.id ? ord : o))
-              : [ord, ...prev];
-          });
-          fetchUserOrders()
-            .then(setOrders)
-            .catch(() => {});
-          setToast(msg);
-        }}
-      />
+      {reopenTarget && (
+        <Suspense fallback={null}>
+          <BuyNowSheet
+            product={reopenTarget.product}
+            replacingOrderId={reopenTarget.orderId}
+            onClose={() => setReopenTarget(null)}
+            onSubmitted={(ord, msg) => {
+              setOrders((prev) => {
+                const exists = prev.some((o) => o.id === ord.id);
+                return exists
+                  ? prev.map((o) => (o.id === ord.id ? ord : o))
+                  : [ord, ...prev];
+              });
+              fetchUserOrders()
+                .then(setOrders)
+                .catch(() => {});
+              setToast(msg);
+            }}
+          />
+        </Suspense>
+      )}
 
       <BottomSheet
         open={Boolean(previewOrder)}

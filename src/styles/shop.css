@@ -798,6 +798,114 @@
   }
 }
 
+/* Public Storefront Locked Card Overlay & Badges */
+.sv-public-lock-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-8);
+  background: rgba(255, 255, 255, 0.4);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+[data-theme="dark"] .sv-public-lock-overlay {
+  background: rgba(10, 10, 15, 0.52);
+}
+
+.sv-public-unlock-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  min-height: var(--tap-mobile);
+  max-width: 100%;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--r-full);
+  background-color: var(--surface);
+  color: var(--ink);
+  border: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-2);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  letter-spacing: var(--ls-label);
+  text-decoration: none;
+  text-align: center;
+  white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 640px) {
+  .sv-public-unlock-pill {
+    font-size: var(--text-label);
+    padding: var(--space-8) var(--space-16);
+  }
+}
+
+@media (min-width: 768px) {
+  .sv-public-unlock-pill {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-public-unlock-pill:active {
+  transform: scale(0.97);
+}
+
+.sv-price-blurred {
+  filter: blur(4px);
+  user-select: none;
+  pointer-events: none;
+}
+
+.sv-brand-float {
+  position: absolute;
+  top: var(--space-8);
+  left: var(--space-8);
+  z-index: 5;
+  max-width: calc(50% - var(--space-8));
+}
+
+.sv-stock-float {
+  position: absolute;
+  top: var(--space-8);
+  right: var(--space-8);
+  z-index: 5;
+  max-width: calc(50% - var(--space-8));
+}
+
+.sv-public-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--r-full);
+  background-color: var(--surface);
+  color: var(--ink);
+  border: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-1);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  letter-spacing: var(--ls-micro);
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-public-badge--stock {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sv-public-badge--soldout {
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+
+
 .sv-success-icon {
   width: var(--space-48);
   height: var(--space-48);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Bookmark,
@@ -10,7 +10,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
@@ -36,6 +35,12 @@ import {
   recordRecentProductId,
   toggleSavedProductId,
 } from '../../lib/api';
+
+const BuyNowSheet = lazy(() =>
+  import('../../components/shop/BuyNowSheet').then((m) => ({
+    default: m.BuyNowSheet,
+  })),
+);
 
 type ShopFilter =
   | 'All'
@@ -78,6 +83,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const locationBtnRef = useRef<HTMLButtonElement>(null);
@@ -159,6 +165,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     if (onOpenBuyNow) {
       onOpenBuyNow(product);
     } else {
+      setHasOpenedBuy(true);
       setBuyProduct(product);
     }
   };
@@ -681,17 +688,21 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         </div>
       </BottomSheet>
 
-      <BuyNowSheet
-        product={buyProduct}
-        onClose={() => setBuyProduct(null)}
-        onSubmitted={(order, message) => {
-          setOrders((prev) => [order, ...prev]);
-          fetchUserOrders()
-            .then(setOrders)
-            .catch(() => {});
-          setToast(message);
-        }}
-      />
+      {hasOpenedBuy && (
+        <Suspense fallback={null}>
+          <BuyNowSheet
+            product={buyProduct}
+            onClose={() => setBuyProduct(null)}
+            onSubmitted={(order, message) => {
+              setOrders((prev) => [order, ...prev]);
+              fetchUserOrders()
+                .then(setOrders)
+                .catch(() => {});
+              setToast(message);
+            }}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

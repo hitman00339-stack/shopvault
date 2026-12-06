@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AppShell } from '../../components/layout/AppShell';
-import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { EmptyState, Toast } from '../../components/ui';
 import type { Product } from '../../data/products';
@@ -10,6 +9,12 @@ import {
   loadSavedProductIds,
   toggleSavedProductId,
 } from '../../lib/api';
+
+const BuyNowSheet = lazy(() =>
+  import('../../components/shop/BuyNowSheet').then((m) => ({
+    default: m.BuyNowSheet,
+  })),
+);
 
 export interface SavedPageProps {
   onOpenBuyNow?: (product: Product) => void;
@@ -22,6 +27,7 @@ export function SavedPage({ onOpenBuyNow }: SavedPageProps) {
     loadSavedProductIds(),
   );
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,20 +75,29 @@ export function SavedPage({ onOpenBuyNow }: SavedPageProps) {
                 product={product}
                 saved
                 onToggleSave={(id) => setSavedIds(toggleSavedProductId(id))}
-                onBuyNow={(p) =>
-                  onOpenBuyNow ? onOpenBuyNow(p) : setBuyProduct(p)
-                }
+                onBuyNow={(p) => {
+                  if (onOpenBuyNow) {
+                    onOpenBuyNow(p);
+                  } else {
+                    setHasOpenedBuy(true);
+                    setBuyProduct(p);
+                  }
+                }}
               />
             ))}
           </div>
         )}
       </div>
 
-      <BuyNowSheet
-        product={buyProduct}
-        onClose={() => setBuyProduct(null)}
-        onSubmitted={(_order, message) => setToast(message)}
-      />
+      {hasOpenedBuy && (
+        <Suspense fallback={null}>
+          <BuyNowSheet
+            product={buyProduct}
+            onClose={() => setBuyProduct(null)}
+            onSubmitted={(_order, message) => setToast(message)}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

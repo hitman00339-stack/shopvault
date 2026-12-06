@@ -294,6 +294,7 @@ export function ProductFormPage() {
 
             {/* Name */}
             <Input
+              size="lg"
               label="Product name"
               value={name}
               maxLength={80}
@@ -419,6 +420,7 @@ export function ProductFormPage() {
 
             {/* Source URL */}
             <Input
+              size="lg"
               label="Source product & order URL"
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.target.value)}
@@ -463,6 +465,7 @@ export function ProductFormPage() {
             {/* Prices */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
+                size="lg"
                 type="number"
                 label="Actual price (MRP)"
                 leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
@@ -473,6 +476,7 @@ export function ProductFormPage() {
                 required
               />
               <Input
+                size="lg"
                 type="number"
                 label="ShapVault offer price"
                 leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
@@ -485,12 +489,13 @@ export function ProductFormPage() {
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-              <Button type="submit" variant="primary">
-                {isEdit ? 'Save changes' : 'Save product'}
+              <Button type="submit" variant="primary" size="lg">
+                Save Product
               </Button>
               <Button
                 type="button"
                 variant="ghost"
+                size="lg"
                 onClick={() => navigate('/admin/products')}
               >
                 Cancel

@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Download, Edit3, MoreVertical, Plus, Trash2 } from 'lucide-react';
+import {
+  Download,
+  Edit3,
+  MoreVertical,
+  Pause,
+  Play,
+  Plus,
+  Tag,
+  Trash2,
+} from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { ExportSheet } from '../../components/admin/ExportSheet';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
   BottomSheet,
@@ -18,7 +26,18 @@ import {
   type TableColumn,
 } from '../../components/ui';
 import type { Product, ProductStatus } from '../../data/products';
-import { deleteProduct, fetchProducts, formatINR } from '../../lib/api';
+import {
+  deleteProduct,
+  fetchProducts,
+  formatINR,
+  updateProduct,
+} from '../../lib/api';
+
+const ExportSheet = lazy(() =>
+  import('../../components/admin/ExportSheet').then((m) => ({
+    default: m.ExportSheet,
+  })),
+);
 
 type ProductFilter =
   | 'All'
@@ -99,6 +118,33 @@ export function ProductsPage() {
       return p.name.toLowerCase().includes(q);
     });
   }, [products, filter, query]);
+
+  const handleTogglePause = async (product: Product) => {
+    const nextStatus: ProductStatus =
+      product.status === 'paused'
+        ? product.available <= 0
+          ? 'sold_out'
+          : 'active'
+        : 'paused';
+    try {
+      const updated = await updateProduct(product.id, {
+        ...product,
+        status: nextStatus,
+      });
+      setProducts((prev) =>
+        prev.map((p) => (p.id === updated.id ? updated : p)),
+      );
+      setToast(
+        nextStatus === 'paused'
+          ? `"${product.name}" paused.`
+          : `"${product.name}" resumed.`,
+      );
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to update product status.',
+      );
+    }
+  };
 
   const handleDelete = async (id: string) => {
     try {
@@ -186,6 +232,13 @@ export function ProductsPage() {
           <Button
             variant="ghost"
             size="sm"
+            onClick={() => handleTogglePause(row)}
+          >
+            {row.status === 'paused' ? 'Resume' : 'Pause'}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
             className="text-danger"
             onClick={() => setDeleteTarget(row)}
           >
@@ -207,7 +260,14 @@ export function ProductsPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              variant="secondary"
+              leftIcon={<Tag className="w-4 h-4" />}
+              onClick={() => navigate('/admin/brands')}
+            >
+              Brands
+            </Button>
             <Button
               variant="secondary"
               leftIcon={<Download className="w-4 h-4" />}
@@ -358,6 +418,26 @@ export function ProductsPage() {
               Edit product
             </Button>
             <Button
+              variant="secondary"
+              fullWidth
+              leftIcon={
+                mobileMenuProduct.status === 'paused' ? (
+                  <Play className="w-4 h-4" />
+                ) : (
+                  <Pause className="w-4 h-4" />
+                )
+              }
+              onClick={() => {
+                const target = mobileMenuProduct;
+                setMobileMenuProduct(null);
+                handleTogglePause(target);
+              }}
+            >
+              {mobileMenuProduct.status === 'paused'
+                ? 'Resume product'
+                : 'Pause product'}
+            </Button>
+            <Button
               variant="danger"
               fullWidth
               leftIcon={<Trash2 className="w-4 h-4" />}
@@ -385,11 +465,15 @@ export function ProductsPage() {
         }}
       />
 
-      <ExportSheet
-        open={exportOpen}
-        onClose={() => setExportOpen(false)}
-        onExported={(msg) => setToast(msg)}
-      />
+      {exportOpen && (
+        <Suspense fallback={null}>
+          <ExportSheet
+            open={exportOpen}
+            onClose={() => setExportOpen(false)}
+            onExported={(msg) => setToast(msg)}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

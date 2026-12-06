@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Download, TrendingDown, TrendingUp } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { ExportSheet } from '../../components/admin/ExportSheet';
 import {
   Avatar,
   Button,
@@ -32,6 +31,12 @@ import {
   fetchProducts,
   formatINR,
 } from '../../lib/api';
+
+const ExportSheet = lazy(() =>
+  import('../../components/admin/ExportSheet').then((m) => ({
+    default: m.ExportSheet,
+  })),
+);
 
 type AdminTab = 'Overview' | 'Brand View' | 'Mediator View';
 const ADMIN_TABS: AdminTab[] = ['Overview', 'Brand View', 'Mediator View'];
@@ -532,11 +537,15 @@ export function DashboardPage() {
         )}
       </div>
 
-      <ExportSheet
-        open={exportOpen}
-        onClose={() => setExportOpen(false)}
-        onExported={(msg) => setToast(msg)}
-      />
+      {exportOpen && (
+        <Suspense fallback={null}>
+          <ExportSheet
+            open={exportOpen}
+            onClose={() => setExportOpen(false)}
+            onExported={(msg) => setToast(msg)}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

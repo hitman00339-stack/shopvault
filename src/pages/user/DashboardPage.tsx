@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { ProductCard } from '../../components/shop/ProductCard';
 import {
   Button,
@@ -37,6 +36,12 @@ import {
   recordRecentProductId,
   toggleSavedProductId,
 } from '../../lib/api';
+
+const BuyNowSheet = lazy(() =>
+  import('../../components/shop/BuyNowSheet').then((m) => ({
+    default: m.BuyNowSheet,
+  })),
+);
 
 function orderStatusTone(status: OrderStatus): ChipTone {
   switch (status) {
@@ -76,6 +81,7 @@ export function DashboardPage() {
     loadSavedProductIds(),
   );
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -422,6 +428,7 @@ export function DashboardPage() {
                       onToggleSave={(id) => setSavedIds(toggleSavedProductId(id))}
                       onBuyNow={(p) => {
                         recordRecentProductId(p.id);
+                        setHasOpenedBuy(true);
                         setBuyProduct(p);
                       }}
                     />
@@ -510,17 +517,21 @@ export function DashboardPage() {
         </section>
       </div>
 
-      <BuyNowSheet
-        product={buyProduct}
-        onClose={() => setBuyProduct(null)}
-        onSubmitted={(order, message) => {
-          setOrders((prev) => [order, ...prev]);
-          fetchUserOrders()
-            .then(setOrders)
-            .catch(() => {});
-          setToast(message);
-        }}
-      />
+      {hasOpenedBuy && (
+        <Suspense fallback={null}>
+          <BuyNowSheet
+            product={buyProduct}
+            onClose={() => setBuyProduct(null)}
+            onSubmitted={(order, message) => {
+              setOrders((prev) => [order, ...prev]);
+              fetchUserOrders()
+                .then(setOrders)
+                .catch(() => {});
+              setToast(message);
+            }}
+          />
+        </Suspense>
+      )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

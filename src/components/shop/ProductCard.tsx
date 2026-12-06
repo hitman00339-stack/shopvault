@@ -31,7 +31,12 @@ export function ProductCard({
           className="sv-product-media"
           onClick={onInspect ? () => onInspect(product) : undefined}
         >
-          <img src={product.imageUrl} alt={product.name} />
+          <img
+            src={product.imageUrl}
+            alt={product.name}
+            loading="lazy"
+            decoding="async"
+          />
 
           <SourceBadge
             platform={product.sourcePlatform}
