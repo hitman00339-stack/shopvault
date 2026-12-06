@@ -1,21 +1,25 @@
-import 'dotenv/config';
-import path from 'node:path';
-import fs from 'node:fs';
 import express from 'express';
 import cors from 'cors';
-import authRoutes from './routes/auth';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+
+// Import routes
+import authRouter from './routes/auth';
+import productsRouter from './routes/products';
 import brandsRouter from './routes/brands';
-import productRoutes from './routes/products';
-import orderRoutes from './routes/orders';
-import userRoutes from './routes/users';
+import ordersRouter from './routes/orders';
+import usersRouter from './routes/users';
 import { seedIfEmpty } from './seed';
 
-const app = express();
-const PORT = Number(process.env.PORT || 5000);
+dotenv.config();
 
-const uploadsDir = path.resolve(__dirname, '..', 'uploads');
+const app = express();
+
+const uploadsDir = path.join(__dirname, '../uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
+// Middleware
 app.use(
   cors({
     origin: ['http://localhost:5173', 'https://shopvault-two.vercel.app'],
@@ -25,34 +29,33 @@ app.use(
 app.use(express.json({ limit: '5mb' }));
 app.use('/uploads', express.static(uploadsDir));
 
+// Health Check (Crucial for debugging)
+app.get('/', (_req, res) => {
+  res.status(200).json({ status: 'ok', message: 'ShopVault API is live!' });
+});
+
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'shapvault-api' });
+  res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-app.use('/api/auth', authRoutes);
+// Mount Routes
+app.use('/api/auth', authRouter);
+app.use('/api/products', productsRouter);
 app.use('/api/brands', brandsRouter);
-app.use((req, _res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.path}`);
-  next();
-});
-app.use('/api/products', productRoutes);
-app.use('/api/orders', orderRoutes);
-app.use('/api/users', userRoutes);
+app.use('/api/orders', ordersRouter);
+app.use('/api/users', usersRouter);
 
-app.use((_req, res) => {
-  res.status(404).json({ error: 'Route not found' });
+// Catch-all 404 handler (MUST BE THE VERY LAST MIDDLEWARE)
+app.use((req, res) => {
+  console.log(`404 Hit: ${req.method} ${req.url}`);
+  res.status(404).json({ error: 'Route not found', path: req.url });
 });
 
-async function start() {
-  try {
-    await seedIfEmpty();
-    app.listen(PORT, () => {
-      console.log(`ShapVault API listening on http://localhost:${PORT}`);
-    });
-  } catch (err) {
-    console.error('Failed to start server:', err);
-    process.exit(1);
-  }
-}
-
-start();
+// Port binding for Render
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`ShopVault API listening on port ${PORT}`);
+  seedIfEmpty().catch((err) => {
+    console.error('Seed check error:', err);
+  });
+});
