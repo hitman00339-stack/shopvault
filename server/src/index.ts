@@ -19,7 +19,7 @@ fs.mkdirSync(uploadsDir, { recursive: true });
 
 app.use(
   cors({
-    origin: true,
+    origin: ['http://localhost:5173', 'https://shopvault-two.vercel.app'],
     credentials: true,
   }),
 );

@@ -9,6 +9,7 @@ server/dist/
 # Environment variables (never commit secrets)
 .env
 .env.*
+!.env.production
 server/.env
 server/.env.*
 
