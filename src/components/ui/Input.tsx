@@ -5,7 +5,7 @@ export type InputSize = 'md' | 'lg';
 
 export interface InputProps
   extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'size'> {
-  type?: 'text' | 'search' | 'email' | 'number' | 'tel' | 'url' | 'date';
+  type?: 'text' | 'search' | 'email' | 'password' | 'number' | 'tel' | 'url' | 'date';
   size?: InputSize;
   label?: string;
   leftIcon?: ReactNode;
