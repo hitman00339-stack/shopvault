@@ -947,6 +947,17 @@
   color: var(--warning);
 }
 
+.sv-banner-account-exists {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  border-radius: var(--r-md);
+  background-color: var(--success-soft);
+  border: var(--hairline) solid var(--accent);
+  color: var(--ink);
+}
+
 .sv-auth-trust-list {
   display: flex;
   flex-direction: column;

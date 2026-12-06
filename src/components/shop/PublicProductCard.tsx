@@ -1,26 +1,23 @@
 import { Link } from 'react-router-dom';
 import { Button, Card } from '../ui';
+import { SourceBadge } from './SourceBadge';
 import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
 
 export interface PublicProductCardProps {
   product: Product;
-  brandLabel?: string;
   onBuyNow?: (product: Product) => void;
   className?: string;
 }
 
 export function PublicProductCard({
   product,
-  brandLabel,
   onBuyNow,
   className = '',
 }: PublicProductCardProps) {
   const isLoggedIn = Boolean(getAuthToken());
   const isSoldOut = product.status === 'sold_out' || product.available === 0;
-  const badgeText =
-    brandLabel ?? (product.sourcePlatform === 'amazon' ? 'AMZ' : 'FLK');
   const stockText = isSoldOut ? 'Sold out' : `${product.available} left`;
 
   return (
@@ -35,9 +32,11 @@ export function PublicProductCard({
             decoding="async"
           />
 
-          <div className="sv-brand-float">
-            <span className="sv-public-badge">{badgeText}</span>
-          </div>
+          <SourceBadge
+            platform={product.sourcePlatform}
+            overImage
+            className="sv-source-float"
+          />
 
           <div className="sv-stock-float">
             <span

@@ -276,7 +276,6 @@ export function LandingPage() {
                 <PublicProductCard
                   key={product.id}
                   product={product}
-                  brandLabel={brandNameById.get(product.brandId)}
                   onBuyNow={(p) => {
                     setHasOpenedBuy(true);
                     setBuyProduct(p);
