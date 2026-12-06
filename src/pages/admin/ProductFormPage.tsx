@@ -91,17 +91,38 @@ export function ProductFormPage() {
   const nameError =
     submitted && name.trim().length === 0
       ? 'Product name is required.'
-      : name.length > 80
-        ? 'Maximum 80 characters allowed.'
+      : name.length > 200
+        ? 'Maximum 200 characters allowed.'
         : undefined;
 
-  const domainNeedle = platform === 'amazon' ? 'amazon.' : 'flipkart.';
-  const urlValid =
-    sourceUrl.trim().startsWith('https://') &&
-    sourceUrl.trim().toLowerCase().includes(domainNeedle);
+  const isValidSourceUrl = (rawUrl: string, selectedPlatform: SourcePlatform): boolean => {
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (selectedPlatform === 'amazon') {
+        return (
+          host === 'amzn.in' ||
+          host.endsWith('.amzn.in') ||
+          host === 'amzn.to' ||
+          host.endsWith('.amzn.to') ||
+          host === 'amazon.in' ||
+          host.endsWith('.amazon.in') ||
+          host === 'amazon.com' ||
+          host.endsWith('.amazon.com') ||
+          host.includes('amazon.')
+        );
+      }
+      return host.includes('flipkart.') || host === 'fkrt.it' || host.endsWith('.fkrt.it');
+    } catch {
+      return false;
+    }
+  };
+
+  const urlValid = isValidSourceUrl(sourceUrl, platform);
   const urlError =
     (submitted || sourceUrl.trim().length > 0) && !urlValid
-      ? `URL must start with https:// and include ${domainNeedle}`
+      ? 'URL must be a valid Amazon or Flipkart link (e.g., amazon.in, amzn.in, flipkart.com)'
       : undefined;
 
   const brandError =
@@ -154,7 +175,7 @@ export function ProductFormPage() {
     e.preventDefault();
     setSubmitted(true);
 
-    const hasName = name.trim().length > 0 && name.length <= 80;
+    const hasName = name.trim().length > 0 && name.length <= 200;
     const hasPrices =
       Number.isFinite(mrpNum) &&
       mrpNum > 0 &&
@@ -319,7 +340,7 @@ export function ProductFormPage() {
               size="lg"
               label="Product name"
               value={name}
-              maxLength={80}
+              maxLength={200}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Sony WH-1000XM5 Wireless Headphones"
               error={nameError}
