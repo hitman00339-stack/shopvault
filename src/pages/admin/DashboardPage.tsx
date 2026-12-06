@@ -1,18 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
-  CheckCircle2,
   Download,
-  ExternalLink,
   IndianRupee,
-  ShieldAlert,
+  TrendingUp,
   Users,
-  XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   Avatar,
-  BottomSheet,
   Button,
   Card,
   Chip,
@@ -30,8 +26,6 @@ import type {
   Product,
 } from '../../data/products';
 import {
-  approveOrderReview,
-  decideOrderRefund,
   deriveEscrowOrderState,
   fetchAllOrders,
   fetchAllUsers,
@@ -41,7 +35,7 @@ import {
   updateOrderFinancials,
   type AdminDirectoryUser,
 } from '../../lib/api';
-import { formatINR } from '../../lib/utils';
+import { calculateAdminOrderProfit, formatINR } from '../../lib/utils';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -49,18 +43,10 @@ const ExportSheet = lazy(() =>
   })),
 );
 
-type AdminTab =
-  | 'Overview'
-  | 'Reviews to Approve'
-  | 'Refund Requests'
-  | 'Financials'
-  | 'Brand View'
-  | 'Mediator View';
+type AdminTab = 'Overview' | 'Financials' | 'Brand View' | 'Mediator View';
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
-  'Reviews to Approve',
-  'Refund Requests',
   'Financials',
   'Brand View',
   'Mediator View',
@@ -84,43 +70,32 @@ interface MediatorAggregate {
 function payoutTone(status: PayoutStatus | undefined): ChipTone {
   switch (status) {
     case 'PAID_TO_USER':
-      return 'success';
     case 'COMMISSION_PAID':
-      return 'blue';
+      return 'success';
     default:
       return 'warning';
   }
 }
 
-function buildVolumePath(
-  values: number[],
-  width: number,
-  height: number,
-  padY: number,
-): string {
-  const max = Math.max(...values, 1);
-  const stepX = width / Math.max(values.length - 1, 1);
-  return values
-    .map((v, i) => {
-      const x = i * stepX;
-      const y = height - padY - (v / max) * (height - padY * 2);
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+function payoutLabel(status: PayoutStatus | undefined): string {
+  switch (status) {
+    case 'PAID_TO_USER':
+      return 'Paid (User)';
+    case 'COMMISSION_PAID':
+      return 'Paid (Mediator)';
+    default:
+      return 'Pending';
+  }
 }
 
 export function DashboardPage() {
   const shouldReduceMotion = useReducedMotion();
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
+
   const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [previewProof, setPreviewProof] = useState<{
-    title: string;
-    url: string;
-    link?: string;
-  } | null>(null);
 
   const [brands, setBrands] = useState<Brand[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -191,7 +166,7 @@ export function DashboardPage() {
       replaceOrderInState(updated);
       setToast(
         decision === 'VERIFIED'
-          ? `Order #${order.orderId || order.id.slice(-6)} verified (15-day timer started).`
+          ? `Order #${order.orderId || order.id.slice(-6)} verified.`
           : `Order #${order.orderId || order.id.slice(-6)} rejected.`,
       );
     } catch (err) {
@@ -201,46 +176,11 @@ export function DashboardPage() {
     }
   };
 
-  const handleReviewDecision = async (
-    order: OrderSubmission,
-    decision: 'APPROVED' | 'REJECTED',
-  ) => {
-    try {
-      const updated = await approveOrderReview(order.id, decision);
-      replaceOrderInState(updated);
-      setToast(
-        decision === 'APPROVED'
-          ? `Review approved for #${order.orderId || order.id.slice(-6)}.`
-          : `Review rejected for #${order.orderId || order.id.slice(-6)}.`,
-      );
-    } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to update review approval.',
-      );
-    }
-  };
-
-  const handleRefundDecision = async (
-    order: OrderSubmission,
-    decision: 'APPROVED' | 'REJECTED',
-  ) => {
-    try {
-      const updated = await decideOrderRefund(order.id, decision);
-      replaceOrderInState(updated);
-      setToast(
-        decision === 'APPROVED'
-          ? `Refund approved for #${order.orderId || order.id.slice(-6)}.`
-          : `Refund rejected for #${order.orderId || order.id.slice(-6)}.`,
-      );
-    } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to update refund status.',
-      );
-    }
-  };
-
   const handleSaveCommission = async (order: OrderSubmission) => {
-    const raw = commissionDrafts[order.id] ?? String(order.mediatorCommission ?? 0);
+    const prod = productById.get(order.productId);
+    const raw =
+      commissionDrafts[order.id] ??
+      String(order.mediatorCommission ?? prod?.mediatorCommission ?? 0);
     const num = Number(raw);
     if (!Number.isFinite(num) || num < 0) {
       setToast('Enter a valid commission amount (>= 0).');
@@ -269,7 +209,7 @@ export function DashboardPage() {
       const updated = await updateOrderFinancials(order.id, { payoutStatus });
       replaceOrderInState(updated);
       setToast(
-        `Payout marked as ${payoutStatus.replace(/_/g, ' ')} for #${order.orderId || order.id.slice(-6)}.`,
+        `Payout marked as ${payoutLabel(payoutStatus)} for #${order.orderId || order.id.slice(-6)}.`,
       );
     } catch (err) {
       setToast(
@@ -279,21 +219,6 @@ export function DashboardPage() {
   };
 
   const recentOrders = useMemo(() => orders.slice(0, 12), [orders]);
-
-  const reviewsQueue = useMemo(
-    () =>
-      orders.filter(
-        (o) =>
-          Boolean(o.finalReviewScreenshotUrl) ||
-          o.reviewApprovalStatus === 'PENDING',
-      ),
-    [orders],
-  );
-
-  const refundQueue = useMemo(
-    () => orders.filter((o) => o.refundStatus && o.refundStatus !== 'NONE'),
-    [orders],
-  );
 
   const brandRows: BrandAggregate[] = useMemo(() => {
     return brands.map((brand) => {
@@ -339,77 +264,35 @@ export function DashboardPage() {
 
   const kpiCards = useMemo(() => {
     const totalGmv = orders.reduce((sum, o) => sum + o.orderAmount, 0);
-    const openDisputes = orders.filter(
-      (o) =>
-        o.refundStatus === 'REQUESTED' ||
-        o.adminVerificationStatus === 'REJECTED',
-    ).length;
-    const processedCount = orders.filter(
-      (o) => o.mediatorVerification.status !== 'pending',
-    ).length;
-    const slaPct =
-      orders.length === 0
-        ? 0
-        : Math.round((processedCount / orders.length) * 100);
+    const totalAdminProfit = orders.reduce((sum, o) => {
+      const prod = productById.get(o.productId);
+      const medComm = o.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+      return sum + calculateAdminOrderProfit(o.orderAmount, medComm, prod);
+    }, 0);
 
     return [
       {
         label: 'Active Users',
         value: String(users.length),
-        badgeClass: 'sv-kpi-icon-badge--success',
+        badgeClass: 'sv-kpi-icon-badge--accent',
         icon: <Users className="w-4 h-4" aria-hidden="true" />,
       },
       {
-        label: 'Total GMV',
+        label: 'Total GMV (₹)',
         value: formatINR(totalGmv),
         badgeClass: 'sv-kpi-icon-badge--success',
         icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
       },
       {
-        label: 'Open Disputes',
-        value: String(openDisputes),
-        badgeClass: 'sv-kpi-icon-badge--danger',
-        icon: <ShieldAlert className="w-4 h-4" aria-hidden="true" />,
-      },
-      {
-        label: 'Mediator SLA',
-        value: `${slaPct}%`,
-        badgeClass: 'sv-kpi-icon-badge--accent',
-        icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+        label: 'Total Admin Profit (₹)',
+        value: formatINR(totalAdminProfit),
+        badgeClass: 'sv-kpi-icon-badge--success',
+        icon: <TrendingUp className="w-4 h-4" aria-hidden="true" />,
       },
     ];
-  }, [users, orders]);
-
-  const volumeSeries = useMemo(() => {
-    const today = new Date();
-    const days = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(today);
-      d.setDate(today.getDate() - (6 - i));
-      const key = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-IN', { weekday: 'short' });
-      const dayOrders = orders.filter((o) => o.submittedAt.slice(0, 10) === key);
-      const gmv = dayOrders.reduce((sum, o) => sum + o.orderAmount, 0);
-      const disputes = dayOrders.filter(
-        (o) =>
-          o.refundStatus === 'REQUESTED' ||
-          o.adminVerificationStatus === 'REJECTED',
-      ).length;
-      return { day: label, gmv, disputes };
-    });
-    return days;
-  }, [orders]);
+  }, [users, orders, productById]);
 
   const recentSignups = useMemo(() => users.slice(0, 5), [users]);
-
-  const chartW = 640;
-  const chartH = 200;
-  const padY = 20;
-
-  const gmvValues = volumeSeries.map((p) => p.gmv);
-  const disputeValues = volumeSeries.map((p) => p.disputes);
-  const gmvLine = buildVolumePath(gmvValues, chartW, chartH, padY);
-  const gmvArea = `${gmvLine} L${chartW},${chartH} L0,${chartH} Z`;
-  const disputeLine = buildVolumePath(disputeValues, chartW, chartH, padY);
 
   const recentOrderColumns: TableColumn<OrderSubmission>[] = [
     {
@@ -504,228 +387,34 @@ export function DashboardPage() {
     },
   ];
 
-  const reviewColumns: TableColumn<OrderSubmission>[] = [
-    {
-      key: 'order',
-      header: 'Order / Shopper',
-      align: 'left',
-      render: (row) => {
-        const prod = productById.get(row.productId);
-        return (
-          <div className="flex flex-col min-w-0">
-            <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? 'Shop Product'}
-            </span>
-            <span className="sv-micro text-ink-secondary">
-              #{row.orderId || row.id.slice(-6)} ·{' '}
-              {row.forUserName || row.reviewerProfileName} · Mediator:{' '}
-              {row.mediatorName}
-            </span>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'proof',
-      header: 'Review Proof',
-      align: 'left',
-      render: (row) => (
-        <div className="flex items-center gap-3">
-          {row.finalReviewScreenshotUrl && (
-            <button
-              type="button"
-              onClick={() =>
-                setPreviewProof({
-                  title: `Review Proof #${row.orderId || row.id.slice(-6)}`,
-                  url: row.finalReviewScreenshotUrl ?? row.screenshotUrl,
-                  link: row.reviewLink,
-                })
-              }
-              className="sv-table-thumb p-0 border-0 cursor-pointer"
-              aria-label="Inspect review screenshot"
-            >
-              <img
-                src={row.finalReviewScreenshotUrl}
-                alt="Final review screenshot"
-              />
-            </button>
-          )}
-          {row.reviewLink ? (
-            <a
-              href={row.reviewLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 sv-label text-accent no-underline"
-            >
-              <span>Review Link</span>
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
-          ) : (
-            <span className="sv-micro text-ink-secondary">
-              Screenshot proof only
-            </span>
-          )}
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Approval Status',
-      align: 'left',
-      render: (row) => {
-        const st = row.reviewApprovalStatus ?? 'PENDING';
-        return (
-          <Chip
-            tone={
-              st === 'APPROVED'
-                ? 'success'
-                : st === 'REJECTED'
-                  ? 'danger'
-                  : 'purple'
-            }
-          >
-            {st}
-          </Chip>
-        );
-      },
-    },
-    {
-      key: 'actions',
-      header: 'Decision',
-      align: 'right',
-      render: (row) => (
-        <div className="inline-flex items-center gap-2">
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon={<CheckCircle2 className="w-4 h-4" />}
-            onClick={() => handleReviewDecision(row, 'APPROVED')}
-          >
-            Approve
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            leftIcon={<XCircle className="w-4 h-4" />}
-            onClick={() => handleReviewDecision(row, 'REJECTED')}
-          >
-            Reject
-          </Button>
-        </div>
-      ),
-    },
-  ];
-
-  const refundColumns: TableColumn<OrderSubmission>[] = [
-    {
-      key: 'order',
-      header: 'Order / Shopper',
-      align: 'left',
-      render: (row) => {
-        const prod = productById.get(row.productId);
-        return (
-          <div className="flex flex-col min-w-0">
-            <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? 'Shop Product'}
-            </span>
-            <span className="sv-micro text-ink-secondary">
-              #{row.orderId || row.id.slice(-6)} ·{' '}
-              {row.userBank?.name || row.forUserName || row.reviewerProfileName}
-            </span>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'bank',
-      header: 'Saved Bank Details',
-      align: 'left',
-      render: (row) =>
-        row.userBank?.bankName ? (
-          <div className="flex flex-col">
-            <span className="sv-label text-ink">
-              {row.userBank.bankName} · {row.userBank.ifscCode}
-            </span>
-            <span className="sv-micro text-ink-secondary tabular-nums">
-              Acc: {row.userBank.accountNumber}
-            </span>
-          </div>
-        ) : (
-          <span className="sv-micro text-ink-tertiary">
-            No bank details saved
-          </span>
-        ),
-    },
-    {
-      key: 'amount',
-      header: 'Amount',
-      align: 'right',
-      render: (row) => (
-        <span className="sv-body font-semibold text-ink tabular-nums">
-          {formatINR(row.orderAmount)}
-        </span>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Refund Status',
-      align: 'left',
-      render: (row) => (
-        <Chip
-          tone={
-            row.refundStatus === 'APPROVED'
-              ? 'success'
-              : row.refundStatus === 'REJECTED'
-                ? 'neutral'
-                : 'danger'
-          }
-        >
-          {row.refundStatus}
-        </Chip>
-      ),
-    },
-    {
-      key: 'actions',
-      header: 'Decision',
-      align: 'right',
-      render: (row) =>
-        row.refundStatus === 'REQUESTED' ? (
-          <div className="inline-flex items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => handleRefundDecision(row, 'APPROVED')}
-            >
-              Approve
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              onClick={() => handleRefundDecision(row, 'REJECTED')}
-            >
-              Reject
-            </Button>
-          </div>
-        ) : (
-          <span className="sv-micro text-ink-tertiary">Processed</span>
-        ),
-    },
-  ];
-
   const financialColumns: TableColumn<OrderSubmission>[] = [
     {
-      key: 'order',
-      header: 'Order / Mediator',
+      key: 'orderId',
+      header: 'Order ID',
+      align: 'left',
+      render: (row) => (
+        <div className="flex flex-col min-w-0">
+          <span className="sv-body font-semibold text-ink tabular-nums">
+            #{row.orderId || row.id.slice(-6)}
+          </span>
+          <span className="sv-micro text-ink-secondary">
+            {row.mediatorName || 'Direct'} · {row.orderDate}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'productName',
+      header: 'Product Name',
       align: 'left',
       render: (row) => {
         const prod = productById.get(row.productId);
         return (
           <div className="flex flex-col min-w-0">
             <span className="sv-body font-medium text-ink truncate max-w-xs">
-              #{row.orderId || row.id.slice(-6)} · {prod?.name ?? 'Shop Product'}
+              {prod?.name ?? 'Shop Product'}
             </span>
             <span className="sv-micro text-ink-secondary">
-              Mediator: {row.mediatorName} · Shopper:{' '}
               {row.forUserName || row.reviewerProfileName}
             </span>
           </div>
@@ -733,8 +422,8 @@ export function DashboardPage() {
       },
     },
     {
-      key: 'amount',
-      header: 'Order Amount',
+      key: 'userPaid',
+      header: 'User Paid',
       align: 'right',
       render: (row) => (
         <span className="sv-body font-semibold text-ink tabular-nums">
@@ -743,12 +432,14 @@ export function DashboardPage() {
       ),
     },
     {
-      key: 'commission',
-      header: 'Mediator Commission (₹)',
+      key: 'mediatorGets',
+      header: 'Mediator Gets',
       align: 'left',
       render: (row) => {
+        const prod = productById.get(row.productId);
         const val =
-          commissionDrafts[row.id] ?? String(row.mediatorCommission ?? 0);
+          commissionDrafts[row.id] ??
+          String(row.mediatorCommission ?? prod?.mediatorCommission ?? 0);
         return (
           <div className="inline-flex items-center gap-2">
             <input
@@ -761,7 +452,7 @@ export function DashboardPage() {
                   [row.id]: e.target.value,
                 }))
               }
-              aria-label={`Commission for order ${row.orderId || row.id}`}
+              aria-label={`Mediator gets for order ${row.orderId || row.id}`}
               className="sv-select w-28"
             />
             <Button
@@ -776,15 +467,27 @@ export function DashboardPage() {
       },
     },
     {
-      key: 'profit',
-      header: 'Admin Profit (₹)',
+      key: 'adminGets',
+      header: 'Admin Gets',
       align: 'right',
       render: (row) => {
-        const profit = productById.get(row.productId)?.adminProfit ?? 0;
+        const prod = productById.get(row.productId);
+        const medComm =
+          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+        const adminGets = calculateAdminOrderProfit(
+          row.orderAmount,
+          medComm,
+          prod,
+        );
+        const typeLabel =
+          prod?.adminEarningType === 'COMMISSION' ? 'Commission' : 'Margin';
         return (
-          <span className="sv-body font-semibold text-success tabular-nums">
-            {formatINR(profit)}
-          </span>
+          <div className="flex flex-col items-end">
+            <span className="sv-body font-semibold text-success tabular-nums">
+              {formatINR(adminGets)}
+            </span>
+            <span className="sv-micro text-ink-secondary">{typeLabel}</span>
+          </div>
         );
       },
     },
@@ -795,7 +498,7 @@ export function DashboardPage() {
       render: (row) => (
         <div className="inline-flex items-center gap-2">
           <Chip tone={payoutTone(row.payoutStatus)}>
-            {(row.payoutStatus ?? 'PENDING').replace(/_/g, ' ')}
+            {payoutLabel(row.payoutStatus)}
           </Chip>
           <select
             aria-label={`Payout status for order ${row.orderId || row.id}`}
@@ -805,9 +508,9 @@ export function DashboardPage() {
             }
             className="sv-select"
           >
-            <option value="PENDING">PENDING</option>
-            <option value="PAID_TO_USER">PAID_TO_USER</option>
-            <option value="COMMISSION_PAID">COMMISSION_PAID</option>
+            <option value="PENDING">Pending</option>
+            <option value="PAID_TO_USER">Paid (User)</option>
+            <option value="COMMISSION_PAID">Paid (Mediator)</option>
           </select>
         </div>
       ),
@@ -913,7 +616,7 @@ export function DashboardPage() {
           <div className="flex flex-col gap-2">
             <h1 className="sv-h1 text-ink">Admin Dashboard</h1>
             <p className="sv-body text-ink-secondary m-0">
-              Escrow verifications, review approvals, refund requests, financials, and exports.
+              Marketplace GMV, order verifications, mediator payouts, and Admin earnings.
             </p>
           </div>
           <Button
@@ -960,10 +663,10 @@ export function DashboardPage() {
 
         {activeTab === 'Overview' && (
           <div className="sv-tab-panel flex flex-col gap-6">
-            {/* KPI Row */}
+            {/* 3 KPI Cards */}
             <section
               aria-label="Key marketplace metrics"
-              className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+              className="grid grid-cols-1 sm:grid-cols-3 gap-4"
             >
               {kpiCards.map((kpi, idx) => (
                 <motion.div
@@ -988,7 +691,7 @@ export function DashboardPage() {
               ))}
             </section>
 
-            {/* Recent Orders with Amount Received & Admin Verify */}
+            {/* Recent Orders */}
             <motion.section
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
@@ -1043,7 +746,7 @@ export function DashboardPage() {
                                 onChange={() => handleToggleAmountReceived(row)}
                                 className="sv-checkbox-input"
                               />
-                              <span className="sv-label text-ink">
+                              <span className="sv-label text-ink-secondary">
                                 Amount Received
                               </span>
                             </label>
@@ -1055,7 +758,9 @@ export function DashboardPage() {
                                 variant="primary"
                                 size="sm"
                                 fullWidth
-                                onClick={() => handleAdminVerify(row, 'VERIFIED')}
+                                onClick={() =>
+                                  handleAdminVerify(row, 'VERIFIED')
+                                }
                               >
                                 Verify
                               </Button>
@@ -1063,7 +768,9 @@ export function DashboardPage() {
                                 variant="danger"
                                 size="sm"
                                 fullWidth
-                                onClick={() => handleAdminVerify(row, 'REJECTED')}
+                                onClick={() =>
+                                  handleAdminVerify(row, 'REJECTED')
+                                }
                               >
                                 Reject
                               </Button>
@@ -1077,97 +784,11 @@ export function DashboardPage() {
               )}
             </motion.section>
 
-            {/* Single Volume Trend Chart (real 7-day INR volume) */}
-            <motion.section
-              initial={fadeUpInitial}
-              animate={fadeUpAnimate}
-              transition={{ duration: 0.4, delay: 0.4 }}
-              aria-label="Weekly volume trend"
-            >
-              <Card className="flex flex-col gap-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-col gap-1">
-                    <h2 className="sv-h2 text-ink">Volume &amp; Dispute Trend</h2>
-                    <span className="sv-label text-ink-secondary">
-                      7-day gross marketplace value (₹) vs. disputes
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <Chip tone="success">GMV (₹)</Chip>
-                    <Chip tone="warning">Disputes</Chip>
-                  </div>
-                </div>
-
-                <div className="w-full overflow-hidden">
-                  <svg
-                    viewBox={`0 0 ${chartW} ${chartH}`}
-                    role="img"
-                    aria-label="7-day GMV and dispute trend chart"
-                    className="w-full h-auto block"
-                  >
-                    <line
-                      x1="0"
-                      y1={padY}
-                      x2={chartW}
-                      y2={padY}
-                      stroke="var(--line)"
-                      strokeWidth="1"
-                    />
-                    <line
-                      x1="0"
-                      y1={chartH / 2}
-                      x2={chartW}
-                      y2={chartH / 2}
-                      stroke="var(--line)"
-                      strokeWidth="1"
-                    />
-                    <line
-                      x1="0"
-                      y1={chartH - 1}
-                      x2={chartW}
-                      y2={chartH - 1}
-                      stroke="var(--line)"
-                      strokeWidth="1"
-                    />
-                    <path d={gmvArea} fill="var(--success-tint)" />
-                    <path
-                      d={gmvLine}
-                      fill="none"
-                      stroke="var(--accent)"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d={disputeLine}
-                      fill="none"
-                      stroke="var(--warning)"
-                      strokeWidth="2"
-                      strokeDasharray="4 4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </div>
-
-                <div className="grid grid-cols-7 gap-2 pt-1">
-                  {volumeSeries.map((pt, i) => (
-                    <div key={`${pt.day}-${i}`} className="flex flex-col items-start min-w-0">
-                      <span className="sv-micro text-ink-tertiary">{pt.day}</span>
-                      <span className="sv-label text-ink tabular-nums">
-                        {formatINR(pt.gmv)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </motion.section>
-
             {/* Two Lists: Mediator load + Recent signups */}
             <motion.div
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.4, delay: 0.5 }}
+              transition={{ duration: 0.4, delay: 0.4 }}
               className="grid grid-cols-1 lg:grid-cols-2 gap-6"
             >
               <section aria-label="Mediator load">
@@ -1196,9 +817,7 @@ export function DashboardPage() {
                               </span>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <Chip tone="warning">{med.pendingCount} pending</Chip>
-                          </div>
+                          <Chip tone="warning">{med.pendingCount} pending</Chip>
                         </div>
                       ))}
                     </div>
@@ -1253,220 +872,72 @@ export function DashboardPage() {
           </div>
         )}
 
-        {activeTab === 'Reviews to Approve' && (
-          <section
-            aria-label="Reviews to Approve"
-            className="sv-tab-panel flex flex-col gap-4"
-          >
-            {reviewsQueue.length === 0 ? (
-              <EmptyState
-                title="No reviews pending approval"
-                description="Final review links and screenshots submitted after the 15-day window will appear here."
-              />
-            ) : (
-              <>
-                <Table
-                  ariaLabel="Submitted review proofs"
-                  columns={reviewColumns}
-                  rows={reviewsQueue}
-                  keyExtractor={(r) => r.id}
-                />
-                <div className="sv-mobile-cards">
-                  {reviewsQueue.map((row) => {
-                    const prod = productById.get(row.productId);
-                    const st = row.reviewApprovalStatus ?? 'PENDING';
-                    return (
-                      <Card key={row.id} className="flex flex-col gap-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex flex-col gap-1 min-w-0">
-                            <span className="sv-body font-semibold text-ink">
-                              {prod?.name ?? 'Shop Product'}
-                            </span>
-                            <span className="sv-micro text-ink-secondary">
-                              #{row.orderId || row.id.slice(-6)} ·{' '}
-                              {row.forUserName || row.reviewerProfileName}
-                            </span>
-                          </div>
-                          <Chip
-                            tone={
-                              st === 'APPROVED'
-                                ? 'success'
-                                : st === 'REJECTED'
-                                  ? 'danger'
-                                  : 'purple'
-                            }
-                          >
-                            {st}
-                          </Chip>
-                        </div>
-                        {row.finalReviewScreenshotUrl && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewProof({
-                                title: `Review Proof #${row.orderId || row.id.slice(-6)}`,
-                                url:
-                                  row.finalReviewScreenshotUrl ??
-                                  row.screenshotUrl,
-                                link: row.reviewLink,
-                              })
-                            }
-                            className="sv-btn sv-btn--secondary sv-btn--sm"
-                          >
-                            Inspect Review Screenshot
-                          </button>
-                        )}
-                        <div className="flex items-center gap-2 pt-2 border-t border-line">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            fullWidth
-                            onClick={() => handleReviewDecision(row, 'APPROVED')}
-                          >
-                            Approve
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            fullWidth
-                            onClick={() => handleReviewDecision(row, 'REJECTED')}
-                          >
-                            Reject
-                          </Button>
-                        </div>
-                      </Card>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </section>
-        )}
-
-        {activeTab === 'Refund Requests' && (
-          <section
-            aria-label="Refund Requests"
-            className="sv-tab-panel flex flex-col gap-4"
-          >
-            {refundQueue.length === 0 ? (
-              <EmptyState
-                title="No refund requests"
-                description="Refund requests submitted by shoppers or mediators will appear here with saved bank details."
-              />
-            ) : (
-              <>
-                <Table
-                  ariaLabel="Refund requests queue"
-                  columns={refundColumns}
-                  rows={refundQueue}
-                  keyExtractor={(r) => r.id}
-                />
-                <div className="sv-mobile-cards">
-                  {refundQueue.map((row) => {
-                    const prod = productById.get(row.productId);
-                    return (
-                      <Card key={row.id} className="flex flex-col gap-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex flex-col gap-1 min-w-0">
-                            <span className="sv-body font-semibold text-ink">
-                              {prod?.name ?? 'Shop Product'}
-                            </span>
-                            <span className="sv-micro text-ink-secondary">
-                              #{row.orderId || row.id.slice(-6)} ·{' '}
-                              {formatINR(row.orderAmount)}
-                            </span>
-                          </div>
-                          <Chip
-                            tone={
-                              row.refundStatus === 'APPROVED'
-                                ? 'success'
-                                : row.refundStatus === 'REJECTED'
-                                  ? 'neutral'
-                                  : 'danger'
-                            }
-                          >
-                            {row.refundStatus}
-                          </Chip>
-                        </div>
-                        {row.userBank?.bankName && (
-                          <span className="sv-label text-ink-secondary">
-                            {row.userBank.bankName} · {row.userBank.accountNumber}{' '}
-                            ({row.userBank.ifscCode})
-                          </span>
-                        )}
-                        {row.refundStatus === 'REQUESTED' && (
-                          <div className="flex items-center gap-2 pt-2 border-t border-line">
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              fullWidth
-                              onClick={() =>
-                                handleRefundDecision(row, 'APPROVED')
-                              }
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              fullWidth
-                              onClick={() =>
-                                handleRefundDecision(row, 'REJECTED')
-                              }
-                            >
-                              Reject
-                            </Button>
-                          </div>
-                        )}
-                      </Card>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </section>
-        )}
-
         {activeTab === 'Financials' && (
           <section
-            aria-label="Order Financials and Commissions"
+            aria-label="Order Financials and Payouts"
             className="sv-tab-panel flex flex-col gap-4"
           >
             {orders.length === 0 ? (
               <EmptyState
                 title="No orders for financial tracking"
-                description="Set mediator commissions and payout statuses once orders are submitted."
+                description="Mediator commissions, Admin profit, and payout statuses will appear once orders are placed."
               />
             ) : (
               <>
                 <Table
-                  ariaLabel="Financial tracking table"
+                  ariaLabel="Financial tracking and payouts table"
                   columns={financialColumns}
                   rows={orders}
                   keyExtractor={(r) => r.id}
                 />
                 <div className="sv-mobile-cards">
                   {orders.map((row) => {
+                    const prod = productById.get(row.productId);
+                    const medComm =
+                      row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
                     const val =
-                      commissionDrafts[row.id] ??
-                      String(row.mediatorCommission ?? 0);
-                    const profit = productById.get(row.productId)?.adminProfit ?? 0;
+                      commissionDrafts[row.id] ?? String(medComm);
+                    const adminGets = calculateAdminOrderProfit(
+                      row.orderAmount,
+                      medComm,
+                      prod,
+                    );
                     return (
                       <Card key={row.id} className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="sv-label font-semibold text-ink">
-                            #{row.orderId || row.id.slice(-6)} ·{' '}
-                            {row.mediatorName}
-                          </span>
-                          <div className="flex flex-col items-end">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-col min-w-0">
+                            <span className="sv-body font-semibold text-ink truncate">
+                              {prod?.name ?? 'Shop Product'}
+                            </span>
+                            <span className="sv-micro text-ink-secondary">
+                              #{row.orderId || row.id.slice(-6)} ·{' '}
+                              {row.mediatorName || 'Direct'}
+                            </span>
+                          </div>
+                          <Chip tone={payoutTone(row.payoutStatus)}>
+                            {payoutLabel(row.payoutStatus)}
+                          </Chip>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line">
+                          <div className="flex flex-col">
+                            <span className="sv-micro text-ink-secondary">
+                              User Paid
+                            </span>
                             <span className="sv-body font-semibold text-ink tabular-nums">
                               {formatINR(row.orderAmount)}
                             </span>
-                            <span className="sv-micro text-success tabular-nums">
-                              Profit: {formatINR(profit)}
+                          </div>
+                          <div className="flex flex-col items-end">
+                            <span className="sv-micro text-ink-secondary">
+                              Admin Gets
+                            </span>
+                            <span className="sv-body font-semibold text-success tabular-nums">
+                              {formatINR(adminGets)}
                             </span>
                           </div>
                         </div>
+
                         <div className="flex items-center gap-2">
                           <input
                             type="number"
@@ -1478,7 +949,7 @@ export function DashboardPage() {
                                 [row.id]: e.target.value,
                               }))
                             }
-                            aria-label={`Commission for order ${row.orderId || row.id}`}
+                            aria-label={`Mediator gets for order ${row.orderId || row.id}`}
                             className="sv-select flex-1"
                           />
                           <Button
@@ -1500,9 +971,9 @@ export function DashboardPage() {
                           }
                           className="sv-select"
                         >
-                          <option value="PENDING">PENDING</option>
-                          <option value="PAID_TO_USER">PAID_TO_USER</option>
-                          <option value="COMMISSION_PAID">COMMISSION_PAID</option>
+                          <option value="PENDING">Pending</option>
+                          <option value="PAID_TO_USER">Paid (User)</option>
+                          <option value="COMMISSION_PAID">Paid (Mediator)</option>
                         </select>
                       </Card>
                     );
@@ -1562,60 +1033,43 @@ export function DashboardPage() {
             aria-label="Mediator analytics"
             className="sv-tab-panel flex flex-col gap-4"
           >
-            <Table
-              ariaLabel="Orders grouped by mediator"
-              columns={mediatorColumns}
-              rows={mediatorRows}
-              keyExtractor={(r) => r.name}
-            />
-            <div className="sv-mobile-cards">
-              {mediatorRows.map((row) => (
-                <Card key={row.name} className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={row.name} size="sm" />
-                      <span className="sv-h2 text-ink truncate">{row.name}</span>
-                    </div>
-                    <span className="sv-h2 font-semibold text-ink tabular-nums">
-                      {formatINR(row.revenue)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-                    <Chip tone="success">{row.verifiedCount} verified</Chip>
-                    <Chip tone="warning">{row.pendingCount} pending</Chip>
-                  </div>
-                </Card>
-              ))}
-            </div>
+            {mediatorRows.length === 0 ? (
+              <EmptyState
+                title="No mediator activity yet"
+                description="Once mediators verify or submit orders, their breakdown will appear here."
+              />
+            ) : (
+              <>
+                <Table
+                  ariaLabel="Orders grouped by mediator"
+                  columns={mediatorColumns}
+                  rows={mediatorRows}
+                  keyExtractor={(r) => r.name}
+                />
+                <div className="sv-mobile-cards">
+                  {mediatorRows.map((row) => (
+                    <Card key={row.name} className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Avatar name={row.name} size="sm" />
+                          <span className="sv-h2 text-ink truncate">{row.name}</span>
+                        </div>
+                        <span className="sv-h2 font-semibold text-ink tabular-nums">
+                          {formatINR(row.revenue)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+                        <Chip tone="success">{row.verifiedCount} verified</Chip>
+                        <Chip tone="warning">{row.pendingCount} pending</Chip>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              </>
+            )}
           </section>
         )}
       </div>
-
-      <BottomSheet
-        open={Boolean(previewProof)}
-        onClose={() => setPreviewProof(null)}
-        title={previewProof?.title ?? 'Proof'}
-      >
-        {previewProof && (
-          <div className="flex flex-col gap-4">
-            <img
-              src={previewProof.url}
-              alt={previewProof.title}
-              className="sv-sample-img"
-            />
-            {previewProof.link && (
-              <a
-                href={previewProof.link}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="sv-btn sv-btn--secondary"
-              >
-                Open Review Link
-              </a>
-            )}
-          </div>
-        )}
-      </BottomSheet>
 
       {exportOpen && (
         <Suspense fallback={null}>

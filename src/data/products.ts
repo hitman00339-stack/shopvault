@@ -1,6 +1,7 @@
 export type SourcePlatform = 'amazon' | 'flipkart';
 export type ProductStatus = 'active' | 'paused' | 'sold_out';
 export type ProductDealType = 'review' | 'rating' | 'both';
+export type AdminEarningType = 'MARGIN' | 'COMMISSION';
 
 export interface Brand {
   id: string;
@@ -22,6 +23,7 @@ export interface Product {
   reviewInstructions: string;
   mediatorCommission?: number;
   adminProfit?: number;
+  adminEarningType?: AdminEarningType;
   createdAt: string;
   updatedAt: string;
 }

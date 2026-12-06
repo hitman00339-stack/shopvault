@@ -6,6 +6,7 @@ import { ProductCard } from '../../components/shop/ProductCard';
 import { Button, Card, Input } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  type AdminEarningType,
   type Brand,
   type Product,
   type ProductDealType,
@@ -47,6 +48,8 @@ export function ProductFormPage() {
   const [available, setAvailable] = useState(10);
   const [actualPrice, setActualPrice] = useState('');
   const [offerPrice, setOfferPrice] = useState('');
+  const [adminEarningType, setAdminEarningType] =
+    useState<AdminEarningType>('MARGIN');
   const [mediatorCommission, setMediatorCommission] = useState('');
   const [adminProfit, setAdminProfit] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -72,6 +75,9 @@ export function ProductFormPage() {
         setAvailable(found.available);
         setActualPrice(String(found.actualPrice));
         setOfferPrice(String(found.offerPrice));
+        setAdminEarningType(
+          found.adminEarningType === 'COMMISSION' ? 'COMMISSION' : 'MARGIN',
+        );
         setMediatorCommission(String(found.mediatorCommission ?? 0));
         setAdminProfit(String(found.adminProfit ?? 0));
       } else if (brandList.length > 0) {
@@ -215,6 +221,7 @@ export function ProductFormPage() {
       reviewInstructions: reviewInstructions.trim(),
       mediatorCommission: Math.max(0, commissionNum),
       adminProfit: Math.max(0, profitNum),
+      adminEarningType,
     };
 
     try {
@@ -249,6 +256,7 @@ export function ProductFormPage() {
       reviewInstructions.trim() || 'Submit verified feedback after delivery.',
     mediatorCommission: Math.max(0, commissionNum),
     adminProfit: Math.max(0, profitNum),
+    adminEarningType,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -529,6 +537,54 @@ export function ProductFormPage() {
                 error={offerError}
                 required
               />
+            </div>
+
+            {/* Admin Earning Type */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Admin Earning Type</span>
+              <div
+                role="group"
+                aria-label="Admin earning type"
+                className="sv-segmented-control"
+              >
+                <span
+                  aria-hidden="true"
+                  className="sv-segmented-slider"
+                  style={{
+                    width: 'calc((100% - var(--space-8)) / 2)',
+                    transform: `translateX(${adminEarningType === 'COMMISSION' ? 100 : 0}%)`,
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setAdminEarningType('MARGIN')}
+                  aria-pressed={adminEarningType === 'MARGIN'}
+                  className={`sv-segmented-option ${
+                    adminEarningType === 'MARGIN'
+                      ? 'sv-segmented-option--active'
+                      : ''
+                  }`.trim()}
+                >
+                  Margin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminEarningType('COMMISSION')}
+                  aria-pressed={adminEarningType === 'COMMISSION'}
+                  className={`sv-segmented-option ${
+                    adminEarningType === 'COMMISSION'
+                      ? 'sv-segmented-option--active'
+                      : ''
+                  }`.trim()}
+                >
+                  Commission
+                </button>
+              </div>
+              <span className="sv-micro text-ink-secondary">
+                {adminEarningType === 'MARGIN'
+                  ? 'Margin: Admin sources at a discount and keeps offer-price margin.'
+                  : 'Commission: Admin earns a fixed Admin Profit amount per order.'}
+              </span>
             </div>
 
             {/* Commissions & Profit */}

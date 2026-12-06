@@ -19,6 +19,7 @@ function serializeProduct(p: {
   reviewInstructions: string;
   mediatorCommission: number;
   adminProfit: number;
+  adminEarningType: string;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -37,6 +38,7 @@ function serializeProduct(p: {
     reviewInstructions: p.reviewInstructions,
     mediatorCommission: p.mediatorCommission,
     adminProfit: p.adminProfit,
+    adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
@@ -75,6 +77,7 @@ router.post(
         reviewInstructions?: string;
         mediatorCommission?: number;
         adminProfit?: number;
+        adminEarningType?: string;
       };
 
       const name = (body.name ?? '').trim();
@@ -92,6 +95,8 @@ router.post(
       const offerPrice = Number(body.offerPrice ?? 0);
       const mediatorCommission = Math.max(0, Number(body.mediatorCommission ?? 0) || 0);
       const adminProfit = Math.max(0, Number(body.adminProfit ?? 0) || 0);
+      const adminEarningType =
+        body.adminEarningType === 'COMMISSION' ? 'COMMISSION' : 'MARGIN';
       const status =
         available <= 0
           ? 'sold_out'
@@ -119,6 +124,7 @@ router.post(
           reviewInstructions,
           mediatorCommission,
           adminProfit,
+          adminEarningType,
         },
       });
 
@@ -151,6 +157,7 @@ router.put(
         reviewInstructions?: string;
         mediatorCommission?: number;
         adminProfit?: number;
+        adminEarningType?: string;
       };
 
       const available = Number(body.available ?? 0);
@@ -180,6 +187,10 @@ router.put(
             : {}),
           ...(body.adminProfit !== undefined
             ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
+            : {}),
+          ...(body.adminEarningType === 'COMMISSION' ||
+          body.adminEarningType === 'MARGIN'
+            ? { adminEarningType: body.adminEarningType }
             : {}),
         },
       });
