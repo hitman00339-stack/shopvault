@@ -104,15 +104,15 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   };
 
   const displayName = session?.name ?? 'ShopVault Member';
+  const normalizedRole = (session?.role ?? 'user').toUpperCase();
   const normalizedMediatorStatus = (
     session?.mediatorStatus ?? 'NONE'
   ).toUpperCase();
-  const isVerifiedMediator =
-    session?.role === 'mediator' &&
-    (normalizedMediatorStatus === 'APPROVED' ||
-      normalizedMediatorStatus === 'NONE');
-  const isPendingMediator = normalizedMediatorStatus === 'PENDING';
-  const isRejectedMediator = normalizedMediatorStatus === 'REJECTED';
+  const isVerifiedMediator = normalizedRole === 'MEDIATOR';
+  const isPendingMediator =
+    !isVerifiedMediator && normalizedMediatorStatus === 'PENDING';
+  const isRejectedMediator =
+    !isVerifiedMediator && normalizedMediatorStatus === 'REJECTED';
 
   return (
     <AppShell variant={variant} title="Profile & Bank Details">
@@ -137,16 +137,18 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
                 {isVerifiedMediator && (
                   <Chip tone="success">Verified Mediator</Chip>
                 )}
-                {isPendingMediator && <Chip tone="warning">Pending</Chip>}
+                {isPendingMediator && (
+                  <Chip tone="warning">Application under review.</Chip>
+                )}
                 {isRejectedMediator && <Chip tone="danger">Rejected</Chip>}
               </div>
               <p className="sv-label text-ink-secondary m-0">
                 {isVerifiedMediator
                   ? 'You have full Mediator access to verify deals and place orders for customers.'
                   : isPendingMediator
-                    ? 'Your application is under review by an Admin.'
+                    ? 'An Admin is reviewing your request. You will get access once approved.'
                     : isRejectedMediator
-                      ? 'Your previous application was declined. You may re-apply after updating your profile.'
+                      ? 'Your previous application was declined. You may re-apply below.'
                       : 'Earn commissions by verifying deals and placing orders for customers.'}
               </p>
             </div>

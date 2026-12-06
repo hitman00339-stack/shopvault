@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
@@ -11,7 +12,6 @@ import {
   PhoneCall,
   ShieldCheck,
   Sun,
-  UserCheck,
   Zap,
 } from 'lucide-react';
 import { Button, Input, Logo, OtpInput, Toast } from '../components/ui';
@@ -340,16 +340,15 @@ export function SignupPage() {
                   {...alertMotion}
                   transition={{ duration: 0.2 }}
                   className="sv-banner-account-exists"
-                  role="status"
-                  aria-live="polite"
+                  role="alert"
                 >
                   <div className="flex items-start gap-3">
-                    <UserCheck
-                      className="w-5 h-5 shrink-0 text-accent mt-0.5"
+                    <AlertTriangle
+                      className="w-5 h-5 shrink-0 text-danger mt-0.5"
                       aria-hidden="true"
                     />
                     <div className="flex flex-col gap-1">
-                      <span className="sv-label font-semibold text-ink">
+                      <span className="sv-label font-semibold text-danger">
                         Welcome back! This email is already registered.
                       </span>
                       <span className="sv-label text-ink-secondary">
@@ -359,7 +358,7 @@ export function SignupPage() {
                   </div>
                   <Button
                     type="button"
-                    variant="primary"
+                    variant="danger"
                     size="md"
                     fullWidth
                     onClick={() =>
@@ -368,8 +367,11 @@ export function SignupPage() {
                       })
                     }
                   >
-                    Sign in instead →
+                    Sign in to Continue
                   </Button>
+                  <span className="sv-micro text-ink-secondary">
+                    If you want to become a Mediator, please log in as a Member first and apply from your Profile.
+                  </span>
                 </motion.div>
               )}
             </AnimatePresence>

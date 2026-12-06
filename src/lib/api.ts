@@ -370,6 +370,16 @@ export async function updateMediatorStatus(
   id: string,
   status: MediatorStatus,
 ): Promise<MediatorProfile> {
+  if (status === 'approved') {
+    return apiClient<MediatorProfile>(`/api/users/${id}/approve-mediator`, {
+      method: 'PATCH',
+    });
+  }
+  if (status === 'rejected') {
+    return apiClient<MediatorProfile>(`/api/users/${id}/reject-mediator`, {
+      method: 'PATCH',
+    });
+  }
   return apiClient<MediatorProfile>(`/api/auth/mediators/${id}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ status }),

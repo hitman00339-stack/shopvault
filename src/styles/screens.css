@@ -953,9 +953,9 @@
   gap: var(--space-12);
   padding: var(--space-16);
   border-radius: var(--r-md);
-  background-color: var(--success-soft);
-  border: var(--hairline) solid var(--accent);
-  color: var(--ink);
+  background-color: var(--danger-soft);
+  border: var(--hairline) solid var(--danger);
+  color: var(--danger);
 }
 
 .sv-auth-trust-list {

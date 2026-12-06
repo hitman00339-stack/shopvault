@@ -425,7 +425,7 @@ router.get('/mediators', async (_req, res: Response): Promise<void> => {
     const mediators = await prisma.user.findMany({
       where: {
         OR: [
-          { role: 'mediator' },
+          { role: { in: ['mediator', 'MEDIATOR'] } },
           {
             mediatorStatus: {
               in: ['pending', 'PENDING', 'approved', 'APPROVED', 'rejected', 'REJECTED'],

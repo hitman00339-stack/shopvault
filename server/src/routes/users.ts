@@ -1,6 +1,10 @@
 import { Router, type Response } from 'express';
 import { prisma } from '../prisma';
-import { authenticate, type AuthenticatedRequest } from '../middleware/auth';
+import {
+  authenticate,
+  requireRole,
+  type AuthenticatedRequest,
+} from '../middleware/auth';
 
 const router = Router();
 
@@ -90,18 +94,19 @@ router.post(
 
       const updated = await prisma.user.update({
         where: { id: current.id },
-        data: { mediatorStatus: 'pending' },
+        data: { mediatorStatus: 'PENDING' },
       });
 
       res.json({
-        message: 'Your application is under review by an Admin.',
+        message: 'An Admin is reviewing your request. You will get access once approved.',
         user: {
           id: updated.id,
           name: updated.name,
           email: updated.email,
-          role: updated.role,
+          role: updated.role.toLowerCase(),
           mediatorStatus: updated.mediatorStatus,
-          mediatorId: updated.role === 'mediator' ? updated.id : undefined,
+          mediatorId:
+            updated.role.toLowerCase() === 'mediator' ? updated.id : undefined,
           trustScore: updated.trustScore,
           phone: updated.phone ?? undefined,
           isVerified: updated.isVerified,
@@ -114,6 +119,65 @@ router.post(
     } catch (err) {
       console.error('Apply mediator error:', err);
       res.status(500).json({ error: 'Failed to submit mediator application.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/approve-mediator',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const updated = await prisma.user.update({
+        where: { id },
+        data: {
+          role: 'MEDIATOR',
+          mediatorStatus: 'APPROVED',
+        },
+      });
+
+      res.json({
+        id: updated.id,
+        name: updated.name,
+        email: updated.email,
+        status: 'approved',
+        joinedAt: updated.joinedAt.toISOString(),
+        trustScore: updated.trustScore,
+      });
+    } catch (err) {
+      console.error('Approve mediator error:', err);
+      res.status(500).json({ error: 'Failed to approve mediator.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/reject-mediator',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const updated = await prisma.user.update({
+        where: { id },
+        data: {
+          mediatorStatus: 'REJECTED',
+        },
+      });
+
+      res.json({
+        id: updated.id,
+        name: updated.name,
+        email: updated.email,
+        status: 'rejected',
+        joinedAt: updated.joinedAt.toISOString(),
+        trustScore: updated.trustScore,
+      });
+    } catch (err) {
+      console.error('Reject mediator error:', err);
+      res.status(500).json({ error: 'Failed to reject mediator.' });
     }
   },
 );
