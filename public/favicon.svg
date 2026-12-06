@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bagGrad" x1="12" y1="16" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFC21A" />
+      <stop offset="100%" stop-color="#FF8C00" />
+    </linearGradient>
+  </defs>
+  <!-- Bag Handle -->
+  <path
+    d="M22 20V15C22 9.477 26.477 5 32 5C37.523 5 42 9.477 42 15V20"
+    stroke="#FF9500"
+    stroke-width="4.5"
+    stroke-linecap="round"
+  />
+  <!-- Side Depth Flap -->
+  <path
+    d="M15 20L10 50C9.5 53 11.8 56 14.8 56H20V20H15Z"
+    fill="#F58200"
+  />
+  <!-- Main Shopping Bag Body -->
+  <path
+    d="M16 19C16 17.343 17.343 16 19 16H45C46.657 16 48 17.343 48 19L52.5 51.5C52.9 54.4 50.65 57 47.7 57H16.3C13.35 57 11.1 54.4 11.5 51.5L16 19Z"
+    fill="url(#bagGrad)"
+  />
+  <!-- Bold S Mark -->
+  <text
+    x="32"
+    y="44"
+    text-anchor="middle"
+    font-family="Inter, system-ui, -apple-system, sans-serif"
+    font-weight="900"
+    font-size="29"
+    fill="#0A1628"
+  >S</text>
+  <!-- Upward Navy Arrow Swoosh -->
+  <path
+    d="M9 39C7 48 18 54 34 49C43 46 49 41 53 36"
+    stroke="#0A1628"
+    stroke-width="4.2"
+    stroke-linecap="round"
+  />
+  <path
+    d="M46 35L54.5 34.5L53 43"
+    stroke="#0A1628"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
