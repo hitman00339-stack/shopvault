@@ -20,6 +20,8 @@ export interface Product {
   brandId: string;
   dealType: ProductDealType;
   reviewInstructions: string;
+  mediatorCommission?: number;
+  adminProfit?: number;
   createdAt: string;
   updatedAt: string;
 }

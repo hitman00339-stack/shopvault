@@ -47,6 +47,8 @@ export function ProductFormPage() {
   const [available, setAvailable] = useState(10);
   const [actualPrice, setActualPrice] = useState('');
   const [offerPrice, setOfferPrice] = useState('');
+  const [mediatorCommission, setMediatorCommission] = useState('');
+  const [adminProfit, setAdminProfit] = useState('');
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
@@ -70,6 +72,8 @@ export function ProductFormPage() {
         setAvailable(found.available);
         setActualPrice(String(found.actualPrice));
         setOfferPrice(String(found.offerPrice));
+        setMediatorCommission(String(found.mediatorCommission ?? 0));
+        setAdminProfit(String(found.adminProfit ?? 0));
       } else if (brandList.length > 0) {
         setBrandId((prev) => prev || brandList[0].id);
       }
@@ -81,6 +85,8 @@ export function ProductFormPage() {
 
   const mrpNum = Number(actualPrice);
   const offerNum = Number(offerPrice);
+  const commissionNum = Number(mediatorCommission || 0);
+  const profitNum = Number(adminProfit || 0);
 
   const nameError =
     submitted && name.trim().length === 0
@@ -115,6 +121,16 @@ export function ProductFormPage() {
     (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
     (!Number.isFinite(offerNum) || offerNum <= 0 || (mrpNum > 0 && offerNum >= mrpNum))
       ? 'Offer price must be greater than ₹0 and strictly less than MRP.'
+      : undefined;
+
+  const commissionError =
+    submitted && (!Number.isFinite(commissionNum) || commissionNum < 0)
+      ? 'Commission cannot be negative.'
+      : undefined;
+
+  const profitError =
+    submitted && (!Number.isFinite(profitNum) || profitNum < 0)
+      ? 'Admin profit cannot be negative.'
       : undefined;
 
   const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
@@ -154,6 +170,8 @@ export function ProductFormPage() {
       !hasPrices ||
       !hasBrand ||
       !hasInstructions ||
+      Boolean(commissionError) ||
+      Boolean(profitError) ||
       Boolean(imageError)
     ) {
       return;
@@ -174,6 +192,8 @@ export function ProductFormPage() {
       brandId,
       dealType,
       reviewInstructions: reviewInstructions.trim(),
+      mediatorCommission: Math.max(0, commissionNum),
+      adminProfit: Math.max(0, profitNum),
     };
 
     try {
@@ -206,6 +226,8 @@ export function ProductFormPage() {
     dealType,
     reviewInstructions:
       reviewInstructions.trim() || 'Submit verified feedback after delivery.',
+    mediatorCommission: Math.max(0, commissionNum),
+    adminProfit: Math.max(0, profitNum),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -485,6 +507,32 @@ export function ProductFormPage() {
                 placeholder="7899"
                 error={offerError}
                 required
+              />
+            </div>
+
+            {/* Commissions & Profit */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                size="lg"
+                type="number"
+                min={0}
+                label="Mediator Commission (₹)"
+                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                value={mediatorCommission}
+                onChange={(e) => setMediatorCommission(e.target.value)}
+                placeholder="250"
+                error={commissionError}
+              />
+              <Input
+                size="lg"
+                type="number"
+                min={0}
+                label="Admin Profit (₹)"
+                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                value={adminProfit}
+                onChange={(e) => setAdminProfit(e.target.value)}
+                placeholder="500"
+                error={profitError}
               />
             </div>
 

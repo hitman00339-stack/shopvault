@@ -16,6 +16,9 @@ import {
   setAuthToken,
 } from './apiClient';
 
+import { formatINR } from './utils';
+export { formatINR };
+
 export type AuthRole = 'user' | 'mediator' | 'admin';
 
 export interface AuthSession {
@@ -184,10 +187,6 @@ export function deriveEscrowOrderState(
     canRequestRefund: true,
     waitDaysRemaining: 0,
   };
-}
-
-export function formatINR(amount: number): string {
-  return `₹${amount.toLocaleString('en-IN')}`;
 }
 
 export function discountPercent(actual: number, offer: number): number {
@@ -360,6 +359,24 @@ export async function applyToBecomeMediator(): Promise<{
   );
   saveSession(data.user);
   return data;
+}
+
+export interface AdminDirectoryUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'user' | 'mediator' | 'admin';
+  mediatorStatus: string;
+  trustScore: number;
+  isVerified: boolean;
+  joinedAt: string;
+  dealsCount: number;
+  totalVolume: number;
+}
+
+export async function fetchAllUsers(): Promise<AdminDirectoryUser[]> {
+  if (!getAuthToken()) return [];
+  return apiClient<AdminDirectoryUser[]>('/api/users');
 }
 
 export async function fetchMediators(): Promise<MediatorProfile[]> {

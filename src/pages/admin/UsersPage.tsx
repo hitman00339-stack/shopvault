@@ -15,13 +15,17 @@ import {
   type ChipTone,
   type TableColumn,
 } from '../../components/ui';
-import {
-  ADMIN_USERS,
-  type AdminUserRecord,
-  type UserStanding,
+import type {
+  AdminUserRecord,
+  UserStanding,
 } from '../../data/admin';
 import type { MediatorProfile, MediatorStatus } from '../../data/mediator';
-import { fetchMediators, updateMediatorStatus } from '../../lib/api';
+import {
+  fetchAllUsers,
+  fetchMediators,
+  updateMediatorStatus,
+} from '../../lib/api';
+import { formatINR } from '../../lib/utils';
 
 type UserFilter = 'All' | 'Pending Mediators' | UserStanding;
 const FILTERS: UserFilter[] = [
@@ -55,7 +59,7 @@ function mediatorTone(status: MediatorStatus): ChipTone {
 }
 
 export function UsersPage() {
-  const [users, setUsers] = useState<AdminUserRecord[]>(() => ADMIN_USERS);
+  const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [mediators, setMediators] = useState<MediatorProfile[]>([]);
   const [filter, setFilter] = useState<UserFilter>('All');
   const [mobileMenuUser, setMobileMenuUser] = useState<AdminUserRecord | null>(
@@ -73,11 +77,35 @@ export function UsersPage() {
 
   useEffect(() => {
     let active = true;
-    fetchMediators()
-      .then((list) => {
-        if (active) setMediators(list);
-      })
-      .catch(() => {});
+    Promise.all([
+      fetchAllUsers().catch(() => []),
+      fetchMediators().catch(() => []),
+    ]).then(([userList, medList]) => {
+      if (!active) return;
+      setUsers(
+        userList.map((u) => {
+          const medSt = (u.mediatorStatus ?? '').toUpperCase();
+          const roleLabel =
+            u.role.toLowerCase() === 'mediator' ? 'Mediator' : 'User';
+          const standing: UserStanding =
+            medSt === 'PENDING'
+              ? 'Pending'
+              : medSt === 'REJECTED'
+                ? 'Suspended'
+                : 'Active';
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            role: roleLabel,
+            status: standing,
+            dealsCount: u.dealsCount,
+            volume: formatINR(u.totalVolume),
+          };
+        }),
+      );
+      setMediators(medList);
+    });
     return () => {
       active = false;
     };

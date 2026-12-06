@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
@@ -11,8 +11,10 @@ import {
   type ChipTone,
   type TableColumn,
 } from '../../components/ui';
-import { ADMIN_DEALS_LEDGER, type AdminDealRecord } from '../../data/admin';
+import type { AdminDealRecord } from '../../data/admin';
 import type { DealStatus } from '../../data/deals';
+import { fetchAllOrders, fetchProducts } from '../../lib/api';
+import { formatINR } from '../../lib/utils';
 
 type LedgerFilter = 'All' | DealStatus;
 const STATUS_TABS: LedgerFilter[] = [
@@ -40,10 +42,52 @@ export function AdminDealsPage() {
   const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
   const [query, setQuery] = useState('');
   const [selectedDeal, setSelectedDeal] = useState<AdminDealRecord | null>(null);
+  const [ledgerRows, setLedgerRows] = useState<AdminDealRecord[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetchAllOrders().catch(() => []),
+      fetchProducts().catch(() => []),
+    ]).then(([orders, products]) => {
+      if (!active) return;
+      const prodMap = new Map(products.map((p) => [p.id, p]));
+      setLedgerRows(
+        orders.map((o) => {
+          const prod = prodMap.get(o.productId);
+          const status: DealStatus =
+            o.refundStatus === 'REQUESTED' || o.adminVerificationStatus === 'REJECTED'
+              ? 'Disputed'
+              : o.reviewApprovalStatus === 'APPROVED' || o.payoutStatus === 'PAID_TO_USER'
+                ? 'Completed'
+                : o.adminVerificationStatus === 'VERIFIED'
+                  ? 'Active'
+                  : 'Pending';
+          return {
+            id: o.id,
+            reference: o.orderId || `#${o.id.slice(-6)}`,
+            title: prod?.name ?? 'Shop Product',
+            buyer: o.forUserName || o.reviewerProfileName || o.userEmail || 'Member',
+            seller: o.mediatorName || 'Direct',
+            amount: formatINR(o.orderAmount),
+            fee: formatINR(o.mediatorCommission ?? prod?.mediatorCommission ?? 0),
+            status,
+            updatedAt: new Date(o.submittedAt).toLocaleDateString('en-IN', {
+              day: '2-digit',
+              month: 'short',
+            }),
+          };
+        }),
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return ADMIN_DEALS_LEDGER.filter((row) => {
+    return ledgerRows.filter((row) => {
       if (statusFilter !== 'All' && row.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -53,7 +97,7 @@ export function AdminDealsPage() {
         row.seller.toLowerCase().includes(q)
       );
     });
-  }, [statusFilter, query]);
+  }, [ledgerRows, statusFilter, query]);
 
   const columns: TableColumn<AdminDealRecord>[] = [
     {

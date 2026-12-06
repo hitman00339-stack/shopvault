@@ -700,14 +700,52 @@
 
 @media (hover: hover) {
   .sv-table tbody tr:hover {
-    background-color: var(--accent-soft);
-    color: var(--ink-on-accent-soft);
+    background-color: var(--surface-elevated);
+    box-shadow: inset 0 calc(var(--hairline) * -1) 0 0 var(--line);
   }
 
   [data-theme="dark"] .sv-table tbody tr:hover {
-    background-color: var(--sidebar-hover);
+    background-color: var(--surface-elevated);
     color: var(--ink);
   }
+}
+
+.sv-kpi-card {
+  position: relative;
+  background-color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+}
+
+.sv-kpi-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-32);
+  height: var(--space-32);
+  border-radius: var(--r-sm);
+  flex-shrink: 0;
+}
+
+.sv-kpi-icon-badge--success {
+  background-color: var(--success-tint);
+  color: var(--success);
+}
+
+.sv-kpi-icon-badge--danger {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.sv-kpi-icon-badge--accent {
+  background-color: var(--success-tint);
+  color: var(--accent);
+}
+
+.sv-kpi-icon-badge--warning {
+  background-color: var(--warning-tint);
+  color: var(--warning);
 }
 
 .sv-table tbody td {

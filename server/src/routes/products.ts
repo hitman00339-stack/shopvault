@@ -17,6 +17,8 @@ function serializeProduct(p: {
   brandId: string;
   dealType: string;
   reviewInstructions: string;
+  mediatorCommission: number;
+  adminProfit: number;
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -33,6 +35,8 @@ function serializeProduct(p: {
     brandId: p.brandId,
     dealType: p.dealType,
     reviewInstructions: p.reviewInstructions,
+    mediatorCommission: p.mediatorCommission,
+    adminProfit: p.adminProfit,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
@@ -69,6 +73,8 @@ router.post(
         brandId?: string;
         dealType?: string;
         reviewInstructions?: string;
+        mediatorCommission?: number;
+        adminProfit?: number;
       };
 
       const name = (body.name ?? '').trim();
@@ -84,6 +90,8 @@ router.post(
       const available = Number(body.available ?? 0);
       const actualPrice = Number(body.actualPrice ?? 0);
       const offerPrice = Number(body.offerPrice ?? 0);
+      const mediatorCommission = Math.max(0, Number(body.mediatorCommission ?? 0) || 0);
+      const adminProfit = Math.max(0, Number(body.adminProfit ?? 0) || 0);
       const status =
         available <= 0
           ? 'sold_out'
@@ -109,6 +117,8 @@ router.post(
               ? body.dealType
               : 'review',
           reviewInstructions,
+          mediatorCommission,
+          adminProfit,
         },
       });
 
@@ -139,6 +149,8 @@ router.put(
         brandId?: string;
         dealType?: string;
         reviewInstructions?: string;
+        mediatorCommission?: number;
+        adminProfit?: number;
       };
 
       const available = Number(body.available ?? 0);
@@ -163,6 +175,12 @@ router.put(
           brandId: body.brandId,
           dealType: body.dealType,
           reviewInstructions: body.reviewInstructions?.trim(),
+          ...(body.mediatorCommission !== undefined
+            ? { mediatorCommission: Math.max(0, Number(body.mediatorCommission) || 0) }
+            : {}),
+          ...(body.adminProfit !== undefined
+            ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
+            : {}),
         },
       });
 

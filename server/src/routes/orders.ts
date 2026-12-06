@@ -258,6 +258,11 @@ router.post(
         }
       }
 
+      const productRecord = await prisma.product.findUnique({
+        where: { id: productId },
+        select: { mediatorCommission: true },
+      });
+
       const created = await prisma.order.create({
         data: {
           productId,
@@ -275,6 +280,7 @@ router.post(
           orderAmount,
           dealType,
           mediatorName,
+          mediatorCommission: productRecord?.mediatorCommission ?? 0,
           screenshotUrl,
           status: 'pending',
           verificationStatus: 'pending',

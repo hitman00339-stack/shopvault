@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
   Download,
   ExternalLink,
-  TrendingDown,
-  TrendingUp,
+  IndianRupee,
+  ShieldAlert,
+  Users,
   XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -21,31 +22,26 @@ import {
   type ChipTone,
   type TableColumn,
 } from '../../components/ui';
-import {
-  ADMIN_KPIS,
-  MEDIATOR_LOAD,
-  RECENT_SIGNUPS,
-  VOLUME_SERIES,
-} from '../../data/admin';
 import type { MediatorProfile } from '../../data/mediator';
-import {
-  AVAILABLE_MEDIATORS,
-  type Brand,
-  type OrderSubmission,
-  type PayoutStatus,
-  type Product,
+import type {
+  Brand,
+  OrderSubmission,
+  PayoutStatus,
+  Product,
 } from '../../data/products';
 import {
   approveOrderReview,
   decideOrderRefund,
   deriveEscrowOrderState,
   fetchAllOrders,
+  fetchAllUsers,
   fetchBrands,
   fetchMediators,
   fetchProducts,
-  formatINR,
   updateOrderFinancials,
+  type AdminDirectoryUser,
 } from '../../lib/api';
+import { formatINR } from '../../lib/utils';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -130,6 +126,7 @@ export function DashboardPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [mediators, setMediators] = useState<MediatorProfile[]>([]);
+  const [users, setUsers] = useState<AdminDirectoryUser[]>([]);
   const [commissionDrafts, setCommissionDrafts] = useState<Record<string, string>>(
     {},
   );
@@ -141,12 +138,14 @@ export function DashboardPage() {
       fetchProducts().catch(() => []),
       fetchAllOrders().catch(() => []),
       fetchMediators().catch(() => []),
-    ]).then(([b, p, o, m]) => {
+      fetchAllUsers().catch(() => []),
+    ]).then(([b, p, o, m, u]) => {
       if (!active) return;
       setBrands(b);
       setProducts(p);
       setOrders(o);
       setMediators(m);
+      setUsers(u);
     });
     return () => {
       active = false;
@@ -314,7 +313,6 @@ export function DashboardPage() {
   const mediatorRows: MediatorAggregate[] = useMemo(() => {
     const names = Array.from(
       new Set([
-        ...AVAILABLE_MEDIATORS,
         ...mediators.map((m) => m.name),
         ...orders.map((o) => o.mediatorName).filter(Boolean),
       ]),
@@ -339,12 +337,76 @@ export function DashboardPage() {
     });
   }, [mediators, orders]);
 
+  const kpiCards = useMemo(() => {
+    const totalGmv = orders.reduce((sum, o) => sum + o.orderAmount, 0);
+    const openDisputes = orders.filter(
+      (o) =>
+        o.refundStatus === 'REQUESTED' ||
+        o.adminVerificationStatus === 'REJECTED',
+    ).length;
+    const processedCount = orders.filter(
+      (o) => o.mediatorVerification.status !== 'pending',
+    ).length;
+    const slaPct =
+      orders.length === 0
+        ? 0
+        : Math.round((processedCount / orders.length) * 100);
+
+    return [
+      {
+        label: 'Active Users',
+        value: String(users.length),
+        badgeClass: 'sv-kpi-icon-badge--success',
+        icon: <Users className="w-4 h-4" aria-hidden="true" />,
+      },
+      {
+        label: 'Total GMV',
+        value: formatINR(totalGmv),
+        badgeClass: 'sv-kpi-icon-badge--success',
+        icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
+      },
+      {
+        label: 'Open Disputes',
+        value: String(openDisputes),
+        badgeClass: 'sv-kpi-icon-badge--danger',
+        icon: <ShieldAlert className="w-4 h-4" aria-hidden="true" />,
+      },
+      {
+        label: 'Mediator SLA',
+        value: `${slaPct}%`,
+        badgeClass: 'sv-kpi-icon-badge--accent',
+        icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+      },
+    ];
+  }, [users, orders]);
+
+  const volumeSeries = useMemo(() => {
+    const today = new Date();
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(today);
+      d.setDate(today.getDate() - (6 - i));
+      const key = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('en-IN', { weekday: 'short' });
+      const dayOrders = orders.filter((o) => o.submittedAt.slice(0, 10) === key);
+      const gmv = dayOrders.reduce((sum, o) => sum + o.orderAmount, 0);
+      const disputes = dayOrders.filter(
+        (o) =>
+          o.refundStatus === 'REQUESTED' ||
+          o.adminVerificationStatus === 'REJECTED',
+      ).length;
+      return { day: label, gmv, disputes };
+    });
+    return days;
+  }, [orders]);
+
+  const recentSignups = useMemo(() => users.slice(0, 5), [users]);
+
   const chartW = 640;
   const chartH = 200;
   const padY = 20;
 
-  const gmvValues = VOLUME_SERIES.map((p) => p.gmvK);
-  const disputeValues = VOLUME_SERIES.map((p) => p.disputes * 15);
+  const gmvValues = volumeSeries.map((p) => p.gmv);
+  const disputeValues = volumeSeries.map((p) => p.disputes);
   const gmvLine = buildVolumePath(gmvValues, chartW, chartH, padY);
   const gmvArea = `${gmvLine} L${chartW},${chartH} L0,${chartH} Z`;
   const disputeLine = buildVolumePath(disputeValues, chartW, chartH, padY);
@@ -714,6 +776,19 @@ export function DashboardPage() {
       },
     },
     {
+      key: 'profit',
+      header: 'Admin Profit (₹)',
+      align: 'right',
+      render: (row) => {
+        const profit = productById.get(row.productId)?.adminProfit ?? 0;
+        return (
+          <span className="sv-body font-semibold text-success tabular-nums">
+            {formatINR(profit)}
+          </span>
+        );
+      },
+    },
+    {
       key: 'payout',
       header: 'Payout Status',
       align: 'left',
@@ -851,28 +926,37 @@ export function DashboardPage() {
         </header>
 
         {/* Dashboard View Tabs */}
-        <div
-          role="tablist"
-          aria-label="Admin dashboard data views"
-          className="sv-tablist"
-        >
-          {ADMIN_TABS.map((tab) => {
-            const selected = activeTab === tab;
-            return (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setActiveTab(tab)}
-                className={`sv-tab-btn ${selected ? 'sv-tab-btn--active' : ''}`.trim()}
-              >
-                <span>{tab}</span>
-                {selected && <span className="sv-tab-indicator" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
+        <LayoutGroup>
+          <div
+            role="tablist"
+            aria-label="Admin dashboard data views"
+            className="sv-tablist"
+          >
+            {ADMIN_TABS.map((tab) => {
+              const selected = activeTab === tab;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab)}
+                  className={`sv-tab-btn ${selected ? 'sv-tab-btn--active' : ''}`.trim()}
+                >
+                  <span>{tab}</span>
+                  {selected && (
+                    <motion.span
+                      layoutId="admin-tab-indicator"
+                      transition={{ duration: 0.2 }}
+                      className="sv-tab-indicator"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
 
         {activeTab === 'Overview' && (
           <div className="sv-tab-panel flex flex-col gap-6">
@@ -881,7 +965,7 @@ export function DashboardPage() {
               aria-label="Key marketplace metrics"
               className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
             >
-              {ADMIN_KPIS.map((kpi, idx) => (
+              {kpiCards.map((kpi, idx) => (
                 <motion.div
                   key={kpi.label}
                   initial={fadeUpInitial}
@@ -889,19 +973,16 @@ export function DashboardPage() {
                   transition={{ duration: 0.4, delay: 0.1 + idx * 0.08 }}
                   className="flex"
                 >
-                  <Card className="w-full flex flex-col gap-3">
+                  <Card className="w-full sv-kpi-card flex flex-col justify-between gap-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="sv-label text-ink-secondary">{kpi.label}</span>
-                      <Chip tone={kpi.tone}>
-                        {kpi.trend === 'up' ? (
-                          <TrendingUp className="w-3 h-3" aria-hidden="true" />
-                        ) : (
-                          <TrendingDown className="w-3 h-3" aria-hidden="true" />
-                        )}
-                        <span>{kpi.delta}</span>
-                      </Chip>
+                      <span className={`sv-kpi-icon-badge ${kpi.badgeClass}`}>
+                        {kpi.icon}
+                      </span>
                     </div>
-                    <span className="sv-h1 text-ink">{kpi.value}</span>
+                    <span className="sv-h1 font-bold text-ink tabular-nums">
+                      {kpi.value}
+                    </span>
                   </Card>
                 </motion.div>
               ))}
@@ -996,7 +1077,7 @@ export function DashboardPage() {
               )}
             </motion.section>
 
-            {/* Single Volume Trend Chart (max 4 semantic colors) */}
+            {/* Single Volume Trend Chart (real 7-day INR volume) */}
             <motion.section
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
@@ -1008,11 +1089,11 @@ export function DashboardPage() {
                   <div className="flex flex-col gap-1">
                     <h2 className="sv-h2 text-ink">Volume &amp; Dispute Trend</h2>
                     <span className="sv-label text-ink-secondary">
-                      7-day gross marketplace value ($K) vs. dispute volume
+                      7-day gross marketplace value (₹) vs. disputes
                     </span>
                   </div>
                   <div className="flex items-center gap-3">
-                    <Chip tone="success">GMV ($K)</Chip>
+                    <Chip tone="success">GMV (₹)</Chip>
                     <Chip tone="warning">Disputes</Chip>
                   </div>
                 </div>
@@ -1070,10 +1151,12 @@ export function DashboardPage() {
                 </div>
 
                 <div className="grid grid-cols-7 gap-2 pt-1">
-                  {VOLUME_SERIES.map((pt) => (
-                    <div key={pt.day} className="flex flex-col items-start min-w-0">
+                  {volumeSeries.map((pt, i) => (
+                    <div key={`${pt.day}-${i}`} className="flex flex-col items-start min-w-0">
                       <span className="sv-micro text-ink-tertiary">{pt.day}</span>
-                      <span className="sv-label text-ink">${pt.gmvK}k</span>
+                      <span className="sv-label text-ink tabular-nums">
+                        {formatINR(pt.gmv)}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1090,59 +1173,80 @@ export function DashboardPage() {
               <section aria-label="Mediator load">
                 <Card className="flex flex-col gap-4 h-full">
                   <h2 className="sv-h2 text-ink">Mediator load</h2>
-                  <div className="flex flex-col divide-y divide-line">
-                    {MEDIATOR_LOAD.map((med) => (
-                      <div
-                        key={med.id}
-                        className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={med.name} size="sm" />
-                          <div className="flex flex-col min-w-0">
-                            <span className="sv-body font-medium text-ink truncate">
-                              {med.name}
-                            </span>
-                            <span className="sv-label text-ink-secondary">
-                              {med.resolvedWeek} resolved this week
-                            </span>
+                  {mediatorRows.length === 0 ? (
+                    <EmptyState
+                      title="No active mediators yet"
+                      description="Approved mediators and their active verification queues will appear here."
+                    />
+                  ) : (
+                    <div className="flex flex-col divide-y divide-line">
+                      {mediatorRows.map((med) => (
+                        <div
+                          key={med.name}
+                          className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Avatar name={med.name} size="sm" />
+                            <div className="flex flex-col min-w-0">
+                              <span className="sv-body font-medium text-ink truncate">
+                                {med.name}
+                              </span>
+                              <span className="sv-label text-ink-secondary">
+                                {med.verifiedCount} verified · {formatINR(med.revenue)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Chip tone="warning">{med.pendingCount} pending</Chip>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Chip tone="warning">{med.openCases} open</Chip>
-                          <span className="sv-label text-ink">{med.slaRate}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </Card>
               </section>
 
               <section aria-label="Recent signups">
                 <Card className="flex flex-col gap-4 h-full">
                   <h2 className="sv-h2 text-ink">Recent signups</h2>
-                  <div className="flex flex-col divide-y divide-line">
-                    {RECENT_SIGNUPS.map((user) => (
-                      <div
-                        key={user.id}
-                        className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={user.name} size="sm" />
-                          <div className="flex flex-col min-w-0">
-                            <span className="sv-body font-medium text-ink truncate">
-                              {user.name}
-                            </span>
-                            <span className="sv-label text-ink-secondary">
-                              {user.role} · {user.joined}
-                            </span>
+                  {recentSignups.length === 0 ? (
+                    <EmptyState
+                      title="No recent signups"
+                      description="Newly registered Members and Mediators will appear here automatically."
+                    />
+                  ) : (
+                    <div className="flex flex-col divide-y divide-line">
+                      {recentSignups.map((u) => {
+                        const medPending =
+                          (u.mediatorStatus ?? '').toUpperCase() === 'PENDING';
+                        return (
+                          <div
+                            key={u.id}
+                            className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <Avatar name={u.name} size="sm" />
+                              <div className="flex flex-col min-w-0">
+                                <span className="sv-body font-medium text-ink truncate">
+                                  {u.name}
+                                </span>
+                                <span className="sv-label text-ink-secondary">
+                                  {u.role.toUpperCase()} ·{' '}
+                                  {new Date(u.joinedAt).toLocaleDateString('en-IN', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                  })}
+                                </span>
+                              </div>
+                            </div>
+                            <Chip tone={medPending ? 'warning' : 'success'}>
+                              {medPending ? 'Pending' : 'Active'}
+                            </Chip>
                           </div>
-                        </div>
-                        <Chip tone={user.status === 'Active' ? 'success' : 'warning'}>
-                          {user.status}
-                        </Chip>
-                      </div>
-                    ))}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </Card>
               </section>
             </motion.div>
@@ -1346,6 +1450,7 @@ export function DashboardPage() {
                     const val =
                       commissionDrafts[row.id] ??
                       String(row.mediatorCommission ?? 0);
+                    const profit = productById.get(row.productId)?.adminProfit ?? 0;
                     return (
                       <Card key={row.id} className="flex flex-col gap-3">
                         <div className="flex items-center justify-between gap-2">
@@ -1353,9 +1458,14 @@ export function DashboardPage() {
                             #{row.orderId || row.id.slice(-6)} ·{' '}
                             {row.mediatorName}
                           </span>
-                          <span className="sv-body font-semibold text-ink tabular-nums">
-                            {formatINR(row.orderAmount)}
-                          </span>
+                          <div className="flex flex-col items-end">
+                            <span className="sv-body font-semibold text-ink tabular-nums">
+                              {formatINR(row.orderAmount)}
+                            </span>
+                            <span className="sv-micro text-success tabular-nums">
+                              Profit: {formatINR(profit)}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center gap-2">
                           <input

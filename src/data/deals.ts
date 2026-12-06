@@ -51,8 +51,8 @@ export const FEATURED_DEAL: Deal = {
   title: 'Focal Alpha Twin Studio Monitors (Matched Pair)',
   category: 'Pro Audio',
   image: 'https://images.unsplash.com/photo-1545454675-3531b543be5d?w=800&q=80',
-  price: '$780',
-  originalPrice: '$1,190',
+  price: '₹64,990',
+  originalPrice: '₹94,990',
   status: 'Active',
   counterparty: {
     name: 'Kiran Audio Lab',
@@ -94,8 +94,8 @@ export const ACTIVE_DEALS: Deal[] = [
     title: 'Keychron Q1 Pro CNC Aluminum Keyboard',
     category: 'Workstation',
     image: 'https://images.unsplash.com/photo-1618384887929-16ec33fab9ef?w=800&q=80',
-    price: '$135',
-    originalPrice: '$210',
+    price: '₹10,999',
+    originalPrice: '₹16,999',
     status: 'Active',
     counterparty: {
       name: 'Nadia Patel',
@@ -128,8 +128,8 @@ export const ACTIVE_DEALS: Deal[] = [
     title: 'Fujifilm X100V Weather-Sealed Kit',
     category: 'Imaging',
     image: 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=800&q=80',
-    price: '$1,090',
-    originalPrice: '$1,399',
+    price: '₹89,990',
+    originalPrice: '₹1,14,990',
     status: 'Active',
     counterparty: {
       name: 'Arjun Menon',
@@ -157,8 +157,8 @@ export const ACTIVE_DEALS: Deal[] = [
     title: 'BenQ ScreenBar Halo Asymmetric Monitor Light',
     category: 'Desk',
     image: 'https://images.unsplash.com/photo-1593640495253-23196b27a87f?w=800&q=80',
-    price: '$112',
-    originalPrice: '$169',
+    price: '₹8,990',
+    originalPrice: '₹12,990',
     status: 'Active',
     counterparty: {
       name: 'Rhea Kapoor',
@@ -186,8 +186,8 @@ export const ACTIVE_DEALS: Deal[] = [
     title: 'Schiit Modius Balanced Desktop DAC',
     category: 'Pro Audio',
     image: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&q=80',
-    price: '$165',
-    originalPrice: '$229',
+    price: '₹13,499',
+    originalPrice: '₹18,999',
     status: 'Active',
     counterparty: {
       name: 'Kiran Audio Lab',
@@ -227,7 +227,7 @@ export const MY_DEALS: Deal[] = [
     title: 'Sony WH-1000XM5 Reference Bundle',
     status: 'Pending',
     urgencyLabel: 'Awaiting courier',
-    price: '$245',
+    price: '₹24,990',
   },
   {
     ...ACTIVE_DEALS[1],
@@ -235,7 +235,7 @@ export const MY_DEALS: Deal[] = [
     title: 'Fujifilm X100V Weather-Sealed Kit',
     status: 'Disputed',
     urgencyLabel: 'Mediator assigned',
-    price: '$1,090',
+    price: '₹89,990',
   },
 ];
 

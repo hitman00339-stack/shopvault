@@ -50,6 +50,8 @@ model Product {
   brand              Brand    @relation(fields: [brandId], references: [id])
   dealType           String   @default("review")
   reviewInstructions String
+  mediatorCommission Float    @default(0.0)
+  adminProfit        Float    @default(0.0)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
   orders             Order[]

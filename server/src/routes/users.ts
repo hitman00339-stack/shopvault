@@ -8,6 +8,41 @@ import {
 
 const router = Router();
 
+router.get(
+  '/',
+  authenticate,
+  requireRole('admin'),
+  async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const users = await prisma.user.findMany({
+        orderBy: { joinedAt: 'desc' },
+        include: {
+          orders: {
+            select: { orderAmount: true },
+          },
+        },
+      });
+      res.json(
+        users.map((u) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          role: u.role.toLowerCase(),
+          mediatorStatus: u.mediatorStatus ?? 'NONE',
+          trustScore: u.trustScore,
+          isVerified: u.isVerified,
+          joinedAt: u.joinedAt.toISOString(),
+          dealsCount: u.orders.length,
+          totalVolume: u.orders.reduce((sum, o) => sum + o.orderAmount, 0),
+        })),
+      );
+    } catch (err) {
+      console.error('Get users error:', err);
+      res.status(500).json({ error: 'Failed to load users.' });
+    }
+  },
+);
+
 router.put(
   '/bank',
   authenticate,
