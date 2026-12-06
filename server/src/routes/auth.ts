@@ -7,6 +7,8 @@ import {
   signToken,
   type AuthenticatedRequest,
 } from '../middleware/auth';
+import { sendEmailOtp } from '../utils/mailer';
+import { sendVoiceOtp } from '../utils/voiceOtp';
 
 const router = Router();
 
@@ -17,6 +19,8 @@ function formatUserResponse(user: {
   role: string;
   mediatorStatus: string | null;
   trustScore: number;
+  phone: string | null;
+  isVerified: boolean;
   bankName: string | null;
   accountNumber: string | null;
   ifscCode: string | null;
@@ -30,6 +34,8 @@ function formatUserResponse(user: {
     mediatorStatus: user.mediatorStatus,
     mediatorId: user.role === 'mediator' ? user.id : undefined,
     trustScore: user.trustScore,
+    phone: user.phone ?? undefined,
+    isVerified: user.isVerified,
     bankName: user.bankName ?? undefined,
     accountNumber: user.accountNumber ?? undefined,
     ifscCode: user.ifscCode ?? undefined,
@@ -37,13 +43,254 @@ function formatUserResponse(user: {
   };
 }
 
+function generateSixDigitOtp(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+router.post('/send-otp', async (req, res: Response): Promise<void> => {
+  try {
+    const { email, phone, method, name, role, type } = req.body as {
+      email?: string;
+      phone?: string;
+      method?: 'email' | 'voice';
+      name?: string;
+      role?: string;
+      type?: 'signup' | 'login';
+    };
+
+    const cleanEmail = (email ?? '').trim().toLowerCase();
+    const cleanPhone = (phone ?? '').trim();
+    const cleanName = (name ?? '').trim();
+    const otpMethod = method === 'voice' ? 'voice' : 'email';
+    const flowType = type === 'signup' ? 'signup' : 'login';
+    const requestedRole = role === 'mediator' ? 'mediator' : 'user';
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { email: cleanEmail },
+    });
+
+    if (flowType === 'signup') {
+      if (cleanName.length < 2) {
+        res.status(400).json({ error: 'Full name is required (min 2 characters).' });
+        return;
+      }
+      if (existing && existing.isVerified && existing.password) {
+        res.status(409).json({
+          error: 'An account with this email already exists. Please sign in.',
+        });
+        return;
+      }
+      if (otpMethod === 'voice' && cleanPhone.replace(/\D/g, '').length < 10) {
+        res.status(400).json({
+          error: 'A valid 10-digit phone number is required for voice call OTP.',
+        });
+        return;
+      }
+    } else {
+      if (!existing) {
+        res.status(404).json({
+          error: 'No account found with this email. Please register first.',
+        });
+        return;
+      }
+      if (otpMethod === 'voice') {
+        const effectivePhone = cleanPhone || existing.phone || '';
+        if (effectivePhone.replace(/\D/g, '').length < 10) {
+          res.status(400).json({
+            error: 'Enter a valid phone number for voice call OTP.',
+          });
+          return;
+        }
+      }
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    const targetPhone = cleanPhone || existing?.phone || '';
+
+    if (existing) {
+      await prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          ...(flowType === 'signup'
+            ? {
+                name: cleanName || existing.name,
+                role: requestedRole,
+                mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
+              }
+            : {}),
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          otpCode: otp,
+          otpExpiresAt,
+          otpType: otpMethod,
+        },
+      });
+    } else {
+      await prisma.user.create({
+        data: {
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone || null,
+          password: '',
+          role: requestedRole,
+          mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
+          trustScore: 80,
+          isVerified: false,
+          otpCode: otp,
+          otpExpiresAt,
+          otpType: otpMethod,
+        },
+      });
+    }
+
+    if (otpMethod === 'email') {
+      await sendEmailOtp(cleanEmail, otp, flowType);
+    } else {
+      await sendVoiceOtp(targetPhone, otp);
+    }
+
+    res.json({
+      ok: true,
+      method: otpMethod,
+      message:
+        otpMethod === 'email'
+          ? `Verification code sent to ${cleanEmail}.`
+          : `Voice verification call dispatched to ${targetPhone}.`,
+    });
+  } catch (err) {
+    console.error('Send OTP error:', err);
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to dispatch OTP.',
+    });
+  }
+});
+
+router.post('/verify-otp', async (req, res: Response): Promise<void> => {
+  try {
+    const { email, otp } = req.body as {
+      email?: string;
+      otp?: string;
+    };
+
+    const cleanEmail = (email ?? '').trim().toLowerCase();
+    const cleanOtp = (otp ?? '').trim();
+
+    if (!cleanEmail || !cleanOtp) {
+      res.status(400).json({ error: 'Email and 6-digit OTP code are required.' });
+      return;
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    if (!user || !user.otpCode || !user.otpExpiresAt) {
+      res.status(400).json({ error: 'No active OTP found. Request a new code.' });
+      return;
+    }
+
+    if (user.otpExpiresAt.getTime() < Date.now()) {
+      res.status(400).json({ error: 'OTP code has expired. Please request a new one.' });
+      return;
+    }
+
+    if (user.otpCode !== cleanOtp) {
+      res.status(400).json({ error: 'Invalid verification code.' });
+      return;
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        otpCode: null,
+        otpExpiresAt: null,
+        isVerified: true,
+      },
+    });
+
+    const token = signToken({
+      userId: updated.id,
+      email: updated.email,
+      name: updated.name,
+      role: updated.role as 'user' | 'mediator' | 'admin',
+      mediatorStatus: updated.mediatorStatus,
+    });
+
+    res.json({
+      token,
+      user: formatUserResponse(updated),
+    });
+  } catch (err) {
+    console.error('Verify OTP error:', err);
+    res.status(500).json({ error: 'Failed to verify OTP.' });
+  }
+});
+
+router.post('/set-password', async (req, res: Response): Promise<void> => {
+  try {
+    const { email, password } = req.body as {
+      email?: string;
+      password?: string;
+    };
+
+    const cleanEmail = (email ?? '').trim().toLowerCase();
+    const rawPassword = password ?? '';
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    if (rawPassword.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    if (!user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!user.isVerified) {
+      res.status(403).json({
+        error: 'Verify your OTP code before setting a password.',
+      });
+      return;
+    }
+
+    const hashedPassword = await bcrypt.hash(rawPassword, 10);
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { password: hashedPassword },
+    });
+
+    const token = signToken({
+      userId: updated.id,
+      email: updated.email,
+      name: updated.name,
+      role: updated.role as 'user' | 'mediator' | 'admin',
+      mediatorStatus: updated.mediatorStatus,
+    });
+
+    res.json({
+      token,
+      user: formatUserResponse(updated),
+    });
+  } catch (err) {
+    console.error('Set password error:', err);
+    res.status(500).json({ error: 'Failed to save password.' });
+  }
+});
+
 router.post('/signup', async (req, res: Response): Promise<void> => {
   try {
-    const { name, email, password, role } = req.body as {
+    const { name, email, password, role, phone } = req.body as {
       name?: string;
       email?: string;
       password?: string;
       role?: string;
+      phone?: string;
     };
 
     const cleanName = (name ?? '').trim();
@@ -75,10 +322,12 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
       data: {
         name: cleanName,
         email: cleanEmail,
+        phone: phone?.trim() || null,
         password: hashedPassword,
         role: requestedRole,
         mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
         trustScore: 80,
+        isVerified: true,
       },
     });
 
@@ -118,6 +367,13 @@ router.post('/login', async (req, res: Response): Promise<void> => {
     const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (!user) {
       res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (!user.password) {
+      res.status(401).json({
+        error: 'Password not set yet. Sign in with OTP to continue.',
+      });
       return;
     }
 

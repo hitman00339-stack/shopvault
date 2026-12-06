@@ -1,23 +1,45 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Lock, Moon, ShieldCheck, Sun, Zap } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Lock,
+  Mail,
+  Moon,
+  PhoneCall,
+  ShieldCheck,
+  Sun,
+  Zap,
+} from 'lucide-react';
 import { Button, Input, Logo } from '../components/ui';
-import { signupUser } from '../lib/api';
+import { sendOtp, setAccountPassword, verifyOtp } from '../lib/api';
 import { useTheme } from '../lib/theme';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIGNUP_ROLES: Array<'mediator' | 'user'> = ['mediator', 'user'];
+const OTP_METHODS: Array<'email' | 'voice'> = ['email', 'voice'];
+
+type SignupStep = 'details' | 'otp' | 'password';
 
 export function SignupPage() {
   const navigate = useNavigate();
   const { theme, toggle } = useTheme();
+  const [step, setStep] = useState<SignupStep>('details');
   const [role, setRole] = useState<'mediator' | 'user'>('mediator');
+  const [method, setMethod] = useState<'email' | 'voice'>('email');
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [otp, setOtp] = useState('');
   const [password, setPassword] = useState('');
+
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | undefined>();
   const [apiError, setApiError] = useState<string | undefined>();
+
+  const cleanPhoneDigits = phone.replace(/\D/g, '');
 
   const nameError =
     submitted && name.trim().length < 2
@@ -29,30 +51,91 @@ export function SignupPage() {
       ? 'Enter a valid email address.'
       : undefined;
 
+  const phoneError =
+    submitted &&
+    ((method === 'voice' && cleanPhoneDigits.length < 10) ||
+      (phone.trim().length > 0 && cleanPhoneDigits.length < 10))
+      ? 'Enter a valid 10-digit phone number.'
+      : undefined;
+
+  const otpError =
+    submitted && otp.trim().length !== 6
+      ? 'Enter the 6-digit verification code.'
+      : undefined;
+
   const passwordError =
     submitted && password.length < 6
       ? 'Password must be at least 6 characters.'
       : undefined;
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSendOtp = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
     setApiError(undefined);
+
     if (
       name.trim().length < 2 ||
       !EMAIL_REGEX.test(email.trim()) ||
-      password.length < 6
+      (method === 'voice' && cleanPhoneDigits.length < 10)
     ) {
       return;
     }
 
     setSubmitting(true);
     try {
-      const session = await signupUser({ name, email, password, role });
+      const res = await sendOtp({
+        name,
+        email,
+        phone,
+        role,
+        method,
+        type: 'signup',
+      });
+      setStatusNote(res.message);
+      setSubmitted(false);
+      setStep('otp');
+    } catch (err) {
+      setApiError(
+        err instanceof Error ? err.message : 'Unable to send OTP code.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    setApiError(undefined);
+    if (otp.trim().length !== 6) return;
+
+    setSubmitting(true);
+    try {
+      await verifyOtp({ email, otp });
+      setSubmitted(false);
+      setStep('password');
+    } catch (err) {
+      setApiError(
+        err instanceof Error ? err.message : 'Invalid or expired OTP code.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSetPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    setApiError(undefined);
+    if (password.length < 6) return;
+
+    setSubmitting(true);
+    try {
+      const session = await setAccountPassword({ email, password });
       navigate(session.role === 'mediator' ? '/mediator/queue' : '/user');
     } catch (err) {
       setApiError(
-        err instanceof Error ? err.message : 'Unable to create account.',
+        err instanceof Error ? err.message : 'Failed to save password.',
       );
     } finally {
       setSubmitting(false);
@@ -60,6 +143,7 @@ export function SignupPage() {
   };
 
   const roleIndex = SIGNUP_ROLES.indexOf(role);
+  const methodIndex = OTP_METHODS.indexOf(method);
 
   return (
     <div className="sv-auth-split">
@@ -107,9 +191,9 @@ export function SignupPage() {
           <div className="sv-auth-trust-item">
             <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
             <div className="flex flex-col">
-              <span className="sv-label font-semibold">Verified Marketplace</span>
+              <span className="sv-label font-semibold">Dual-Channel OTP</span>
               <span className="sv-micro opacity-80">
-                Curated electronics, audio, and gear drops
+                Verify via Email or automated AI Voice Call
               </span>
             </div>
           </div>
@@ -166,102 +250,269 @@ export function SignupPage() {
         <main className="flex-1 flex items-center justify-center px-6 py-8 sm:px-12">
           <div className="w-full max-w-md flex flex-col gap-6 sv-page-enter">
             <header className="flex flex-col gap-2">
-              <h2 className="sv-h1 text-ink">Create account</h2>
+              <span className="sv-micro text-accent">
+                {step === 'details'
+                  ? 'STEP 1 OF 3 · ACCOUNT DETAILS'
+                  : step === 'otp'
+                    ? 'STEP 2 OF 3 · VERIFY OTP'
+                    : 'STEP 3 OF 3 · SET PASSWORD'}
+              </span>
+              <h2 className="sv-h1 text-ink">
+                {step === 'details'
+                  ? 'Create account'
+                  : step === 'otp'
+                    ? 'Enter verification code'
+                    : 'Secure your account'}
+              </h2>
               <p className="sv-label text-ink-secondary m-0">
-                Sign up as a Mediator for Admin verification or join as a Member.
+                {step === 'details'
+                  ? 'Sign up as a Mediator for Admin verification or join as a Member.'
+                  : step === 'otp'
+                    ? (statusNote ?? 'Enter the 6-digit code we just sent you.')
+                    : 'Create a password to finish setting up your ShopVault account.'}
               </p>
             </header>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="sv-micro text-ink-secondary">Account type</span>
-                <span className="sv-micro text-accent">
-                  {role === 'mediator'
-                    ? 'Requires Admin approval'
-                    : 'Instant shop access'}
-                </span>
-              </div>
-              <div
-                role="group"
-                aria-label="Account type"
-                className="sv-segmented-control"
-              >
-                <span
-                  aria-hidden="true"
-                  className="sv-segmented-slider"
-                  style={{
-                    width: 'calc((100% - var(--space-8)) / 2)',
-                    transform: `translateX(${roleIndex * 100}%)`,
-                  }}
-                />
-                {SIGNUP_ROLES.map((r) => {
-                  const selected = role === r;
-                  return (
+            {step === 'details' && (
+              <>
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="sv-micro text-ink-secondary">Account type</span>
+                    <span className="sv-micro text-accent">
+                      {role === 'mediator'
+                        ? 'Requires Admin approval'
+                        : 'Instant shop access'}
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Account type"
+                    className="sv-segmented-control"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="sv-segmented-slider"
+                      style={{
+                        width: 'calc((100% - var(--space-8)) / 2)',
+                        transform: `translateX(${roleIndex * 100}%)`,
+                      }}
+                    />
+                    {SIGNUP_ROLES.map((r) => {
+                      const selected = role === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setRole(r)}
+                          aria-pressed={selected}
+                          className={`sv-segmented-option ${
+                            selected ? 'sv-segmented-option--active' : ''
+                          }`.trim()}
+                        >
+                          {r === 'mediator' ? 'Mediator' : 'Member'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <span className="sv-micro text-ink-secondary">
+                    Verification method
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="OTP verification method"
+                    className="sv-segmented-control"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="sv-segmented-slider"
+                      style={{
+                        width: 'calc((100% - var(--space-8)) / 2)',
+                        transform: `translateX(${methodIndex * 100}%)`,
+                      }}
+                    />
                     <button
-                      key={r}
                       type="button"
-                      onClick={() => setRole(r)}
-                      aria-pressed={selected}
+                      onClick={() => setMethod('email')}
+                      aria-pressed={method === 'email'}
                       className={`sv-segmented-option ${
-                        selected ? 'sv-segmented-option--active' : ''
+                        method === 'email' ? 'sv-segmented-option--active' : ''
                       }`.trim()}
                     >
-                      {r === 'mediator' ? 'Mediator' : 'Member'}
+                      <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Email</span>
                     </button>
-                  );
-                })}
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => setMethod('voice')}
+                      aria-pressed={method === 'voice'}
+                      className={`sv-segmented-option ${
+                        method === 'voice' ? 'sv-segmented-option--active' : ''
+                      }`.trim()}
+                    >
+                      <PhoneCall className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Voice Call</span>
+                    </button>
+                  </div>
+                </div>
 
-            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-              <Input
-                size="lg"
-                label="Full Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Aarav Sharma"
-                error={nameError}
-                required
-              />
+                <form
+                  onSubmit={handleSendOtp}
+                  noValidate
+                  className="flex flex-col gap-4"
+                >
+                  <Input
+                    size="lg"
+                    label="Full Name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Aarav Sharma"
+                    error={nameError}
+                    required
+                  />
 
-              <Input
-                size="lg"
-                type="email"
-                label="Email address"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="aarav@example.com"
-                error={emailError}
-                required
-              />
+                  <Input
+                    size="lg"
+                    type="email"
+                    label="Email address"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="aarav@example.com"
+                    error={emailError}
+                    required
+                  />
 
-              <Input
-                size="lg"
-                type="password"
-                label="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
-                error={passwordError ?? apiError}
-                required
-              />
+                  <Input
+                    size="lg"
+                    type="tel"
+                    label={
+                      method === 'voice'
+                        ? 'Phone Number (for Voice Call OTP) *'
+                        : 'Phone Number'
+                    }
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    error={phoneError ?? apiError}
+                    required={method === 'voice'}
+                  />
 
-              <Button
-                type="submit"
-                variant="primary"
-                size="lg"
-                fullWidth
-                disabled={submitting}
-                className="sv-btn-lift mt-1"
-                rightIcon={<ArrowRight className="w-4 h-4" />}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    disabled={submitting}
+                    className="sv-btn-lift mt-1"
+                    rightIcon={<ArrowRight className="w-4 h-4" />}
+                  >
+                    {submitting ? 'Sending OTP...' : 'Send OTP'}
+                  </Button>
+                </form>
+              </>
+            )}
+
+            {step === 'otp' && (
+              <form
+                onSubmit={handleVerifyOtp}
+                noValidate
+                className="flex flex-col gap-4"
               >
-                {submitting
-                  ? 'Creating account...'
-                  : role === 'mediator'
-                    ? 'Submit Mediator Application'
-                    : 'Create Member Account'}
-              </Button>
-            </form>
+                <Input
+                  size="lg"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  label="6-digit OTP Code"
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="123456"
+                  error={otpError ?? apiError}
+                  required
+                />
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  disabled={submitting}
+                  className="sv-btn-lift"
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  {submitting ? 'Verifying...' : 'Verify OTP'}
+                </Button>
+
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setSubmitted(false);
+                      setApiError(undefined);
+                      setStep('details');
+                    }}
+                  >
+                    ← Edit details
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={handleSendOtp}
+                  >
+                    Resend OTP
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {step === 'password' && (
+              <form
+                onSubmit={handleSetPassword}
+                noValidate
+                className="flex flex-col gap-4"
+              >
+                <div className="flex items-center gap-2 p-3 rounded-md bg-accent-soft text-ink">
+                  <CheckCircle2
+                    className="w-5 h-5 text-accent shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="sv-label font-medium">
+                    Verified {email}
+                  </span>
+                </div>
+
+                <Input
+                  size="lg"
+                  type="password"
+                  label="Set Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  error={passwordError ?? apiError}
+                  required
+                />
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  disabled={submitting}
+                  className="sv-btn-lift"
+                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                >
+                  {submitting
+                    ? 'Completing registration...'
+                    : 'Set Password & Continue'}
+                </Button>
+              </form>
+            )}
 
             <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
               <span className="sv-label text-ink-secondary">Already registered?</span>

@@ -1,16 +1,14 @@
+import 'dotenv/config';
 import path from 'node:path';
 import fs from 'node:fs';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import authRoutes from './routes/auth';
 import brandRoutes from './routes/brands';
 import productRoutes from './routes/products';
 import orderRoutes from './routes/orders';
 import userRoutes from './routes/users';
 import { seedIfEmpty } from './seed';
-
-dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);

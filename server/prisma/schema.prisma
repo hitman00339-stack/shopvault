@@ -8,19 +8,24 @@ datasource db {
 }
 
 model User {
-  id             String   @id @default(cuid())
+  id             String    @id @default(cuid())
   name           String
-  email          String   @unique
-  password       String
-  role           String   @default("user")
+  email          String    @unique
+  password       String    @default("")
+  role           String    @default("user")
   mediatorStatus String?
-  trustScore     Int      @default(80)
+  trustScore     Int       @default(80)
+  phone          String?
+  otpCode        String?
+  otpExpiresAt   DateTime?
+  otpType        String?
+  isVerified     Boolean   @default(false)
   bankName       String?
   accountNumber  String?
   ifscCode       String?
-  joinedAt       DateTime @default(now())
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  joinedAt       DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
   orders         Order[]
 }
 

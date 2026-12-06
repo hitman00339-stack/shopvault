@@ -25,6 +25,8 @@ export interface AuthSession {
   role: AuthRole;
   mediatorId?: string;
   mediatorStatus?: MediatorStatus | null;
+  phone?: string;
+  isVerified?: boolean;
   bankName?: string;
   accountNumber?: string;
   ifscCode?: string;
@@ -261,6 +263,62 @@ export async function signupUser(input: {
       email: input.email.trim(),
       password: input.password,
       role: input.role,
+    }),
+  });
+  setAuthToken(data.token);
+  saveSession(data.user);
+  return data.user;
+}
+
+export async function sendOtp(input: {
+  email: string;
+  phone?: string;
+  method: 'email' | 'voice';
+  name?: string;
+  role?: 'user' | 'mediator';
+  type: 'signup' | 'login';
+}): Promise<{ ok: boolean; method: 'email' | 'voice'; message: string }> {
+  return apiClient<{ ok: boolean; method: 'email' | 'voice'; message: string }>(
+    '/api/auth/send-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: input.email.trim(),
+        phone: input.phone?.trim(),
+        method: input.method,
+        name: input.name?.trim(),
+        role: input.role,
+        type: input.type,
+      }),
+    },
+  );
+}
+
+export async function verifyOtp(input: {
+  email: string;
+  otp: string;
+}): Promise<AuthSession> {
+  const data = await apiClient<AuthResponse>('/api/auth/verify-otp', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      otp: input.otp.trim(),
+    }),
+  });
+  setAuthToken(data.token);
+  saveSession(data.user);
+  return data.user;
+}
+
+export async function setAccountPassword(input: {
+  email: string;
+  password: string;
+}): Promise<AuthSession> {
+  const data = await apiClient<AuthResponse>('/api/auth/set-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      password: input.password,
     }),
   });
   setAuthToken(data.token);

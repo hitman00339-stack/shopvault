@@ -12,6 +12,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@omnidim-ai/sdk": "^0.9.0",
     "@prisma/client": "^6.19.3",
     "@types/node": "^26.6.11",
     "bcryptjs": "^3.0.3",
@@ -19,7 +20,8 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "resend": "^6.42.0"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
