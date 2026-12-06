@@ -26,13 +26,14 @@ function formatUserResponse(user: {
   ifscCode: string | null;
   joinedAt: Date;
 }) {
+  const normalizedRole = user.role.toLowerCase() as 'user' | 'mediator' | 'admin';
   return {
     id: user.id,
     name: user.name,
     email: user.email,
-    role: user.role as 'user' | 'mediator' | 'admin',
+    role: normalizedRole,
     mediatorStatus: user.mediatorStatus,
-    mediatorId: user.role === 'mediator' ? user.id : undefined,
+    mediatorId: normalizedRole === 'mediator' ? user.id : undefined,
     trustScore: user.trustScore,
     phone: user.phone ?? undefined,
     isVerified: user.isVerified,

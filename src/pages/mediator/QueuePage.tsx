@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
   Clock,
@@ -60,6 +61,9 @@ function buildSparklinePoints(values: number[]): string {
 
 export function QueuePage() {
   const navigate = useNavigate();
+  const shouldReduceMotion = useReducedMotion();
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
+  const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
   const currentMediator = loadSession();
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -299,45 +303,58 @@ export function QueuePage() {
           className="grid grid-cols-1 sm:grid-cols-3 gap-4"
         >
           {metrics.map((metric, idx) => (
-            <Card key={metric.label} className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  {idx === 0 ? (
-                    <Clock className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
-                  ) : idx === 1 ? (
-                    <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
-                  ) : (
-                    <ShieldAlert className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="sv-label text-ink-secondary truncate">
-                    {metric.label}
-                  </span>
+            <motion.div
+              key={metric.label}
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.4, delay: 0.1 + idx * 0.08 }}
+              className="flex"
+            >
+              <Card className="w-full flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {idx === 0 ? (
+                      <Clock className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
+                    ) : idx === 1 ? (
+                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ShieldAlert className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="sv-label text-ink-secondary truncate">
+                      {metric.label}
+                    </span>
+                  </div>
+                  <Chip tone={metric.tone}>Live</Chip>
                 </div>
-                <Chip tone={metric.tone}>Live</Chip>
-              </div>
-              <span className="sv-h1 text-ink">{metric.value}</span>
-              <svg
-                viewBox="0 0 120 28"
-                role="img"
-                aria-label={`${metric.label} trend`}
-                className="w-full h-7 block"
-              >
-                <polyline
-                  fill="none"
-                  stroke={metric.stroke}
-                  strokeOpacity="0.6"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={buildSparklinePoints(metric.sparkline)}
-                />
-              </svg>
-            </Card>
+                <span className="sv-h1 text-ink">{metric.value}</span>
+                <svg
+                  viewBox="0 0 120 28"
+                  role="img"
+                  aria-label={`${metric.label} trend`}
+                  className="w-full h-7 block"
+                >
+                  <polyline
+                    fill="none"
+                    stroke={metric.stroke}
+                    strokeOpacity="0.6"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={buildSparklinePoints(metric.sparkline)}
+                  />
+                </svg>
+              </Card>
+            </motion.div>
           ))}
         </section>
 
         {/* Assigned Orders Desktop Table & Mobile Stacked Cards */}
-        <section aria-label="Assigned verification queue">
+        <motion.section
+          initial={fadeUpInitial}
+          animate={fadeUpAnimate}
+          transition={{ duration: 0.4, delay: 0.35 }}
+          aria-label="Assigned verification queue"
+        >
           {assignedOrders.length === 0 ? (
             <EmptyState
               title="No active orders assigned"
@@ -444,7 +461,7 @@ export function QueuePage() {
               </div>
             </>
           )}
-        </section>
+        </motion.section>
       </div>
 
       {/* Floating Place Order for User CTA (Mobile + Desktop) */}

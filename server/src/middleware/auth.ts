@@ -48,12 +48,13 @@ export function authenticate(
 }
 
 export function requireRole(...roles: Array<'user' | 'mediator' | 'admin'>) {
+  const allowed = roles.map((r) => r.toLowerCase());
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     if (!req.user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!roles.includes(req.user.role)) {
+    if (!allowed.includes(req.user.role.toLowerCase())) {
       res.status(403).json({ error: 'Insufficient permissions.' });
       return;
     }

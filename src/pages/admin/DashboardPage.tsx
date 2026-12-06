@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
   Download,
@@ -113,6 +114,9 @@ function buildVolumePath(
 }
 
 export function DashboardPage() {
+  const shouldReduceMotion = useReducedMotion();
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
+  const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
   const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -877,26 +881,40 @@ export function DashboardPage() {
               aria-label="Key marketplace metrics"
               className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
             >
-              {ADMIN_KPIS.map((kpi) => (
-                <Card key={kpi.label} className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="sv-label text-ink-secondary">{kpi.label}</span>
-                    <Chip tone={kpi.tone}>
-                      {kpi.trend === 'up' ? (
-                        <TrendingUp className="w-3 h-3" aria-hidden="true" />
-                      ) : (
-                        <TrendingDown className="w-3 h-3" aria-hidden="true" />
-                      )}
-                      <span>{kpi.delta}</span>
-                    </Chip>
-                  </div>
-                  <span className="sv-h1 text-ink">{kpi.value}</span>
-                </Card>
+              {ADMIN_KPIS.map((kpi, idx) => (
+                <motion.div
+                  key={kpi.label}
+                  initial={fadeUpInitial}
+                  animate={fadeUpAnimate}
+                  transition={{ duration: 0.4, delay: 0.1 + idx * 0.08 }}
+                  className="flex"
+                >
+                  <Card className="w-full flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="sv-label text-ink-secondary">{kpi.label}</span>
+                      <Chip tone={kpi.tone}>
+                        {kpi.trend === 'up' ? (
+                          <TrendingUp className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <TrendingDown className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{kpi.delta}</span>
+                      </Chip>
+                    </div>
+                    <span className="sv-h1 text-ink">{kpi.value}</span>
+                  </Card>
+                </motion.div>
               ))}
             </section>
 
             {/* Recent Orders with Amount Received & Admin Verify */}
-            <section aria-label="Recent Orders" className="flex flex-col gap-4">
+            <motion.section
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.4, delay: 0.3 }}
+              aria-label="Recent Orders"
+              className="flex flex-col gap-4"
+            >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="sv-h2 text-ink">Recent Orders</h2>
                 <Chip tone="neutral">{recentOrders.length} orders</Chip>
@@ -976,10 +994,15 @@ export function DashboardPage() {
                   </div>
                 </>
               )}
-            </section>
+            </motion.section>
 
             {/* Single Volume Trend Chart (max 4 semantic colors) */}
-            <section aria-label="Weekly volume trend">
+            <motion.section
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.4, delay: 0.4 }}
+              aria-label="Weekly volume trend"
+            >
               <Card className="flex flex-col gap-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-col gap-1">
@@ -1055,10 +1078,15 @@ export function DashboardPage() {
                   ))}
                 </div>
               </Card>
-            </section>
+            </motion.section>
 
             {/* Two Lists: Mediator load + Recent signups */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <motion.div
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.4, delay: 0.5 }}
+              className="grid grid-cols-1 lg:grid-cols-2 gap-6"
+            >
               <section aria-label="Mediator load">
                 <Card className="flex flex-col gap-4 h-full">
                   <h2 className="sv-h2 text-ink">Mediator load</h2>
@@ -1117,7 +1145,7 @@ export function DashboardPage() {
                   </div>
                 </Card>
               </section>
-            </div>
+            </motion.div>
           </div>
         )}
 

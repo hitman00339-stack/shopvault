@@ -45,6 +45,15 @@ export class ServerWakeUpError extends Error {
   }
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 export async function apiClient<T>(
   path: string,
   options: RequestInit = {},
@@ -94,7 +103,7 @@ export async function apiClient<T>(
       typeof payload === 'object' && payload !== null && 'error' in payload
         ? String((payload as { error: unknown }).error)
         : `Request failed with status ${response.status}`;
-    throw new Error(message);
+    throw new ApiHttpError(response.status, message);
   }
 
   return payload as T;

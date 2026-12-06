@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Landmark, ShieldCheck } from 'lucide-react';
 import { AppShell, type PortalVariant } from '../../components/layout/AppShell';
 import { Avatar, Button, Card, Chip, Input, Toast } from '../../components/ui';
+import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../lib/theme';
 import {
   applyToBecomeMediator,
@@ -20,6 +21,7 @@ export interface ProfilePageProps {
 
 export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   const navigate = useNavigate();
+  const { setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const [session, setSession] = useState(() => loadSession());
   const [ordersCount, setOrdersCount] = useState(0);
@@ -38,6 +40,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
     fetchCurrentUser().then((fresh) => {
       if (!active || !fresh) return;
       setSession(fresh);
+      setUser(fresh);
       setBankName(fresh.bankName ?? '');
       setAccountNumber(fresh.accountNumber ?? '');
       setIfscCode(fresh.ifscCode ?? '');
@@ -71,6 +74,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
         ifscCode: ifscCode.trim().toUpperCase(),
       });
       setSession(updated);
+      setUser(updated);
       setToast('Bank details saved for payouts & refunds.');
     } catch (err) {
       setBankError(
@@ -86,6 +90,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
     try {
       const res = await applyToBecomeMediator();
       setSession(res.user);
+      setUser(res.user);
       setToast(res.message);
     } catch (err) {
       setToast(

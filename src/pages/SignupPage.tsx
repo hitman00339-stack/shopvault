@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button, Input, Logo, OtpInput, Toast } from '../components/ui';
+import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
 import { sendOtp, setAccountPassword, verifyOtp } from '../lib/api';
 import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
@@ -27,6 +28,7 @@ type SignupStep = 'details' | 'otp' | 'password';
 
 export function SignupPage() {
   const navigate = useNavigate();
+  const { setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const [step, setStep] = useState<SignupStep>('details');
@@ -172,7 +174,8 @@ export function SignupPage() {
     setSubmitting(true);
     try {
       const session = await setAccountPassword({ email, password });
-      navigate(session.role === 'mediator' ? '/mediator/queue' : '/user');
+      setUser(session);
+      navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
       applyCaughtError(err, 'Failed to save password.');
     } finally {

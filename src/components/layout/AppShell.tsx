@@ -6,6 +6,7 @@ import {
   Compass,
   FileText,
   LayoutDashboard,
+  LogOut,
   MessageSquare,
   Moon,
   Package,
@@ -22,7 +23,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Avatar, Logo } from '../ui';
-import { loadSession } from '../../lib/api';
+import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../lib/theme';
 
 export type PortalVariant = 'user' | 'mediator' | 'admin';
@@ -190,6 +191,7 @@ export interface AppShellProps {
 export function AppShell({ variant, children }: AppShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user: session, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const [railCollapsed, setRailCollapsed] = useState(false);
 
@@ -221,21 +223,23 @@ export function AppShell({ variant, children }: AppShellProps) {
   const themeLabel =
     theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
 
-  const session = loadSession();
   const profileName =
     variant === 'mediator'
       ? (session?.role === 'mediator' ? session.name : 'Mediator')
       : variant === 'admin'
-        ? (session?.role === 'admin' ? session.name.toUpperCase() : 'ADMIN DESK')
-        : session?.role === 'user'
-          ? session.name.toUpperCase()
-          : 'SHIVANSH';
+        ? (session?.role === 'admin' ? session.name.toUpperCase() : 'SYSTEM ADMIN')
+        : (session?.name ?? 'Member').toUpperCase();
   const profileRole =
     variant === 'mediator'
       ? 'Approved Mediator'
       : variant === 'admin'
         ? 'Administrator'
         : 'Verified Member';
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login');
+  };
 
   return (
     <div className="sv-shell">
@@ -346,23 +350,32 @@ export function AppShell({ variant, children }: AppShellProps) {
           )}
 
           {/* Bottom User Profile Glass Card */}
-          <Link
-            to="/login"
-            className="sv-sidebar-profile sv-glass no-underline"
-            aria-label="Signed in member profile"
-          >
-            <Avatar name={profileName} size="sm" />
+          <div className="sv-sidebar-profile sv-glass flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <Avatar name={profileName} size="sm" />
+              {!railCollapsed && (
+                <div className="flex flex-col min-w-0">
+                  <span className="sv-label font-semibold text-ink truncate">
+                    {profileName}
+                  </span>
+                  <span className="sv-micro text-ink-secondary truncate">
+                    {profileRole}
+                  </span>
+                </div>
+              )}
+            </div>
             {!railCollapsed && (
-              <div className="flex flex-col min-w-0">
-                <span className="sv-label font-semibold text-ink truncate">
-                  {profileName}
-                </span>
-                <span className="sv-micro text-ink-secondary truncate">
-                  {profileRole}
-                </span>
-              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="sv-icon-btn sv-icon-btn--dark shrink-0"
+                aria-label="Sign out"
+                title="Sign out"
+              >
+                <LogOut className="w-4 h-4" aria-hidden="true" />
+              </button>
             )}
-          </Link>
+          </div>
         </div>
       </aside>
 
@@ -414,6 +427,15 @@ export function AppShell({ variant, children }: AppShellProps) {
               ) : (
                 <Moon className="w-5 h-5" aria-hidden="true" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="sv-icon-btn"
+              aria-label="Sign out"
+            >
+              <LogOut className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
         </header>

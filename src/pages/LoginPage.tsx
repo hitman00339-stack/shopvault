@@ -18,16 +18,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { Button, Input, Logo, OtpInput } from '../components/ui';
+import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
 import {
   loginUser,
   sendOtp,
   verifyOtp,
-  type AuthRole,
 } from '../lib/api';
 import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
-const PORTAL_ROLES: Array<'user' | 'mediator'> = ['user', 'mediator'];
 const OTP_METHODS: Array<'email' | 'voice'> = ['email', 'voice'];
 
 interface LoginLocationState {
@@ -38,6 +37,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+  const { setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const isPasswordFallback = searchParams.get('mode') === 'password';
@@ -46,7 +46,6 @@ export function LoginPage() {
   const initialEmail =
     prefillState?.prefillEmail ?? searchParams.get('email') ?? '';
 
-  const [role, setRole] = useState<'user' | 'mediator'>('user');
   const [method, setMethod] = useState<'email' | 'voice'>('email');
   const [otpSent, setOtpSent] = useState(false);
 
@@ -66,12 +65,6 @@ export function LoginPage() {
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [otpSent, resendSeconds]);
-
-  const redirectForRole = (r: AuthRole) => {
-    if (r === 'admin') navigate('/admin/dashboard');
-    else if (r === 'mediator') navigate('/mediator/queue');
-    else navigate('/user');
-  };
 
   const applyCaughtError = (err: unknown, fallback: string) => {
     if (
@@ -132,7 +125,8 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await verifyOtp({ email: email.trim(), otp: otp.trim() });
-      redirectForRole(session.role);
+      setUser(session);
+      navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
       applyCaughtError(err, 'Invalid or expired OTP.');
     } finally {
@@ -158,7 +152,8 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await loginUser({ email: trimmed, password });
-      redirectForRole(session.role);
+      setUser(session);
+      navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
       applyCaughtError(err, 'Sign in failed.');
     } finally {
@@ -166,7 +161,6 @@ export function LoginPage() {
     }
   };
 
-  const roleIndex = Math.max(PORTAL_ROLES.indexOf(role), 0);
   const methodIndex = OTP_METHODS.indexOf(method);
   const otpDestination =
     method === 'voice' ? phone.trim() || email.trim() : email.trim();
@@ -333,40 +327,6 @@ export function LoginPage() {
                         Access your ShopVault workspace with instant OTP verification.
                       </p>
                     </header>
-
-                    <div className="flex flex-col gap-2">
-                      <span className="sv-micro text-ink-secondary">Portal role</span>
-                      <div
-                        role="group"
-                        aria-label="Portal role"
-                        className="sv-segmented-control"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="sv-segmented-slider"
-                          style={{
-                            width: 'calc((100% - var(--space-8)) / 2)',
-                            transform: `translateX(${roleIndex * 100}%)`,
-                          }}
-                        />
-                        {PORTAL_ROLES.map((r) => {
-                          const active = role === r;
-                          return (
-                            <button
-                              key={r}
-                              type="button"
-                              onClick={() => setRole(r)}
-                              aria-pressed={active}
-                              className={`sv-segmented-option ${
-                                active ? 'sv-segmented-option--active' : ''
-                              }`.trim()}
-                            >
-                              {r === 'user' ? 'Member' : 'Mediator'}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
 
                     <form
                       onSubmit={handleSendLoginOtp}

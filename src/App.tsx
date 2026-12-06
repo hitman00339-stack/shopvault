@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { RequireAdmin } from './components/auth/RequireAdmin';
+import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { RequireMediator } from './components/auth/RequireMediator';
+import { AuthProvider } from './context/AuthContext';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
@@ -26,159 +27,243 @@ import { SettingsPage } from './pages/admin/SettingsPage';
 
 export function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/signup" element={<SignupPage />} />
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
 
-        {/* User Portal */}
-        <Route path="/user" element={<UserDashboardPage />} />
-        <Route path="/user/discover" element={<DiscoverPage />} />
-        <Route path="/user/deal/:id" element={<DealDetailPage />} />
-        <Route path="/user/deals" element={<UserDealsPage />} />
-        <Route path="/user/orders" element={<OrdersPage />} />
-        <Route path="/user/saved" element={<SavedPage />} />
-        <Route path="/user/sellers" element={<SellersPage />} />
-        <Route path="/user/profile" element={<ProfilePage />} />
-        <Route path="/user/thread" element={<ThreadPage />} />
-        <Route path="/user/thread/:id" element={<ThreadPage />} />
+          {/* User Portal (Protected for Member role) */}
+          <Route
+            path="/user"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <UserDashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/discover"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <DiscoverPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/deal/:id"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <DealDetailPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/deals"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <UserDealsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/orders"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <OrdersPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/saved"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <SavedPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/sellers"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <SellersPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/profile"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <ProfilePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/thread"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <ThreadPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/thread/:id"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <ThreadPage />
+              </ProtectedRoute>
+            }
+          />
 
-        {/* Mediator Portal (gated by RequireMediator) */}
-        <Route
-          path="/mediator/queue"
-          element={
-            <RequireMediator>
-              <QueuePage />
-            </RequireMediator>
-          }
-        />
-        <Route
-          path="/mediator/case"
-          element={
-            <RequireMediator>
-              <CasePage />
-            </RequireMediator>
-          }
-        />
-        <Route
-          path="/mediator/case/:id"
-          element={
-            <RequireMediator>
-              <CasePage />
-            </RequireMediator>
-          }
-        />
-        <Route
-          path="/mediator/log"
-          element={
-            <RequireMediator>
-              <LogPage />
-            </RequireMediator>
-          }
-        />
-        <Route
-          path="/mediator/log/:id"
-          element={
-            <RequireMediator>
-              <LogPage />
-            </RequireMediator>
-          }
-        />
-        <Route
-          path="/mediator/profile"
-          element={
-            <RequireMediator>
-              <ProfilePage variant="mediator" />
-            </RequireMediator>
-          }
-        />
+          {/* Mediator Portal (Protected for Mediator role + Admin approval gate) */}
+          <Route
+            path="/mediator/queue"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <QueuePage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/case"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <CasePage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/case/:id"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <CasePage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/log"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <LogPage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/log/:id"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <LogPage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/profile"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <ProfilePage variant="mediator" />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
 
-        {/* Admin Portal (gated by RequireAdmin) */}
-        <Route
-          path="/admin"
-          element={
-            <RequireAdmin>
-              <Navigate to="/admin/dashboard" replace />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/dashboard"
-          element={
-            <RequireAdmin>
-              <DashboardPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/products"
-          element={
-            <RequireAdmin>
-              <ProductsPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/products/new"
-          element={
-            <RequireAdmin>
-              <ProductFormPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/products/:id/edit"
-          element={
-            <RequireAdmin>
-              <ProductFormPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/brands"
-          element={
-            <RequireAdmin>
-              <BrandsPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/users"
-          element={
-            <RequireAdmin>
-              <UsersPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/deals"
-          element={
-            <RequireAdmin>
-              <AdminDealsPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/settings"
-          element={
-            <RequireAdmin>
-              <SettingsPage />
-            </RequireAdmin>
-          }
-        />
-        <Route
-          path="/admin/*"
-          element={
-            <RequireAdmin>
-              <Navigate to="/admin/dashboard" replace />
-            </RequireAdmin>
-          }
-        />
+          {/* Admin Portal (Protected for Admin role) */}
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <Navigate to="/admin/dashboard" replace />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/dashboard"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <DashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/products"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <ProductsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/products/new"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <ProductFormPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/products/:id/edit"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <ProductFormPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/brands"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <BrandsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/users"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <UsersPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/deals"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <AdminDealsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/settings"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <SettingsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/*"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <Navigate to="/admin/dashboard" replace />
+              </ProtectedRoute>
+            }
+          />
 
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
   );
 }
 

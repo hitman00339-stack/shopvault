@@ -159,7 +159,7 @@ export async function ensureAdminExists(): Promise<void> {
     const adminPassword = await bcrypt.hash('shapvault123', 10);
     await prisma.user.create({
       data: {
-        name: 'ShopVault Admin',
+        name: 'System Admin',
         email: 'admin@shapvault.com',
         password: adminPassword,
         role: 'admin',

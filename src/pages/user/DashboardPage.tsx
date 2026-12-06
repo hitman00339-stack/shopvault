@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   Gift,
@@ -74,6 +75,9 @@ function formatShortDate(iso: string): string {
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const shouldReduceMotion = useReducedMotion();
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
+  const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
   const [bannerVisible, setBannerVisible] = useState(true);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
@@ -308,7 +312,12 @@ export function DashboardPage() {
           className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch"
         >
           {/* Card 1: Earnings Card */}
-          <div className="lg:col-span-4 sv-earnings-card">
+          <motion.div
+            initial={fadeUpInitial}
+            animate={fadeUpAnimate}
+            transition={{ duration: 0.4, delay: 0.1 }}
+            className="lg:col-span-4 sv-earnings-card"
+          >
             <div className="flex items-center justify-between gap-3">
               <span className="sv-earnings-icon">
                 <Wallet className="w-6 h-6" aria-hidden="true" />
@@ -319,83 +328,110 @@ export function DashboardPage() {
               <span className="sv-micro opacity-85">EARNINGS</span>
               <span className="sv-display">₹0.00</span>
             </div>
-          </div>
+          </motion.div>
 
           {/* Card 2: Total Orders Card */}
-          <Card className="lg:col-span-3 sv-dashboard-card flex flex-col justify-between gap-6">
-            <div className="flex items-center justify-between gap-3">
-              <span className="sv-task-icon sv-task-icon--order">
-                <ShoppingBag className="w-5 h-5" aria-hidden="true" />
-              </span>
-              <span className="sv-micro text-ink-secondary">LIFETIME</span>
-            </div>
-
-            <div className="flex flex-col gap-3">
-              <span className="sv-h1 text-ink">{stats.total}</span>
-              <div className="flex flex-col gap-2">
-                <div
-                  className="sv-progress-track"
-                  role="progressbar"
-                  aria-valuenow={stats.progressPct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label="Approved order ratio"
-                >
-                  <div
-                    className="sv-progress-fill"
-                    style={{ width: `${stats.progressPct}%` }}
-                  />
-                </div>
-                <span className="sv-micro text-ink-secondary">
-                  {stats.approved} of {stats.total} approved
+          <motion.div
+            initial={fadeUpInitial}
+            animate={fadeUpAnimate}
+            transition={{ duration: 0.4, delay: 0.2 }}
+            className="lg:col-span-3 flex"
+          >
+            <Card className="w-full sv-dashboard-card flex flex-col justify-between gap-6">
+              <div className="flex items-center justify-between gap-3">
+                <span className="sv-task-icon sv-task-icon--order">
+                  <ShoppingBag className="w-5 h-5" aria-hidden="true" />
                 </span>
+                <span className="sv-micro text-ink-secondary">LIFETIME</span>
               </div>
-            </div>
-          </Card>
 
-          {/* Card 3: Order Statistics (2x3 Grid) */}
-          <Card className="lg:col-span-5 sv-dashboard-card flex flex-col justify-between gap-4">
-            <h2 className="sv-h2 text-ink">Order Statistics</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {statItems.map((item) => (
-                <div key={item.label} className="sv-stat-tile">
-                  <span className="sv-h2 text-ink">{item.value}</span>
+              <div className="flex flex-col gap-3">
+                <span className="sv-h1 text-ink">{stats.total}</span>
+                <div className="flex flex-col gap-2">
+                  <div
+                    className="sv-progress-track"
+                    role="progressbar"
+                    aria-valuenow={stats.progressPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label="Approved order ratio"
+                  >
+                    <div
+                      className="sv-progress-fill"
+                      style={{ width: `${stats.progressPct}%` }}
+                    />
+                  </div>
                   <span className="sv-micro text-ink-secondary">
-                    {item.label}
+                    {stats.approved} of {stats.total} approved
                   </span>
                 </div>
-              ))}
-            </div>
-          </Card>
+              </div>
+            </Card>
+          </motion.div>
+
+          {/* Card 3: Order Statistics (2x3 Grid) */}
+          <motion.div
+            initial={fadeUpInitial}
+            animate={fadeUpAnimate}
+            transition={{ duration: 0.4, delay: 0.3 }}
+            className="lg:col-span-5 flex"
+          >
+            <Card className="w-full sv-dashboard-card flex flex-col justify-between gap-4">
+              <h2 className="sv-h2 text-ink">Order Statistics</h2>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {statItems.map((item) => (
+                  <div key={item.label} className="sv-stat-tile">
+                    <span className="sv-h2 text-ink">{item.value}</span>
+                    <span className="sv-micro text-ink-secondary">
+                      {item.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </motion.div>
         </section>
 
         {/* Tasks Overview (4-column Pastel Cards) */}
         <section aria-label="Tasks Overview" className="flex flex-col gap-4">
           <h2 className="sv-h2 text-ink">Tasks Overview</h2>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {tasksOverview.map((task) => (
-              <button
+            {tasksOverview.map((task, idx) => (
+              <motion.div
                 key={task.key}
-                type="button"
-                onClick={() => navigate(task.to)}
-                className={`sv-task-card ${task.cardClass}`}
+                initial={fadeUpInitial}
+                animate={fadeUpAnimate}
+                transition={{ duration: 0.4, delay: 0.2 + idx * 0.08 }}
+                className="flex"
               >
-                <span className={`sv-task-icon ${task.iconClass}`}>
-                  {task.icon}
-                </span>
-                <div className="flex flex-col gap-1 min-w-0 w-full">
-                  <span className="sv-h2 text-ink">{task.label}</span>
-                  <span className="sv-label text-ink-secondary truncate">
-                    {task.caption}
+                <button
+                  type="button"
+                  onClick={() => navigate(task.to)}
+                  className={`sv-task-card w-full ${task.cardClass}`}
+                >
+                  <span className={`sv-task-icon ${task.iconClass}`}>
+                    {task.icon}
                   </span>
-                </div>
-              </button>
+                  <div className="flex flex-col gap-1 min-w-0 w-full">
+                    <span className="sv-h2 text-ink">{task.label}</span>
+                    <span className="sv-label text-ink-secondary truncate">
+                      {task.caption}
+                    </span>
+                  </div>
+                </button>
+              </motion.div>
             ))}
           </div>
         </section>
 
         {/* Deals For You (Horizontal Snap-Scroll) */}
-        <section aria-label="Deals For You" className="flex flex-col gap-4">
+        <motion.section
+          initial={fadeUpInitial}
+          animate={fadeUpAnimate}
+          transition={{ duration: 0.4, delay: 0.5 }}
+          aria-label="Deals For You"
+          className="flex flex-col gap-4"
+        >
           <div className="flex items-center justify-between gap-3">
             <h2 className="sv-h2 text-ink">Deals For You</h2>
             <Button
@@ -437,7 +473,7 @@ export function DashboardPage() {
               </div>
             </div>
           )}
-        </section>
+        </motion.section>
 
         {/* Recent History Table (Desktop) & Stacked Cards (Mobile) */}
         <section aria-label="Recent History" className="flex flex-col gap-4">
