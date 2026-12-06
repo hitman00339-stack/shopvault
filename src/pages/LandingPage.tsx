@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Moon, Sun } from 'lucide-react';
+import { ChevronRight, Lock, Moon, Search, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import { Button, Card, EmptyState, Skeleton, Toast } from '../components/ui';
 import type { Brand, Product } from '../data/products';
@@ -14,11 +14,19 @@ const BuyNowSheet = lazy(() =>
   })),
 );
 
+const LOCKED_PREVIEW_SLOTS = [
+  { id: 'slot-1', tag: 'AMZ', label: 'Audio & ANC Drop' },
+  { id: 'slot-2', tag: 'FLK', label: 'Creator Desk Gear' },
+  { id: 'slot-3', tag: 'AMZ', label: 'Fast Charging Tech' },
+  { id: 'slot-4', tag: 'FLK', label: 'Smart Accessories' },
+];
+
 export function LandingPage() {
   const { theme, toggle } = useTheme();
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -51,8 +59,27 @@ export function LandingPage() {
     [products],
   );
 
+  const filteredOffers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return liveOffers;
+    return liveOffers.filter((p) => {
+      const brand = (brandNameById.get(p.brandId) ?? '').toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sourcePlatform.toLowerCase().includes(q) ||
+        brand.includes(q)
+      );
+    });
+  }, [liveOffers, searchQuery, brandNameById]);
+
+  const handleHeroSearch = (e: FormEvent) => {
+    e.preventDefault();
+    const target = document.getElementById('live-offers');
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
-    <div className="min-h-dvh bg-canvas text-ink flex flex-col">
+    <div className="min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
       <header className="sv-glass sticky top-0 z-20 border-b border-line">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-4">
           <Link
@@ -62,14 +89,16 @@ export function LandingPage() {
             <span className="sv-avatar sv-avatar--sm shrink-0" aria-hidden="true">
               SV
             </span>
-            <span className="sv-h2 text-ink truncate">ShapVault</span>
+            <span className="sv-h2 text-ink truncate hidden min-[380px]:inline">
+              ShapVault
+            </span>
           </Link>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={toggle}
-              className="sv-icon-btn"
+              className="sv-icon-btn sv-btn-glass"
               aria-label={
                 theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'
               }
@@ -82,13 +111,13 @@ export function LandingPage() {
             </button>
 
             <Link to="/login" className="no-underline">
-              <Button variant="ghost" size="sm">
+              <Button variant="secondary" size="sm" className="sv-btn-glass">
                 Login
               </Button>
             </Link>
 
             <Link to="/signup" className="no-underline">
-              <Button variant="primary" size="sm">
+              <Button variant="primary" size="sm" className="sv-btn-lift">
                 Register Now →
               </Button>
             </Link>
@@ -96,67 +125,171 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10 flex flex-col gap-6 sm:gap-8">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10 flex flex-col gap-8 sm:gap-12">
+        {/* Hero Section */}
         <section
-          aria-label="Active Live Offers"
-          className="flex flex-col sm:flex-row sm:items-end justify-between gap-3"
+          aria-label="ShapVault hero"
+          className="sv-landing-hero sv-page-enter"
         >
-          <div className="flex flex-col gap-1 min-w-0">
-            <h1 className="sv-display text-ink">Active Live Offers</h1>
-            <p className="sv-body text-ink-secondary m-0">
-              Click any deal to register and claim instantly
-            </p>
-          </div>
+          <div className="sv-hero-glow-center" aria-hidden="true" />
 
-          <Link
-            to={isLoggedIn ? '/user/discover' : '/signup'}
-            className="sv-tap-link gap-1 sv-label font-semibold text-accent no-underline shrink-0 self-start sm:self-auto"
-          >
-            <span>View All</span>
-            <ChevronRight className="w-4 h-4" aria-hidden="true" />
-          </Link>
+          <div className="relative z-10 max-w-3xl mx-auto flex flex-col items-center text-center gap-6">
+            <div className="flex flex-col items-center gap-3">
+              <span className="sv-micro text-accent">
+                ESCROW-PROTECTED BRAND DROPS
+              </span>
+              <h1 className="sv-display text-ink">
+                Get paid to shop the brands you love.
+              </h1>
+              <p className="sv-body text-ink-secondary m-0 max-w-2xl">
+                Claim exclusive deals on Amazon and Flipkart. Submit your review, get verified, and earn your cashback.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleHeroSearch}
+              role="search"
+              aria-label="Search live deals"
+              className="sv-hero-search sv-glass"
+            >
+              <div className="sv-hero-search-input-wrap">
+                <Search
+                  className="w-5 h-5 text-ink-secondary shrink-0"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search headphones, keyboards, Amazon or Flipkart..."
+                  aria-label="Search deals"
+                  className="sv-hero-search-input"
+                />
+              </div>
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                className="sv-btn-lift rounded-full shrink-0 w-full sm:w-auto"
+              >
+                Search Deals
+              </Button>
+            </form>
+          </div>
         </section>
 
-        {loading ? (
-          <div
-            className="sv-product-grid"
-            aria-busy="true"
-            aria-label="Loading active live offers"
-          >
-            {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
-              <Card key={idx} className="flex flex-col gap-3">
-                <Skeleton variant="card" />
-                <Skeleton variant="heading" />
-                <Skeleton variant="pill" />
-              </Card>
-            ))}
+        {/* Active Live Offers */}
+        <section id="live-offers" className="flex flex-col gap-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="flex flex-col gap-1 min-w-0">
+              <h2 className="sv-h1 text-ink">Active Live Offers</h2>
+              <p className="sv-body text-ink-secondary m-0">
+                Click any deal to register and claim instantly
+              </p>
+            </div>
+
+            <Link
+              to={isLoggedIn ? '/user/discover' : '/signup'}
+              className="sv-tap-link gap-1 sv-label font-semibold text-accent no-underline shrink-0 self-start sm:self-auto"
+            >
+              <span>View All</span>
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </Link>
           </div>
-        ) : liveOffers.length === 0 ? (
-          <EmptyState
-            title="No active live offers right now"
-            description="Check back soon or create an account to get notified when new verified deals go live."
-            action={{
-              label: 'Register Now',
-              onClick: () => {
-                window.location.assign('/signup');
-              },
-            }}
-          />
-        ) : (
-          <section aria-label="Live offer catalog" className="sv-product-grid">
-            {liveOffers.map((product) => (
-              <PublicProductCard
-                key={product.id}
-                product={product}
-                brandLabel={brandNameById.get(product.brandId)}
-                onBuyNow={(p) => {
-                  setHasOpenedBuy(true);
-                  setBuyProduct(p);
-                }}
-              />
-            ))}
-          </section>
-        )}
+
+          {loading ? (
+            <div
+              className="sv-product-grid"
+              aria-busy="true"
+              aria-label="Loading active live offers"
+            >
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+                <Card key={idx} className="flex flex-col gap-3">
+                  <Skeleton variant="card" />
+                  <Skeleton variant="heading" />
+                  <Skeleton variant="pill" />
+                </Card>
+              ))}
+            </div>
+          ) : liveOffers.length === 0 ? (
+            /* Locked Preview Grid when DB has no active offers */
+            <div
+              className="sv-product-grid"
+              aria-label="Upcoming locked deals preview"
+            >
+              {LOCKED_PREVIEW_SLOTS.map((slot) => (
+                <Card
+                  key={slot.id}
+                  className="sv-product-card"
+                  media={
+                    <div className="sv-locked-preview-media">
+                      <div className="sv-brand-float">
+                        <span className="sv-public-badge">{slot.tag}</span>
+                      </div>
+                      <div className="sv-stock-float">
+                        <span className="sv-public-badge sv-public-badge--stock">
+                          Dropping soon
+                        </span>
+                      </div>
+                      <div className="sv-locked-preview-overlay">
+                        <span className="sv-locked-icon-circle" aria-hidden="true">
+                          <Lock className="w-4 h-4 sm:w-5 sm:h-5" />
+                        </span>
+                        <span className="sv-micro sm:sv-label font-medium text-ink">
+                          New deals dropping soon. Register to unlock.
+                        </span>
+                      </div>
+                    </div>
+                  }
+                >
+                  <div className="flex flex-col gap-2 flex-1">
+                    <h3 className="sv-product-title text-ink">{slot.label}</h3>
+                    <div
+                      className="flex items-center gap-2 pt-1"
+                      aria-hidden="true"
+                    >
+                      <span className="sv-locked-price-bar" />
+                    </div>
+                    <div className="mt-auto pt-2">
+                      <Link to="/signup" className="no-underline block w-full">
+                        <Button
+                          variant="primary"
+                          fullWidth
+                          className="sv-btn-lift"
+                        >
+                          Register to Unlock
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          ) : filteredOffers.length === 0 ? (
+            <EmptyState
+              title="No matching live offers"
+              description="Try another brand or product keyword to see available drops."
+              action={{
+                label: 'Show all offers',
+                onClick: () => setSearchQuery(''),
+              }}
+            />
+          ) : (
+            <div className="sv-product-grid">
+              {filteredOffers.map((product) => (
+                <PublicProductCard
+                  key={product.id}
+                  product={product}
+                  brandLabel={brandNameById.get(product.brandId)}
+                  onBuyNow={(p) => {
+                    setHasOpenedBuy(true);
+                    setBuyProduct(p);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </section>
       </main>
 
       {hasOpenedBuy && (
