@@ -32,37 +32,21 @@ export async function sendVoiceOtp(
   const client = await getOmniDimClient();
   const formattedNumber = normalizePhoneForVoice(phoneNumber);
   const rawAgentId = process.env.OMNIDIM_AGENT_ID;
-  const parsedAgentId = rawAgentId ? Number(rawAgentId) : 0;
-  const hasConfiguredAgent =
-    Boolean(rawAgentId) && Number.isFinite(parsedAgentId) && parsedAgentId > 0;
+  const agentId = rawAgentId ? Number(rawAgentId) : NaN;
 
-  if (!hasConfiguredAgent) {
-    console.warn(
-      '[voiceOtp] OMNIDIM_AGENT_ID is missing. Using placeholder agent_id=0. Create an agent in the OmniDimension dashboard and set OMNIDIM_AGENT_ID in server/.env to dispatch live voice calls.',
-    );
+  if (!rawAgentId || !Number.isFinite(agentId) || agentId <= 0) {
+    throw new Error('OMNIDIM_AGENT_ID is not configured with a valid agent ID.');
   }
 
-  const agentId = hasConfiguredAgent ? parsedAgentId : 0;
   const spokenOtp = otp.split('').join(' ');
 
-  try {
-    await client.calls.dispatch({
-      agent_id: agentId,
-      to_number: formattedNumber,
-      call_context: {
-        otp,
-        spoken_otp: spokenOtp,
-        message: `Your ShopVault verification code is ${spokenOtp}`,
-      },
-    });
-  } catch (err) {
-    if (!hasConfiguredAgent) {
-      console.warn(
-        `[voiceOtp] Placeholder dispatch skipped/failed for ${formattedNumber} (OTP: ${otp}):`,
-        err instanceof Error ? err.message : err,
-      );
-      return;
-    }
-    throw err;
-  }
+  await client.calls.dispatch({
+    agent_id: agentId,
+    to_number: formattedNumber,
+    call_context: {
+      otp,
+      spoken_otp: spokenOtp,
+      message: `Your ShopVault verification code is ${spokenOtp}`,
+    },
+  });
 }
