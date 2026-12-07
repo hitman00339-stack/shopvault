@@ -1,0 +1,627 @@
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Image as ImageIcon,
+  ShieldCheck,
+  Wallet,
+  XCircle,
+} from 'lucide-react';
+import { BottomSheet, Button, Chip, type ChipTone } from '../ui';
+import {
+  DEFAULT_PRODUCT_IMAGE,
+  type Brand,
+  type OrderSubmission,
+  type Product,
+  type TriplePayoutStatus,
+} from '../../data/products';
+import { deriveEscrowOrderState } from '../../lib/api';
+import {
+  calculateOrderFinances,
+  calculateReviewDaysLeft,
+  formatINR,
+  getReviewCountdownInfo,
+} from '../../lib/utils';
+
+export interface DealDetailModalProps {
+  open: boolean;
+  onClose: () => void;
+  order: OrderSubmission | null;
+  product?: Product;
+  brand?: Brand;
+  busyAction?: string | null;
+  onVerifyOrder: (
+    order: OrderSubmission,
+    decision: 'VERIFIED' | 'REJECTED',
+  ) => Promise<void> | void;
+  onApproveReview: (
+    order: OrderSubmission,
+    decision: 'APPROVED' | 'REJECTED',
+  ) => Promise<void> | void;
+  onUpdatePayoutStatus: (
+    order: OrderSubmission,
+    payload: {
+      sellerPaymentStatus?: TriplePayoutStatus;
+      userPayoutStatus?: TriplePayoutStatus;
+      mediatorPayoutStatus?: TriplePayoutStatus;
+    },
+  ) => Promise<void> | void;
+}
+
+function getReadableStateLabel(code: ReturnType<typeof deriveEscrowOrderState>['code']): string {
+  switch (code) {
+    case 'AWAITING_ADMIN':
+      return 'Pending Admin Verification';
+    case 'WAIT_15_DAYS':
+      return '15-Day Wait';
+    case 'PENDING_REVIEW':
+      return 'Pending Review';
+    case 'REVIEW_SUBMITTED':
+      return 'Review Submitted';
+    case 'REVIEW_APPROVED':
+      return 'Review Approved';
+    case 'REVIEW_REJECTED':
+      return 'Review Rejected';
+    case 'ADMIN_REJECTED':
+      return 'Rejected by Admin';
+    case 'REFUND_REQUESTED':
+      return 'Refund Requested';
+    case 'REFUND_APPROVED':
+      return 'Refund Approved';
+    case 'REFUND_REJECTED':
+      return 'Refund Rejected';
+  }
+}
+
+export function DealDetailModal({
+  open,
+  onClose,
+  order,
+  product,
+  brand,
+  busyAction,
+  onVerifyOrder,
+  onApproveReview,
+  onUpdatePayoutStatus,
+}: DealDetailModalProps) {
+  if (!order) {
+    return (
+      <div className="sv-command-modal">
+        <BottomSheet
+          open={false}
+          onClose={onClose}
+          title="Deal Command Center"
+          variant="modal"
+        >
+          {null}
+        </BottomSheet>
+      </div>
+    );
+  }
+
+  const orderRef = order.orderId || `#${order.id.slice(-6)}`;
+  const escrow = deriveEscrowOrderState(order);
+  const stateLabel = getReadableStateLabel(escrow.code);
+  const daysLeft = calculateReviewDaysLeft(order);
+  const reviewCountdown = getReviewCountdownInfo(order);
+  const finances = calculateOrderFinances(
+    order,
+    product,
+    order.mediatorCommission ?? 0,
+  );
+
+  const adminStatus = order.adminVerificationStatus ?? 'PENDING';
+  const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
+  const sellerPaid =
+    order.sellerPaymentStatus === 'PAID' || Boolean(order.amountReceived);
+  const userPaid =
+    order.userPayoutStatus === 'PAID' || order.payoutStatus === 'PAID_TO_USER';
+  const mediatorPaid =
+    order.mediatorPayoutStatus === 'PAID' ||
+    order.payoutStatus === 'COMMISSION_PAID';
+  const hasUnpaidSettlement = !sellerPaid || !userPaid || !mediatorPaid;
+
+  const customerName =
+    order.forUserName || order.reviewerProfileName || order.userEmail || 'Member';
+  const customerRole =
+    order.createdByRole === 'mediator' ? 'Mediator Order' : 'User';
+
+  const submittedFormatted = new Date(order.submittedAt).toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  // 4-step milestone status calculation
+  const isRejected = adminStatus === 'REJECTED';
+  const isVerified = adminStatus === 'VERIFIED';
+  const waitCompleted =
+    Boolean(order.finalReviewScreenshotUrl) || (isVerified && daysLeft <= 0);
+  const waitActive = isVerified && !order.finalReviewScreenshotUrl && daysLeft > 0;
+
+  type StepTone = 'done' | 'active' | 'danger' | 'pending';
+
+  const timelineSteps: Array<{
+    key: string;
+    title: string;
+    detail: string;
+    tone: StepTone;
+  }> = [
+    {
+      key: 'placed',
+      title: 'Order Placed',
+      detail: `${order.orderDate || 'Scheduled'} · Submitted ${submittedFormatted}`,
+      tone: 'done',
+    },
+    {
+      key: 'verified',
+      title: 'Admin Verified',
+      detail:
+        adminStatus === 'VERIFIED'
+          ? 'Approved by Admin'
+          : adminStatus === 'REJECTED'
+            ? order.mediatorVerification.note || 'Rejected by Admin'
+            : 'Awaiting Admin review of order proof',
+      tone:
+        adminStatus === 'VERIFIED'
+          ? 'done'
+          : adminStatus === 'REJECTED'
+            ? 'danger'
+            : 'active',
+    },
+    {
+      key: 'wait',
+      title: '15-Day Wait',
+      detail: isRejected
+        ? 'Halted after order rejection'
+        : waitCompleted
+          ? '15-day holding window elapsed'
+          : waitActive
+            ? `${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} Left for Review`
+            : daysLeft > 0
+              ? `${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} remaining from order date`
+              : 'Waiting period elapsed',
+      tone: isRejected
+        ? 'danger'
+        : waitCompleted
+          ? 'done'
+          : waitActive
+            ? 'active'
+            : 'pending',
+    },
+    {
+      key: 'review',
+      title: 'Review Submitted',
+      detail: order.finalReviewScreenshotUrl
+        ? reviewApproval === 'APPROVED'
+          ? 'Review screenshot verified & approved'
+          : reviewApproval === 'REJECTED'
+            ? 'Review screenshot rejected — re-upload needed'
+            : `Submitted ${order.reviewSubmittedAt ? new Date(order.reviewSubmittedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'recently'} · Awaiting approval`
+        : daysLeft <= 0 && !isRejected
+          ? 'Review Overdue — proof not yet uploaded'
+          : 'Awaiting final review screenshot',
+      tone: order.finalReviewScreenshotUrl
+        ? reviewApproval === 'APPROVED'
+          ? 'done'
+          : reviewApproval === 'REJECTED'
+            ? 'danger'
+            : 'active'
+        : daysLeft <= 0 && !isRejected
+          ? 'danger'
+          : 'pending',
+    },
+  ];
+
+  const stepIcon = (tone: StepTone) => {
+    if (tone === 'done') return <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />;
+    if (tone === 'danger') return <XCircle className="w-3.5 h-3.5" aria-hidden="true" />;
+    if (tone === 'active') return <Clock className="w-3.5 h-3.5" aria-hidden="true" />;
+    return <Clock className="w-3 h-3" aria-hidden="true" />;
+  };
+
+  const profitLabel =
+    finances.adminProfit >= 0
+      ? `+ ${formatINR(finances.adminProfit)}`
+      : formatINR(finances.adminProfit);
+
+  const payoutTone = (paid: boolean): ChipTone => (paid ? 'success' : 'warning');
+
+  return (
+    <div className="sv-command-modal">
+      <BottomSheet
+        open={open}
+        onClose={onClose}
+        title={`Order ${orderRef}`}
+        variant="modal"
+      >
+        <div className="flex flex-col gap-4">
+          {/* Header Meta Strip */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-line bg-canvas">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="sv-ledger-thumb">
+                <img
+                  src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
+                  alt={product?.name ?? 'Product thumbnail'}
+                />
+              </div>
+              <div className="flex flex-col min-w-0">
+                <span className="sv-body font-semibold text-ink truncate">
+                  {product?.name ?? 'Shop Product'}
+                </span>
+                <span className="sv-micro text-ink-secondary truncate">
+                  {brand?.name ?? product?.sourcePlatform?.toUpperCase() ?? 'Partner'} ·{' '}
+                  Order Date: {order.orderDate || '—'} ·{' '}
+                  {order.dealType === 'rating' ? 'Rating Deal' : 'Review Deal'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Chip tone={escrow.tone}>{stateLabel}</Chip>
+              {!order.finalReviewScreenshotUrl && (
+                <Chip tone={reviewCountdown.tone}>
+                  {reviewCountdown.label}
+                </Chip>
+              )}
+            </div>
+          </div>
+
+          {/* Parties Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-line bg-surface">
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="sv-micro text-ink-secondary">Customer &amp; Role</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="sv-body font-medium text-ink truncate">
+                  {customerName}
+                </span>
+                <Chip tone="neutral">{customerRole}</Chip>
+              </div>
+              {(order.userEmail || order.whatsappNumber) && (
+                <span className="sv-micro text-ink-secondary truncate">
+                  {[order.userEmail, order.whatsappNumber]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="sv-micro text-ink-secondary">Mediator &amp; Settlement Info</span>
+              <span className="sv-body font-medium text-ink truncate">
+                {order.mediatorName || 'Direct'}
+              </span>
+              {order.userBank?.accountNumber ? (
+                <span className="sv-micro text-ink-secondary truncate">
+                  {order.userBank.bankName || 'Bank'} · {order.userBank.accountNumber}{' '}
+                  {order.userBank.ifscCode ? `(${order.userBank.ifscCode})` : ''}
+                </span>
+              ) : (
+                <span className="sv-micro text-ink-tertiary">
+                  Bank details pending from user profile
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Visuals: Order Screenshot + Final Review Screenshot */}
+          <section aria-label="Order proof screenshots" className="flex flex-col gap-2">
+            <h3 className="sv-micro text-ink-secondary">Proof Screenshots</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Order Screenshot */}
+              {order.screenshotUrl ? (
+                <a
+                  href={order.screenshotUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="sv-proof-frame sv-proof-frame--link"
+                >
+                  <img
+                    src={order.screenshotUrl}
+                    alt={`Order ${orderRef} purchase proof`}
+                    className="sv-proof-img"
+                  />
+                  <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
+                    <span className="sv-label font-medium text-ink">
+                      Order Screenshot
+                    </span>
+                    <span className="inline-flex items-center gap-1 sv-micro text-accent">
+                      Open Full Image
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                  </div>
+                </a>
+              ) : (
+                <div className="sv-proof-frame items-center justify-center p-6 text-center gap-2">
+                  <ImageIcon className="w-6 h-6 text-ink-tertiary" aria-hidden="true" />
+                  <span className="sv-label text-ink-secondary">
+                    No order screenshot attached
+                  </span>
+                </div>
+              )}
+
+              {/* Final Review Screenshot */}
+              {order.finalReviewScreenshotUrl ? (
+                <div className="sv-proof-frame sv-proof-frame--link">
+                  <a
+                    href={order.finalReviewScreenshotUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block"
+                  >
+                    <img
+                      src={order.finalReviewScreenshotUrl}
+                      alt={`Order ${orderRef} final review proof`}
+                      className="sv-proof-img"
+                    />
+                  </a>
+                  <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
+                    <span className="sv-label font-medium text-ink">
+                      Final Review Screenshot
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {order.reviewLink && (
+                        <a
+                          href={order.reviewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="sv-micro text-info inline-flex items-center gap-1"
+                        >
+                          Review Link
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      )}
+                      <a
+                        href={order.finalReviewScreenshotUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sv-micro text-accent inline-flex items-center gap-1"
+                      >
+                        Open
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="sv-proof-frame items-center justify-center p-6 text-center gap-2">
+                  {daysLeft <= 0 && !isRejected ? (
+                    <AlertTriangle className="w-6 h-6 text-danger" aria-hidden="true" />
+                  ) : (
+                    <Clock className="w-6 h-6 text-ink-tertiary" aria-hidden="true" />
+                  )}
+                  <span className="sv-label text-ink-secondary">
+                    Final review screenshot not submitted
+                  </span>
+                  <Chip tone={reviewCountdown.tone}>{reviewCountdown.label}</Chip>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Financials Breakdown Grid */}
+          <section aria-label="Financial breakdown" className="flex flex-col gap-2">
+            <h3 className="sv-micro text-ink-secondary">Financial Breakdown</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                <span className="sv-micro text-ink-secondary">Order Amount</span>
+                <span className="sv-h2 font-bold text-ink tabular-nums">
+                  {formatINR(order.orderAmount)}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="sv-micro text-ink-secondary">Seller Paid</span>
+                  <Chip tone={payoutTone(sellerPaid)}>
+                    {sellerPaid ? 'Paid' : 'Due'}
+                  </Chip>
+                </div>
+                <span className="sv-body font-semibold text-ink tabular-nums">
+                  {formatINR(finances.sellerPaysAdmin)}
+                </span>
+                {finances.dealFee > 0 && (
+                  <span className="sv-micro text-success tabular-nums">
+                    + {formatINR(finances.dealFee)} Fee
+                  </span>
+                )}
+              </div>
+
+              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="sv-micro text-ink-secondary">User Payout</span>
+                  <Chip tone={payoutTone(userPaid)}>
+                    {userPaid ? 'Paid' : 'Unpaid'}
+                  </Chip>
+                </div>
+                <span className="sv-body font-semibold text-ink tabular-nums">
+                  {formatINR(finances.userPayout)}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="sv-micro text-ink-secondary">Mediator</span>
+                  <Chip tone={payoutTone(mediatorPaid)}>
+                    {mediatorPaid ? 'Paid' : 'Unpaid'}
+                  </Chip>
+                </div>
+                <span className="sv-body font-semibold text-ink tabular-nums">
+                  {formatINR(finances.mediatorPayout)}
+                </span>
+              </div>
+
+              <div className="col-span-2 sm:col-span-1 p-3 rounded-lg border border-line bg-accent-soft/40 flex flex-col justify-between gap-1">
+                <span className="sv-micro text-ink-secondary">Admin Profit</span>
+                <span
+                  className={`sv-h2 font-bold tabular-nums ${
+                    finances.adminProfit < 0 ? 'text-danger' : 'text-success'
+                  }`}
+                >
+                  {profitLabel}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Vertical Milestone Timeline */}
+          <section
+            aria-label="Order progression timeline"
+            className="p-3 sm:p-4 rounded-lg border border-line bg-surface flex flex-col gap-3"
+          >
+            <h3 className="sv-micro text-ink-secondary">Deal Progression</h3>
+            <div className="sv-timeline">
+              {timelineSteps.map((step) => (
+                <div key={step.key} className="sv-timeline-step">
+                  <div className="sv-timeline-rail">
+                    <span
+                      className={`sv-timeline-dot ${
+                        step.tone === 'done'
+                          ? 'sv-timeline-dot--done'
+                          : step.tone === 'active'
+                            ? 'sv-timeline-dot--active'
+                            : step.tone === 'danger'
+                              ? 'sv-timeline-dot--danger'
+                              : ''
+                      }`.trim()}
+                    >
+                      {stepIcon(step.tone)}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <span className="sv-label font-semibold text-ink">
+                      {step.title}
+                    </span>
+                    <span className="sv-micro text-ink-secondary">
+                      {step.detail}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Quick Command Center Actions */}
+          <section
+            aria-label="Quick order actions"
+            className="flex flex-col gap-3 pt-3 border-t border-line"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* Verification & Review Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                {adminStatus === 'PENDING' && (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={busyAction === 'verify'}
+                      leftIcon={<ShieldCheck className="w-4 h-4" />}
+                      onClick={() => onVerifyOrder(order, 'VERIFIED')}
+                    >
+                      Verify Order
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      loading={busyAction === 'reject-order'}
+                      onClick={() => onVerifyOrder(order, 'REJECTED')}
+                    >
+                      Reject Order
+                    </Button>
+                  </>
+                )}
+
+                {order.finalReviewScreenshotUrl &&
+                  reviewApproval !== 'APPROVED' && (
+                    <>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={busyAction === 'approve-review'}
+                        leftIcon={<Check className="w-4 h-4" />}
+                        onClick={() => onApproveReview(order, 'APPROVED')}
+                      >
+                        Approve Review
+                      </Button>
+                      {reviewApproval !== 'REJECTED' && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={busyAction === 'reject-review'}
+                          className="text-danger"
+                          onClick={() => onApproveReview(order, 'REJECTED')}
+                        >
+                          Reject Review
+                        </Button>
+                      )}
+                    </>
+                  )}
+              </div>
+
+              {/* Settlement / Payout Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={sellerPaid ? 'secondary' : 'ghost'}
+                  size="sm"
+                  loading={busyAction === 'sellerPaymentStatus'}
+                  onClick={() =>
+                    onUpdatePayoutStatus(order, {
+                      sellerPaymentStatus: sellerPaid ? 'UNPAID' : 'PAID',
+                    })
+                  }
+                >
+                  {sellerPaid ? 'Seller Paid ✓' : 'Seller Paid'}
+                </Button>
+                <Button
+                  variant={userPaid ? 'secondary' : 'ghost'}
+                  size="sm"
+                  loading={busyAction === 'userPayoutStatus'}
+                  onClick={() =>
+                    onUpdatePayoutStatus(order, {
+                      userPayoutStatus: userPaid ? 'UNPAID' : 'PAID',
+                    })
+                  }
+                >
+                  {userPaid ? 'User Paid ✓' : 'User Paid'}
+                </Button>
+                <Button
+                  variant={mediatorPaid ? 'secondary' : 'ghost'}
+                  size="sm"
+                  loading={busyAction === 'mediatorPayoutStatus'}
+                  onClick={() =>
+                    onUpdatePayoutStatus(order, {
+                      mediatorPayoutStatus: mediatorPaid ? 'UNPAID' : 'PAID',
+                    })
+                  }
+                >
+                  {mediatorPaid ? 'Mediator Paid ✓' : 'Mediator Paid'}
+                </Button>
+                {hasUnpaidSettlement && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={busyAction === 'mark-all-paid'}
+                    leftIcon={<Wallet className="w-4 h-4" />}
+                    onClick={() =>
+                      onUpdatePayoutStatus(order, {
+                        sellerPaymentStatus: 'PAID',
+                        userPayoutStatus: 'PAID',
+                        mediatorPayoutStatus: 'PAID',
+                      })
+                    }
+                  >
+                    Mark as Paid
+                  </Button>
+                )}
+              </div>
+            </div>
+          </section>
+        </div>
+      </BottomSheet>
+    </div>
+  );
+}

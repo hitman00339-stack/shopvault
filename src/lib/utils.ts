@@ -108,3 +108,102 @@ export function getCommissionRefundDisplay(
       dealFee > 0 ? `Get ${formatINR(netRefund)} Refund` : 'Get Full Refund',
   };
 }
+
+export interface ReviewCountdownInfo {
+  daysLeft: number;
+  isSubmitted: boolean;
+  tone: 'warning' | 'danger' | 'success' | 'info' | 'neutral';
+  label: string;
+}
+
+/**
+ * Calculates days remaining in the 15-day review hold period using orderDate,
+ * falling back to submittedAt when orderDate is unavailable.
+ */
+export function calculateReviewDaysLeft(order: {
+  orderDate?: string;
+  submittedAt: string;
+}): number {
+  const parsedOrderMs = order.orderDate
+    ? new Date(order.orderDate).getTime()
+    : NaN;
+  const baseMs = Number.isFinite(parsedOrderMs)
+    ? parsedOrderMs
+    : new Date(order.submittedAt).getTime();
+  return Math.ceil(
+    (baseMs + 15 * 24 * 60 * 60 * 1000 - Date.now()) / (1000 * 60 * 60 * 24),
+  );
+}
+
+/**
+ * Returns the semantic chip tone and label for an order's 15-day review countdown.
+ */
+export function getReviewCountdownInfo(order: {
+  orderDate?: string;
+  submittedAt: string;
+  finalReviewScreenshotUrl?: string;
+  reviewApprovalStatus?: string;
+  adminVerificationStatus?: string;
+  refundStatus?: string;
+}): ReviewCountdownInfo {
+  const daysLeft = calculateReviewDaysLeft(order);
+
+  if (order.finalReviewScreenshotUrl) {
+    if (order.reviewApprovalStatus === 'APPROVED') {
+      return {
+        daysLeft: 0,
+        isSubmitted: true,
+        tone: 'success',
+        label: 'Review Approved',
+      };
+    }
+    if (order.reviewApprovalStatus === 'REJECTED') {
+      return {
+        daysLeft: 0,
+        isSubmitted: true,
+        tone: 'danger',
+        label: 'Review Rejected',
+      };
+    }
+    return {
+      daysLeft: 0,
+      isSubmitted: true,
+      tone: 'info',
+      label: 'Review Submitted',
+    };
+  }
+
+  if (
+    order.adminVerificationStatus === 'REJECTED' ||
+    order.refundStatus === 'APPROVED' ||
+    order.refundStatus === 'REQUESTED'
+  ) {
+    return {
+      daysLeft,
+      isSubmitted: false,
+      tone: 'neutral',
+      label:
+        order.refundStatus === 'REQUESTED'
+          ? 'Refund Requested'
+          : order.refundStatus === 'APPROVED'
+            ? 'Refunded'
+            : 'Closed',
+    };
+  }
+
+  if (daysLeft > 0) {
+    return {
+      daysLeft,
+      isSubmitted: false,
+      tone: 'warning',
+      label: `${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} Left for Review`,
+    };
+  }
+
+  return {
+    daysLeft,
+    isSubmitted: false,
+    tone: 'danger',
+    label: 'Review Overdue',
+  };
+}
