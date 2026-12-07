@@ -184,8 +184,7 @@ router.post(
       const userEmail = (body.userEmail ?? '').trim();
       const forUserName = (body.forUserName ?? '').trim();
       const forUserPhone = (body.forUserPhone ?? '').trim();
-      const reviewerProfileName =
-        (body.reviewerProfileName ?? '').trim() || forUserName;
+      const reviewerProfileName = (body.reviewerProfileName ?? '').trim();
       const whatsappNumber =
         (body.whatsappNumber ?? '').trim() || forUserPhone;
       const orderDate = (body.orderDate ?? '').trim();
@@ -195,6 +194,11 @@ router.post(
         (body.mediatorName ?? '').trim() ||
         (isMediatorOrder ? req.user.name : '');
       const userReviewText = (body.userReviewText ?? '').trim();
+
+      if (!reviewerProfileName || reviewerProfileName.length < 2) {
+        res.status(400).json({ error: 'Reviewer profile name is required.' });
+        return;
+      }
 
       if (
         !productId ||
@@ -208,14 +212,14 @@ router.post(
       }
 
       if (isMediatorOrder) {
-        if (!forUserName || !forUserPhone) {
+        if (!forUserPhone) {
           res.status(400).json({
-            error: 'User Name and User Phone Number are required for mediator orders.',
+            error: 'User Phone Number is required for mediator orders.',
           });
           return;
         }
       } else {
-        if (!rawOrderId || !userEmail || !reviewerProfileName || !whatsappNumber) {
+        if (!rawOrderId || !userEmail || !whatsappNumber) {
           res.status(400).json({ error: 'All required order fields must be provided.' });
           return;
         }

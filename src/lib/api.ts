@@ -293,7 +293,7 @@ export async function sendOtp(input: {
   method: 'email' | 'voice';
   name?: string;
   role?: 'user' | 'mediator';
-  type: 'signup' | 'login';
+  type: 'signup' | 'login' | 'reset';
 }): Promise<{ ok: boolean; method: 'email' | 'voice'; message: string }> {
   return apiClient<{ ok: boolean; method: 'email' | 'voice'; message: string }>(
     '/api/auth/send-otp',

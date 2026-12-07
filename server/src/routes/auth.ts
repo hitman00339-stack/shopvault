@@ -56,14 +56,15 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
       method?: 'email' | 'voice';
       name?: string;
       role?: string;
-      type?: 'signup' | 'login';
+      type?: 'signup' | 'login' | 'reset';
     };
 
     const cleanEmail = (email ?? '').trim().toLowerCase();
     const cleanPhone = (phone ?? '').trim();
     const cleanName = (name ?? '').trim();
     const otpMethod = method === 'voice' ? 'voice' : 'email';
-    const flowType = type === 'signup' ? 'signup' : 'login';
+    const flowType: 'signup' | 'login' | 'reset' =
+      type === 'signup' ? 'signup' : type === 'reset' ? 'reset' : 'login';
     const requestedRole = role === 'mediator' ? 'mediator' : 'user';
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -413,19 +414,26 @@ router.post('/login-password', async (req, res: Response): Promise<void> => {
     const rawPassword = password ?? '';
 
     if (!cleanEmail || !rawPassword) {
-      res.status(401).json({ error: 'Invalid credentials' });
+      res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
 
     const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
-    if (!user || !user.password) {
-      res.status(401).json({ error: 'Invalid credentials' });
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    if (!user.password) {
+      res.status(401).json({
+        error: 'No password set for this account. Use Forgot Password to set one.',
+      });
       return;
     }
 
     const matches = await bcrypt.compare(rawPassword, user.password);
     if (!matches) {
-      res.status(401).json({ error: 'Invalid credentials' });
+      res.status(401).json({ error: 'Incorrect password.' });
       return;
     }
 

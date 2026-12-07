@@ -16,7 +16,7 @@ function getResendClient(): Resend {
 export async function sendEmailOtp(
   email: string,
   otp: string,
-  type: 'signup' | 'login' = 'login',
+  type: 'signup' | 'login' | 'reset' = 'login',
 ): Promise<void> {
   const resend = getResendClient();
   const fromEmail =
@@ -24,11 +24,15 @@ export async function sendEmailOtp(
   const heading =
     type === 'signup'
       ? 'Verify your ShopVault account'
-      : 'Your ShopVault sign-in code';
+      : type === 'reset'
+        ? 'Reset your ShopVault password'
+        : 'Your ShopVault sign-in code';
   const subtitle =
     type === 'signup'
       ? 'Enter the verification code below to finish creating your ShopVault account.'
-      : 'Use the one-time code below to sign in to your ShopVault workspace.';
+      : type === 'reset'
+        ? 'Enter the verification code below to reset your ShopVault password.'
+        : 'Use the one-time code below to sign in to your ShopVault workspace.';
 
   const html = `
     <div style="background-color:#f5f5f7;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1d1d1f;">

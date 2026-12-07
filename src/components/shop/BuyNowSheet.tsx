@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Eye,
   FileText,
   ImagePlus,
   Lock,
@@ -92,7 +93,6 @@ type TouchedState = {
   userEmail: boolean;
   reviewerProfileName: boolean;
   whatsappNumber: boolean;
-  forUserName: boolean;
   forUserPhone: boolean;
   orderId: boolean;
   orderDate: boolean;
@@ -106,7 +106,6 @@ const INITIAL_TOUCHED: TouchedState = {
   userEmail: false,
   reviewerProfileName: false,
   whatsappNumber: false,
-  forUserName: false,
   forUserPhone: false,
   orderId: false,
   orderDate: false,
@@ -157,7 +156,6 @@ export function BuyNowSheet({
   const [userEmail, setUserEmail] = useState('');
   const [reviewerProfileName, setReviewerProfileName] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
-  const [forUserName, setForUserName] = useState('');
   const [forUserPhone, setForUserPhone] = useState('');
   const [orderId, setOrderId] = useState('');
   const [orderDate, setOrderDate] = useState('');
@@ -241,7 +239,6 @@ export function BuyNowSheet({
         ? session.phone.replace(/\D/g, '').slice(-10)
         : '',
     );
-    setForUserName('');
     setForUserPhone('');
     setOrderId('');
     setOrderDate(new Date().toISOString().slice(0, 10));
@@ -362,10 +359,9 @@ export function BuyNowSheet({
   const emailValid = isMediator
     ? userEmail.trim().length === 0 || EMAIL_REGEX.test(userEmail.trim())
     : EMAIL_REGEX.test(userEmail.trim());
-  const forUserNameValid = !isMediator || forUserName.trim().length >= 2;
   const forUserPhoneValid =
     !isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanForUserPhoneDigits);
-  const reviewerValid = isMediator || reviewerProfileName.trim().length >= 2;
+  const reviewerValid = reviewerProfileName.trim().length >= 2;
   const phoneValid = isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
   const cleanOrderId = orderId.trim();
   const orderIdValid =
@@ -383,7 +379,6 @@ export function BuyNowSheet({
   const allFieldsValid =
     Boolean(activeProduct) &&
     emailValid &&
-    forUserNameValid &&
     forUserPhoneValid &&
     reviewerValid &&
     phoneValid &&
@@ -401,11 +396,6 @@ export function BuyNowSheet({
       ? 'Enter a valid email address.'
       : undefined;
 
-  const forUserNameError =
-    (touched.forUserName || submitAttempted) && !forUserNameValid
-      ? 'User Name is required (min 2 characters).'
-      : undefined;
-
   const forUserPhoneError =
     (touched.forUserPhone || submitAttempted) && !forUserPhoneValid
       ? 'Enter a valid 10-digit User Phone Number.'
@@ -413,7 +403,9 @@ export function BuyNowSheet({
 
   const reviewerError =
     (touched.reviewerProfileName || submitAttempted) && !reviewerValid
-      ? 'Reviewer profile name is required (min 2 characters).'
+      ? reviewerProfileName.trim().length === 0
+        ? 'Reviewer profile name is required.'
+        : 'Reviewer profile name must be at least 2 characters.'
       : undefined;
 
   const phoneError =
@@ -460,7 +452,6 @@ export function BuyNowSheet({
       userEmail: true,
       reviewerProfileName: true,
       whatsappNumber: true,
-      forUserName: true,
       forUserPhone: true,
       orderId: true,
       orderDate: true,
@@ -481,19 +472,14 @@ export function BuyNowSheet({
     if (userEmail.trim()) {
       formData.append('userEmail', userEmail.trim());
     }
+    formData.append('reviewerProfileName', reviewerProfileName.trim());
     if (isMediator) {
-      formData.append('forUserName', forUserName.trim());
       formData.append('forUserPhone', cleanForUserPhoneDigits);
-      formData.append(
-        'reviewerProfileName',
-        reviewerProfileName.trim() || forUserName.trim(),
-      );
       formData.append(
         'whatsappNumber',
         cleanPhoneDigits || cleanForUserPhoneDigits,
       );
     } else {
-      formData.append('reviewerProfileName', reviewerProfileName.trim());
       formData.append('whatsappNumber', cleanPhoneDigits);
     }
     formData.append('orderDate', orderDate);
@@ -671,70 +657,85 @@ export function BuyNowSheet({
               aria-readonly="true"
             />
 
-            {isMediator && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Top Row: Mandatory Reviewer Profile Name (+ User Phone for Mediators) */}
+            {isMediator ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Input
+                    type="text"
+                    label="Reviewer Profile Name *"
+                    value={reviewerProfileName}
+                    onChange={(e) => setReviewerProfileName(e.target.value)}
+                    onBlur={() => markTouched('reviewerProfileName')}
+                    placeholder="Amazon/Flipkart profile name"
+                    error={reviewerError}
+                    required
+                  />
+                  <Input
+                    type="tel"
+                    label="User Phone Number *"
+                    value={forUserPhone}
+                    onChange={(e) => setForUserPhone(e.target.value)}
+                    onBlur={() => markTouched('forUserPhone')}
+                    placeholder="10-digit mobile number"
+                    error={forUserPhoneError}
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Input
+                    type="email"
+                    label="User Email (Optional)"
+                    value={userEmail}
+                    onChange={(e) => setUserEmail(e.target.value)}
+                    onBlur={() => markTouched('userEmail')}
+                    placeholder="you@example.com"
+                    error={emailError}
+                  />
+                  <Input
+                    type="tel"
+                    label="WhatsApp Number (Optional)"
+                    value={whatsappNumber}
+                    onChange={(e) => setWhatsappNumber(e.target.value)}
+                    onBlur={() => markTouched('whatsappNumber')}
+                    placeholder="10-digit mobile number"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <Input
                   type="text"
-                  label="User Name *"
-                  value={forUserName}
-                  onChange={(e) => setForUserName(e.target.value)}
-                  onBlur={() => markTouched('forUserName')}
-                  placeholder="Full name of shopper"
-                  error={forUserNameError}
+                  label="Reviewer Profile Name *"
+                  value={reviewerProfileName}
+                  onChange={(e) => setReviewerProfileName(e.target.value)}
+                  onBlur={() => markTouched('reviewerProfileName')}
+                  placeholder="Amazon/Flipkart profile name"
+                  error={reviewerError}
+                  required
+                />
+                <Input
+                  type="email"
+                  label="User Email *"
+                  value={userEmail}
+                  onChange={(e) => setUserEmail(e.target.value)}
+                  onBlur={() => markTouched('userEmail')}
+                  placeholder="you@example.com"
+                  error={emailError}
                   required
                 />
                 <Input
                   type="tel"
-                  label="User Phone Number *"
-                  value={forUserPhone}
-                  onChange={(e) => setForUserPhone(e.target.value)}
-                  onBlur={() => markTouched('forUserPhone')}
+                  label="WhatsApp Number *"
+                  value={whatsappNumber}
+                  onChange={(e) => setWhatsappNumber(e.target.value)}
+                  onBlur={() => markTouched('whatsappNumber')}
                   placeholder="10-digit mobile number"
-                  error={forUserPhoneError}
+                  error={phoneError}
                   required
                 />
               </div>
             )}
-
-            {/* Grid Row 1 (3 Columns Desktop, Stacked Mobile) */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <Input
-                type="email"
-                label={isMediator ? 'User Email (Optional)' : 'User Email *'}
-                value={userEmail}
-                onChange={(e) => setUserEmail(e.target.value)}
-                onBlur={() => markTouched('userEmail')}
-                placeholder="you@example.com"
-                error={emailError}
-                required={!isMediator}
-              />
-              <Input
-                type="text"
-                label={
-                  isMediator
-                    ? 'Reviewer Profile Name (Optional)'
-                    : 'Reviewer Profile Name *'
-                }
-                value={reviewerProfileName}
-                onChange={(e) => setReviewerProfileName(e.target.value)}
-                onBlur={() => markTouched('reviewerProfileName')}
-                placeholder="Amazon/Flipkart profile name"
-                error={isMediator ? undefined : reviewerError}
-                required={!isMediator}
-              />
-              <Input
-                type="tel"
-                label={
-                  isMediator ? 'WhatsApp Number (Optional)' : 'WhatsApp Number *'
-                }
-                value={whatsappNumber}
-                onChange={(e) => setWhatsappNumber(e.target.value)}
-                onBlur={() => markTouched('whatsappNumber')}
-                placeholder="10-digit mobile number"
-                error={isMediator ? undefined : phoneError}
-                required={!isMediator}
-              />
-            </div>
 
             {/* Grid Row 2 (3 Columns Desktop, Stacked Mobile) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -869,21 +870,21 @@ export function BuyNowSheet({
               )}
             </div>
 
-            {/* Order Screenshot Upload + View Sample */}
+            {/* Order Screenshot Upload + View Sample Pill */}
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="sv-label text-ink">
                   Order Screenshot (Desktop or Full screen only) *
                 </span>
-                <Button
+                <button
                   ref={sampleBtnRef}
                   type="button"
-                  variant="ghost"
-                  size="sm"
                   onClick={() => setSampleOpen(true)}
+                  className="sv-sample-pill"
                 >
-                  View Sample
-                </Button>
+                  <Eye className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>View Sample</span>
+                </button>
               </div>
 
               <input
