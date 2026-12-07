@@ -9,6 +9,7 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  Skeleton,
   Table,
   Toast,
   type TableColumn,
@@ -57,6 +58,7 @@ function formatTickingCountdown(deadlineIso: string, nowMs: number): string {
 
 export function OrdersPage() {
   const navigate = useNavigate();
+  const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -82,6 +84,7 @@ export function OrdersPage() {
       if (!active) return;
       setOrders(ords);
       setProducts(prods);
+      setLoading(false);
     });
     return () => {
       active = false;
@@ -336,7 +339,21 @@ export function OrdersPage() {
           </p>
         </header>
 
-        {orders.length === 0 ? (
+        {loading ? (
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+            aria-busy="true"
+            aria-label="Loading orders"
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <Card key={idx} className="flex flex-col gap-3">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
+          </div>
+        ) : orders.length === 0 ? (
           <EmptyState
             title="No orders submitted yet"
             description="Orders you submit through Buy Now within the 20-hour window will appear here."

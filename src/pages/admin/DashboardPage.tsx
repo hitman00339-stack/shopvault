@@ -17,6 +17,7 @@ import {
   Chip,
   EmptyState,
   Input,
+  Skeleton,
   Table,
   Toast,
   type TableColumn,
@@ -101,6 +102,7 @@ export function DashboardPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [loading, setLoading] = useState(true);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
@@ -133,6 +135,7 @@ export function DashboardPage() {
       setOrders(o);
       setMediators(m);
       setUsers(u);
+      setLoading(false);
     });
     return () => {
       active = false;
@@ -962,7 +965,22 @@ export function DashboardPage() {
           </div>
         </LayoutGroup>
 
-        {activeTab === 'Overview' && (
+        {loading && (
+          <div
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+            aria-busy="true"
+            aria-label="Loading dashboard metrics"
+          >
+            {[0, 1, 2].map((idx) => (
+              <Card key={idx} className="flex flex-col gap-3">
+                <Skeleton variant="text" />
+                <Skeleton variant="heading" />
+              </Card>
+            ))}
+          </div>
+        )}
+
+        {!loading && activeTab === 'Overview' && (
           <div className="sv-tab-panel flex flex-col gap-6">
             {/* 3 KPI Cards */}
             <section

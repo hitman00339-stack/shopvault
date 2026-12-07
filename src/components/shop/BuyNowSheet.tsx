@@ -525,7 +525,7 @@ export function BuyNowSheet({
           <form
             onSubmit={handleSubmit}
             noValidate
-            className="flex flex-col gap-5 pt-1"
+            className="sv-checkout-form flex flex-col gap-5 pt-1"
           >
             {!product && activeCatalog.length > 0 && (
               <div className="sv-input-wrap">

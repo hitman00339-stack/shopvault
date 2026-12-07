@@ -175,6 +175,14 @@
   .sv-btn--primary:hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--accent) 86%, var(--ink));
     box-shadow: inset 0 var(--hairline) 0 rgba(255, 255, 255, 0.18);
+    transform: scale(1.02);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sv-btn--primary:hover:not(:disabled),
+  .sv-btn:active:not(:disabled) {
+    transform: none;
   }
 }
 
@@ -331,7 +339,7 @@
 }
 
 .sv-input-box:has(.sv-input:focus-visible) {
-  outline: var(--focus-width) solid var(--focus-ring-accent);
+  outline: var(--focus-width) solid var(--accent);
   outline-offset: var(--focus-offset);
 }
 
@@ -879,11 +887,17 @@
   width: 100%;
   max-height: 85dvh;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   border-top-left-radius: var(--r-lg);
   border-top-right-radius: var(--r-lg);
   border-top: var(--hairline) solid var(--line);
   box-shadow: var(--elev-3);
   padding: var(--space-12) var(--space-24) calc(var(--space-24) + env(safe-area-inset-bottom));
+}
+
+.sv-sheet-panel::-webkit-scrollbar {
+  display: none;
 }
 
 .sv-sheet-handle {

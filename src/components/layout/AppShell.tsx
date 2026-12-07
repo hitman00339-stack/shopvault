@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   Bell,
   Briefcase,
@@ -224,6 +225,7 @@ export interface AppShellProps {
 export function AppShell({ variant, children }: AppShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
+  const shouldReduceMotion = useReducedMotion();
   const { user: session, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -556,14 +558,19 @@ export function AppShell({ variant, children }: AppShellProps) {
 
         {/* Page Content */}
         <main className="sv-main">
-          <div
+          <motion.div
             key={location.pathname}
+            initial={
+              shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }
+            }
+            animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: [0.2, 0.8, 0.2, 1] }}
             className={`sv-main-inner sv-page-enter ${
               variant === 'user' ? 'sv-main-inner--user' : ''
             }`.trim()}
           >
             {children}
-          </div>
+          </motion.div>
         </main>
       </div>
 

@@ -159,7 +159,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       'Order Amount',
       'Product Name',
       'Reviewer Name',
-      "Commission (Admin's cut)",
+      'Commission',
       'Review Link',
       'Seller Payment Status',
     ];

@@ -633,6 +633,7 @@
 
 .sv-timeline-dot--resolved {
   background-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .sv-timeline-dot--open {
@@ -1225,7 +1226,9 @@
   min-height: var(--tap-mobile);
   padding: var(--space-8) var(--space-16);
   border-radius: var(--r-full);
-  background-color: var(--surface);
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
   color: var(--ink);
   border: var(--hairline) solid var(--line);
   box-shadow: var(--elev-1);
@@ -1250,15 +1253,15 @@
 
 @media (hover: hover) {
   .sv-category-pill:hover {
-    border-color: var(--accent);
+    border-color: var(--ink);
     transform: translateY(calc(var(--hairline) * -1));
   }
 }
 
 .sv-category-pill--active {
-  background-color: var(--accent);
-  color: var(--on-accent);
-  border-color: var(--accent);
+  background-color: var(--ink);
+  color: var(--canvas);
+  border-color: var(--ink);
   font-weight: 600;
 }
 

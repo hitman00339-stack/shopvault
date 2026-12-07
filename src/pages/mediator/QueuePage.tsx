@@ -17,6 +17,7 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  Skeleton,
   Table,
   Toast,
   type TableColumn,
@@ -72,6 +73,7 @@ export function QueuePage() {
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
   const currentMediator = loadSession();
+  const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<OrderSubmission | null>(
@@ -99,6 +101,7 @@ export function QueuePage() {
       if (!active) return;
       setOrders(ords);
       setProducts(prods);
+      setLoading(false);
     });
     return () => {
       active = false;
@@ -417,7 +420,21 @@ export function QueuePage() {
           transition={{ duration: 0.4, delay: 0.35 }}
           aria-label="Assigned verification queue"
         >
-          {assignedOrders.length === 0 ? (
+          {loading ? (
+            <div
+              className="grid grid-cols-1 md:grid-cols-2 gap-4"
+              aria-busy="true"
+              aria-label="Loading verification queue"
+            >
+              {[0, 1, 2, 3].map((idx) => (
+                <Card key={idx} className="flex flex-col gap-3">
+                  <Skeleton variant="heading" />
+                  <Skeleton variant="text" />
+                  <Skeleton variant="pill" />
+                </Card>
+              ))}
+            </div>
+          ) : assignedOrders.length === 0 ? (
             <EmptyState
               title="No active orders assigned"
               description={`Orders placed for users or assigned to ${currentMediator?.name ?? 'your account'} will appear here.`}
