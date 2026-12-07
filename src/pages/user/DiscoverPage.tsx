@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Bookmark,
@@ -41,6 +42,8 @@ import {
   recordRecentProductId,
   toggleSavedProductId,
 } from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
+import { useDebounce } from '../../lib/useDebounce';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -82,17 +85,28 @@ export interface DiscoverPageProps {
 
 export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
-  const [loading, setLoading] = useState(true);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [savedIds, setSavedIds] = useState<string[]>(() =>
     loadSavedProductIds(),
   );
   const [recentIds, setRecentIds] = useState<string[]>(() =>
     loadRecentProductIds(),
   );
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
+
+  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+    queryKey: queryKeys.userOrders,
+    queryFn: fetchUserOrders,
+  });
+
+  const loading = productsLoading || ordersLoading;
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebounce(query, 300);
   const [selectedCategory, setSelectedCategory] =
     useState<DealCategoryFilter>('ALL');
   const [activeCategory, setActiveCategory] = useState<StoreCategory>('All');
@@ -108,22 +122,6 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const locationBtnRef = useRef<HTMLButtonElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetchProducts().catch(() => []),
-      fetchUserOrders().catch(() => []),
-    ]).then(([prods, ords]) => {
-      if (!active) return;
-      setProducts(prods);
-      setOrders(ords);
-      setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const orderedProductIds = useMemo(
     () => new Set(orders.map((o) => o.productId)),
     [orders],
@@ -135,7 +133,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   );
 
   const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return visibleCatalog.filter((p) => {
       if (
         selectedCategory !== 'ALL' &&
@@ -174,7 +172,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         p.sourcePlatform.toLowerCase().includes(q)
       );
     });
-  }, [visibleCatalog, selectedCategory, activeCategory, activeFilter, query]);
+  }, [visibleCatalog, selectedCategory, activeCategory, activeFilter, debouncedQuery]);
 
   const indexedRows = useMemo(
     () => filteredProducts.map((product, index) => ({ product, index: index + 1 })),
@@ -583,7 +581,12 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                               #{index}
                             </span>
                             <div className="sv-table-thumb">
-                              <img src={product.imageUrl} alt={product.name} />
+                              <img
+                                src={product.imageUrl}
+                                alt={product.name}
+                                loading="lazy"
+                                decoding="async"
+                              />
                             </div>
                             <div className="flex-1 min-w-0 flex flex-col gap-1">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -829,10 +832,16 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             product={buyProduct}
             onClose={() => setBuyProduct(null)}
             onSubmitted={(order, message) => {
-              setOrders((prev) => [order, ...prev]);
-              fetchUserOrders()
-                .then(setOrders)
-                .catch(() => {});
+              queryClient.setQueryData<OrderSubmission[]>(
+                queryKeys.userOrders,
+                (prev = []) => [
+                  order,
+                  ...prev.filter((o) => o.id !== order.id),
+                ],
+              );
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.userOrders,
+              });
               setToast(message);
             }}
           />

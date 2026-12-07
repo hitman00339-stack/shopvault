@@ -12,6 +12,7 @@ import {
   saveSession,
   type AuthSession,
 } from '../lib/api';
+import { queryClient } from '../lib/queryClient';
 import {
   apiClient,
   ApiHttpError,
@@ -45,11 +46,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUserState(session);
     if (session) {
       saveSession(session);
+    } else {
+      queryClient.clear();
     }
   }, []);
 
   const logout = useCallback(() => {
     clearSession();
+    queryClient.clear();
     setUserState(null);
   }, []);
 

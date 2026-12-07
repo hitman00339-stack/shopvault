@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Clock,
@@ -22,9 +23,7 @@ import {
 import type { DealStatus } from '../../data/deals';
 import {
   DEFAULT_PRODUCT_IMAGE,
-  type Brand,
   type OrderSubmission,
-  type Product,
   type TriplePayoutStatus,
 } from '../../data/products';
 import {
@@ -36,6 +35,8 @@ import {
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
 } from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
+import { useDebounce } from '../../lib/useDebounce';
 import {
   calculateOrderFinances,
   calculateReviewDaysLeft,
@@ -100,39 +101,32 @@ function getReadableStateLabel(
 }
 
 export function AdminDealsPage() {
+  const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const debouncedQuery = useDebounce(query, 300);
 
-  const [orders, setOrders] = useState<OrderSubmission[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [brands, setBrands] = useState<Brand[]>([]);
+  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+    queryKey: queryKeys.adminOrders,
+    queryFn: fetchAllOrders,
+  });
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
+
+  const { data: brands = [], isLoading: brandsLoading } = useQuery({
+    queryKey: queryKeys.brands,
+    queryFn: fetchBrands,
+  });
+
+  const loading = ordersLoading || productsLoading || brandsLoading;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    Promise.all([
-      fetchAllOrders().catch(() => []),
-      fetchProducts().catch(() => []),
-      fetchBrands().catch(() => []),
-    ])
-      .then(([orderList, productList, brandList]) => {
-        if (!active) return;
-        setOrders(orderList);
-        setProducts(productList);
-        setBrands(brandList);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   const productById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -144,18 +138,33 @@ export function AdminDealsPage() {
     [brands],
   );
 
-  const replaceOrderInState = (updated: OrderSubmission) => {
-    setOrders((prev) =>
-      prev.map((item) =>
-        item.id === updated.id
-          ? {
-              ...item,
-              ...updated,
-              userBank: updated.userBank ?? item.userBank,
-              product: updated.product ?? item.product,
-            }
-          : item,
-      ),
+  const replaceOrderInCache = (updated: OrderSubmission) => {
+    queryClient.setQueryData<OrderSubmission[]>(
+      queryKeys.adminOrders,
+      (prev = []) =>
+        prev.map((item) =>
+          item.id === updated.id
+            ? {
+                ...item,
+                ...updated,
+                userBank: updated.userBank ?? item.userBank,
+                product: updated.product ?? item.product,
+              }
+            : item,
+        ),
+    );
+  };
+
+  const patchOrderInCache = (
+    orderId: string,
+    patch: Partial<OrderSubmission>,
+  ) => {
+    queryClient.setQueryData<OrderSubmission[]>(
+      queryKeys.adminOrders,
+      (prev = []) =>
+        prev.map((item) =>
+          item.id === orderId ? { ...item, ...patch } : item,
+        ),
     );
   };
 
@@ -209,7 +218,7 @@ export function AdminDealsPage() {
   }, [orders, productById, brandById]);
 
   const filteredRows = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return enrichedOrders.filter((entry) => {
       if (statusFilter !== 'All' && entry.dealStatus !== statusFilter) {
         return false;
@@ -224,7 +233,7 @@ export function AdminDealsPage() {
         (entry.order.mediatorName || '').toLowerCase().includes(q)
       );
     });
-  }, [enrichedOrders, statusFilter, query]);
+  }, [enrichedOrders, statusFilter, debouncedQuery]);
 
   const summary = useMemo(() => {
     let pendingVerify = 0;
@@ -270,51 +279,168 @@ export function AdminDealsPage() {
     [filteredRows],
   );
 
-  const handleVerifyOrder = async (
-    order: OrderSubmission,
-    decision: 'VERIFIED' | 'REJECTED',
-  ) => {
-    setBusyAction(decision === 'VERIFIED' ? 'verify' : 'reject-order');
-    try {
-      const updated = await updateOrderFinancials(order.id, {
+  const verifyMutation = useMutation({
+    mutationFn: ({
+      order,
+      decision,
+    }: {
+      order: OrderSubmission;
+      decision: 'VERIFIED' | 'REJECTED';
+    }) =>
+      updateOrderFinancials(order.id, {
         adminVerificationStatus: decision,
+      }),
+    onMutate: async ({ order, decision }) => {
+      setBusyAction(decision === 'VERIFIED' ? 'verify' : 'reject-order');
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderInCache(order.id, {
+        adminVerificationStatus: decision,
+        status: decision === 'VERIFIED' ? 'approved' : 'rejected',
+        mediatorVerification: {
+          ...order.mediatorVerification,
+          status: decision === 'VERIFIED' ? 'verified' : 'rejected',
+        },
       });
-      replaceOrderInState(updated);
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, decision }) => {
+      replaceOrderInCache(updated);
+      setToastTone('success');
       setToast(
         decision === 'VERIFIED'
           ? `Order #${order.orderId || order.id.slice(-6)} verified.`
           : `Order #${order.orderId || order.id.slice(-6)} rejected.`,
       );
-    } catch (err) {
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
       setToast(err instanceof Error ? err.message : 'Failed to verify order.');
-    } finally {
+    },
+    onSettled: () => {
       setBusyAction(null);
-    }
-  };
+    },
+  });
 
-  const handleApproveReview = async (
-    order: OrderSubmission,
-    decision: 'APPROVED' | 'REJECTED',
-  ) => {
-    setBusyAction(decision === 'APPROVED' ? 'approve-review' : 'reject-review');
-    try {
-      const updated = await approveOrderReview(order.id, decision);
-      replaceOrderInState(updated);
+  const approveReviewMutation = useMutation({
+    mutationFn: ({
+      order,
+      decision,
+    }: {
+      order: OrderSubmission;
+      decision: 'APPROVED' | 'REJECTED';
+    }) => approveOrderReview(order.id, decision),
+    onMutate: async ({ order, decision }) => {
+      setBusyAction(decision === 'APPROVED' ? 'approve-review' : 'reject-review');
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderInCache(order.id, {
+        reviewApprovalStatus: decision,
+        status: decision === 'APPROVED' ? 'approved' : 'rejected',
+      });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, decision }) => {
+      replaceOrderInCache(updated);
+      setToastTone('success');
       setToast(
         decision === 'APPROVED'
           ? `Review approved for #${order.orderId || order.id.slice(-6)}.`
           : `Review rejected for #${order.orderId || order.id.slice(-6)}.`,
       );
-    } catch (err) {
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to update review status.',
       );
-    } finally {
+    },
+    onSettled: () => {
       setBusyAction(null);
-    }
+    },
+  });
+
+  const payoutMutation = useMutation({
+    mutationFn: ({
+      order,
+      payload,
+    }: {
+      order: OrderSubmission;
+      payload: {
+        sellerPaymentStatus?: TriplePayoutStatus;
+        userPayoutStatus?: TriplePayoutStatus;
+        mediatorPayoutStatus?: TriplePayoutStatus;
+      };
+    }) => updateOrderTriplePayoutStatus(order.id, payload),
+    onMutate: async ({ order, payload }) => {
+      const keys = Object.keys(payload);
+      setBusyAction(keys.length > 1 ? 'mark-all-paid' : keys[0] ?? 'payout');
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderInCache(order.id, {
+        ...payload,
+        ...(payload.sellerPaymentStatus
+          ? { amountReceived: payload.sellerPaymentStatus === 'PAID' }
+          : {}),
+        ...(payload.userPayoutStatus === 'PAID'
+          ? { payoutStatus: 'PAID_TO_USER' }
+          : payload.mediatorPayoutStatus === 'PAID'
+            ? { payoutStatus: 'COMMISSION_PAID' }
+            : {}),
+      });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, payload }) => {
+      replaceOrderInCache(updated);
+      const keys = Object.keys(payload);
+      setToastTone('success');
+      setToast(
+        keys.length > 1
+          ? `All payouts marked paid for #${order.orderId || order.id.slice(-6)}.`
+          : `Payout status updated for #${order.orderId || order.id.slice(-6)}.`,
+      );
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to update payout status.',
+      );
+    },
+    onSettled: () => {
+      setBusyAction(null);
+    },
+  });
+
+  const handleVerifyOrder = (
+    order: OrderSubmission,
+    decision: 'VERIFIED' | 'REJECTED',
+  ) => {
+    verifyMutation.mutate({ order, decision });
   };
 
-  const handleUpdatePayoutStatus = async (
+  const handleApproveReview = (
+    order: OrderSubmission,
+    decision: 'APPROVED' | 'REJECTED',
+  ) => {
+    approveReviewMutation.mutate({ order, decision });
+  };
+
+  const handleUpdatePayoutStatus = (
     order: OrderSubmission,
     payload: {
       sellerPaymentStatus?: TriplePayoutStatus;
@@ -322,23 +448,7 @@ export function AdminDealsPage() {
       mediatorPayoutStatus?: TriplePayoutStatus;
     },
   ) => {
-    const keys = Object.keys(payload);
-    setBusyAction(keys.length > 1 ? 'mark-all-paid' : keys[0] ?? 'payout');
-    try {
-      const updated = await updateOrderTriplePayoutStatus(order.id, payload);
-      replaceOrderInState(updated);
-      setToast(
-        keys.length > 1
-          ? `All payouts marked paid for #${order.orderId || order.id.slice(-6)}.`
-          : `Payout status updated for #${order.orderId || order.id.slice(-6)}.`,
-      );
-    } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to update payout status.',
-      );
-    } finally {
-      setBusyAction(null);
-    }
+    payoutMutation.mutate({ order, payload });
   };
 
   const handleRowKeyDown = (
@@ -558,6 +668,8 @@ export function AdminDealsPage() {
                         <img
                           src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                           alt={product?.name ?? 'Product'}
+                          loading="lazy"
+                          decoding="async"
                         />
                       </div>
                       <div className="flex flex-col min-w-0">
@@ -679,7 +791,11 @@ export function AdminDealsPage() {
         onUpdatePayoutStatus={handleUpdatePayoutStatus}
       />
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

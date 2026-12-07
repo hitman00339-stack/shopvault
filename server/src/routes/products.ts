@@ -44,6 +44,36 @@ function parseDealEndsAt(raw: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+const PUBLIC_PRODUCT_SELECT = {
+  id: true,
+  name: true,
+  imageUrl: true,
+  sourcePlatform: true,
+  sourceUrl: true,
+  available: true,
+  actualPrice: true,
+  offerPrice: true,
+  status: true,
+  isVisible: true,
+  dealEndsAt: true,
+  brandId: true,
+  dealType: true,
+  dealCategory: true,
+  reviewInstructions: true,
+  dealModel: true,
+  dealFee: true,
+  adminEarningType: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+const ADMIN_PRODUCT_SELECT = {
+  ...PUBLIC_PRODUCT_SELECT,
+  sellerCommission: true,
+  sellerDealAmount: true,
+  adminProfit: true,
+} as const;
+
 function serializeProduct(
   p: {
     id: string;
@@ -62,10 +92,10 @@ function serializeProduct(
     dealCategory: string;
     reviewInstructions: string;
     dealModel: string;
-    sellerCommission: number;
-    sellerDealAmount: number;
+    sellerCommission?: number;
+    sellerDealAmount?: number;
     dealFee: number;
-    adminProfit: number;
+    adminProfit?: number;
     adminEarningType: string;
     createdAt: Date;
     updatedAt: Date;
@@ -111,9 +141,9 @@ function serializeProduct(
 
   return {
     ...base,
-    sellerCommission: p.sellerCommission,
-    sellerDealAmount: p.sellerDealAmount,
-    adminProfit: p.adminProfit,
+    sellerCommission: p.sellerCommission ?? 0,
+    sellerDealAmount: p.sellerDealAmount ?? 0,
+    adminProfit: p.adminProfit ?? 0,
   };
 }
 
@@ -122,6 +152,7 @@ router.get('/', async (req, res: Response): Promise<void> => {
     const isAdmin = isAdminRequest(req);
     const products = await prisma.product.findMany({
       where: isAdmin ? undefined : { isVisible: true },
+      select: isAdmin ? ADMIN_PRODUCT_SELECT : PUBLIC_PRODUCT_SELECT,
       orderBy: { createdAt: 'desc' },
     });
     res.json(products.map((p) => serializeProduct(p, isAdmin)));
@@ -143,7 +174,8 @@ router.get(
       }
       const products = await prisma.product.findMany({
         where: { isVisible: true },
-        include: {
+        select: {
+          ...PUBLIC_PRODUCT_SELECT,
           mediatorCommissions: {
             where: { mediatorId: req.user.userId },
             select: { commissionAmount: true },
@@ -195,7 +227,10 @@ router.get('/:id', async (req, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
     const isAdmin = isAdminRequest(req);
-    const product = await prisma.product.findUnique({ where: { id } });
+    const product = await prisma.product.findUnique({
+      where: { id },
+      select: isAdmin ? ADMIN_PRODUCT_SELECT : PUBLIC_PRODUCT_SELECT,
+    });
     if (!product || (!isAdmin && !product.isVisible)) {
       res.status(404).json({ error: 'Product not found.' });
       return;

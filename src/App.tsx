@@ -1,4 +1,6 @@
+import { QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { queryClient } from './lib/queryClient';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { RequireMediator } from './components/auth/RequireMediator';
 import { AuthProvider } from './context/AuthContext';
@@ -31,8 +33,9 @@ import { SupportPage as AdminSupportPage } from './pages/admin/SupportPage';
 
 export function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <BrowserRouter>
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -303,6 +306,7 @@ export function App() {
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

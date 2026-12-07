@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { CheckCircle2, Clock, IndianRupee, Wallet } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -29,6 +30,7 @@ import {
   trackOrderById,
   type OrderTrackingResponse,
 } from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
 import {
   OrderTrackingSearchBar,
   OrderTrackingSheet,
@@ -59,12 +61,22 @@ function formatTickingCountdown(deadlineIso: string, nowMs: number): string {
 
 export function OrdersPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
-  const [loading, setLoading] = useState(true);
-  const [orders, setOrders] = useState<OrderSubmission[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
+
+  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+    queryKey: queryKeys.userOrders,
+    queryFn: fetchUserOrders,
+  });
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
+
+  const loading = ordersLoading || productsLoading;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [reopenTarget, setReopenTarget] = useState<{
     orderId: string;
@@ -78,22 +90,6 @@ export function OrdersPage() {
     useState<OrderTrackingResponse | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
-
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetchUserOrders().catch(() => []),
-      fetchProducts().catch(() => []),
-    ]).then(([ords, prods]) => {
-      if (!active) return;
-      setOrders(ords);
-      setProducts(prods);
-      setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -145,8 +141,9 @@ export function OrdersPage() {
     if (!refundTarget) return;
     try {
       const updated = await requestOrderRefund(refundTarget.id);
-      setOrders((prev) =>
-        prev.map((o) => (o.id === updated.id ? updated : o)),
+      queryClient.setQueryData<OrderSubmission[]>(
+        queryKeys.userOrders,
+        (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
       );
       setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
@@ -184,6 +181,8 @@ export function OrdersPage() {
               <img
                 src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                 alt={product?.name ?? 'Ordered product'}
+                loading="lazy"
+                decoding="async"
               />
             </div>
             <div className="flex flex-col min-w-0">
@@ -487,6 +486,8 @@ export function OrdersPage() {
                         <img
                           src={order.finalReviewScreenshotUrl || order.screenshotUrl}
                           alt={`Order ${order.orderId || order.id} screenshot`}
+                          loading="lazy"
+                          decoding="async"
                         />
                       </button>
 
@@ -607,15 +608,18 @@ export function OrdersPage() {
             replacingOrderId={reopenTarget.orderId}
             onClose={() => setReopenTarget(null)}
             onSubmitted={(ord, msg) => {
-              setOrders((prev) => {
-                const exists = prev.some((o) => o.id === ord.id);
-                return exists
-                  ? prev.map((o) => (o.id === ord.id ? ord : o))
-                  : [ord, ...prev];
+              queryClient.setQueryData<OrderSubmission[]>(
+                queryKeys.userOrders,
+                (prev = []) => {
+                  const exists = prev.some((o) => o.id === ord.id);
+                  return exists
+                    ? prev.map((o) => (o.id === ord.id ? ord : o))
+                    : [ord, ...prev];
+                },
+              );
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.userOrders,
               });
-              fetchUserOrders()
-                .then(setOrders)
-                .catch(() => {});
               setToast(msg);
             }}
           />
@@ -629,9 +633,14 @@ export function OrdersPage() {
             product={productById[reviewTarget.productId]}
             onClose={() => setReviewTarget(null)}
             onSubmitted={(updated, msg) => {
-              setOrders((prev) =>
-                prev.map((o) => (o.id === updated.id ? updated : o)),
+              queryClient.setQueryData<OrderSubmission[]>(
+                queryKeys.userOrders,
+                (prev = []) =>
+                  prev.map((o) => (o.id === updated.id ? updated : o)),
               );
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.userOrders,
+              });
               setToast(msg);
             }}
           />
@@ -666,6 +675,8 @@ export function OrdersPage() {
             <img
               src={previewOrder.screenshotUrl}
               alt={`Submitted screenshot for order ${previewOrder.orderId || previewOrder.id}`}
+              loading="lazy"
+              decoding="async"
               className="sv-sample-img"
             />
             {previewOrder.finalReviewScreenshotUrl && (
@@ -676,6 +687,8 @@ export function OrdersPage() {
                 <img
                   src={previewOrder.finalReviewScreenshotUrl}
                   alt="Final review proof"
+                  loading="lazy"
+                  decoding="async"
                   className="sv-sample-img"
                 />
               </div>

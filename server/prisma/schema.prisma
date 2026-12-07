@@ -70,6 +70,10 @@ model Product {
   updatedAt           DateTime @updatedAt
   orders              Order[]
   mediatorCommissions ProductMediatorCommission[]
+
+  @@index([brandId])
+  @@index([dealCategory])
+  @@index([isVisible])
 }
 
 model Order {
@@ -116,6 +120,13 @@ model Order {
   mediatorReminderSentAt   DateTime?
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([productId])
+  @@index([mediatorName])
+  @@index([status])
+  @@index([adminVerificationStatus])
+  @@index([orderDate])
 }
 
 model SupportTicket {
@@ -152,4 +163,6 @@ model ProductMediatorCommission {
   updatedAt        DateTime @updatedAt
 
   @@unique([productId, mediatorId])
+  @@index([mediatorId])
+  @@index([productId])
 }

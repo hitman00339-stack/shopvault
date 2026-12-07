@@ -79,6 +79,56 @@ type OrderRecordWithUser = {
   product?: Record<string, unknown> | null;
 };
 
+const ORDER_LIST_SELECT = {
+  id: true,
+  productId: true,
+  userId: true,
+  submittedAt: true,
+  deadline: true,
+  orderId: true,
+  userEmail: true,
+  reviewerProfileName: true,
+  whatsappNumber: true,
+  forUserName: true,
+  forUserPhone: true,
+  createdByRole: true,
+  orderDate: true,
+  orderAmount: true,
+  dealType: true,
+  mediatorName: true,
+  screenshotUrl: true,
+  status: true,
+  verificationStatus: true,
+  verifiedAt: true,
+  verificationNote: true,
+  userReviewText: true,
+  mediatorCommission: true,
+  dealFee: true,
+  adminVerificationStatus: true,
+  payoutStatus: true,
+  userPayoutStatus: true,
+  mediatorPayoutStatus: true,
+  sellerPaymentStatus: true,
+  refundStatus: true,
+  amountReceived: true,
+  reviewLink: true,
+  finalReviewScreenshotUrl: true,
+  reviewSubmittedAt: true,
+  reviewApprovalStatus: true,
+} as const;
+
+const ORDER_PRODUCT_SUMMARY_SELECT = {
+  id: true,
+  name: true,
+  imageUrl: true,
+  sourcePlatform: true,
+  offerPrice: true,
+  actualPrice: true,
+  dealModel: true,
+  dealFee: true,
+  dealCategory: true,
+} as const;
+
 function sanitizeProductRelation(
   product: Record<string, unknown> | null | undefined,
   includeAdminFields: boolean,
@@ -468,8 +518,11 @@ router.get(
             { userEmail: { equals: req.user.email, mode: 'insensitive' } },
           ],
         },
-        include: {
-          product: true,
+        select: {
+          ...ORDER_LIST_SELECT,
+          product: {
+            select: ORDER_PRODUCT_SUMMARY_SELECT,
+          },
         },
         orderBy: { submittedAt: 'desc' },
       });
@@ -505,8 +558,11 @@ router.get(
                   },
                 ],
               },
-        include: {
-          product: true,
+        select: {
+          ...ORDER_LIST_SELECT,
+          product: {
+            select: ORDER_PRODUCT_SUMMARY_SELECT,
+          },
         },
         orderBy: { submittedAt: 'desc' },
       });
@@ -796,7 +852,9 @@ router.get(
   async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const orders = await prisma.order.findMany({
-        include: {
+        select: {
+          ...ORDER_LIST_SELECT,
+          sentToSeller: true,
           user: {
             select: {
               name: true,

@@ -257,6 +257,8 @@ export function QueuePage() {
               <img
                 src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                 alt={prod?.name ?? 'Product'}
+                loading="lazy"
+                decoding="async"
               />
             </div>
             <span className="sv-body font-medium text-ink truncate max-w-xs">
@@ -461,6 +463,8 @@ export function QueuePage() {
                             <img
                               src={row.finalReviewScreenshotUrl || row.screenshotUrl}
                               alt={`Order ${row.orderId || row.id} screenshot`}
+                              loading="lazy"
+                              decoding="async"
                             />
                           </div>
                           <div className="flex flex-col gap-1 min-w-0">

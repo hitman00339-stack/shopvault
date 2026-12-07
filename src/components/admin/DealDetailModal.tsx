@@ -271,6 +271,8 @@ export function DealDetailModal({
                 <img
                   src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                   alt={product?.name ?? 'Product thumbnail'}
+                  loading="lazy"
+                  decoding="async"
                 />
               </div>
               <div className="flex flex-col min-w-0">
@@ -347,6 +349,8 @@ export function DealDetailModal({
                   <img
                     src={order.screenshotUrl}
                     alt={`Order ${orderRef} purchase proof`}
+                    loading="lazy"
+                    decoding="async"
                     className="sv-proof-img"
                   />
                   <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
@@ -380,6 +384,8 @@ export function DealDetailModal({
                     <img
                       src={order.finalReviewScreenshotUrl}
                       alt={`Order ${orderRef} final review proof`}
+                      loading="lazy"
+                      decoding="async"
                       className="sv-proof-img"
                     />
                   </a>

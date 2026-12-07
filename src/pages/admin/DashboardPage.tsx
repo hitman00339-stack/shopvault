@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   Download,
@@ -22,12 +23,10 @@ import {
   Toast,
   type TableColumn,
 } from '../../components/ui';
-import type { MediatorProfile } from '../../data/mediator';
 import type {
   Brand,
   DealCategory,
   OrderSubmission,
-  Product,
   TriplePayoutStatus,
 } from '../../data/products';
 import {
@@ -41,9 +40,9 @@ import {
   markOrderSentToSeller,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
-  type AdminDirectoryUser,
 } from '../../lib/api';
 import { calculateOrderFinances, formatINR } from '../../lib/utils';
+import { queryKeys } from '../../lib/queryClient';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -99,18 +98,46 @@ export function DashboardPage() {
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
   const [orderCategoryTab, setOrderCategoryTab] =
     useState<OrderCategoryFilter>('ALL');
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
-  const [loading, setLoading] = useState(true);
-  const [brands, setBrands] = useState<Brand[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<OrderSubmission[]>([]);
-  const [mediators, setMediators] = useState<MediatorProfile[]>([]);
-  const [users, setUsers] = useState<AdminDirectoryUser[]>([]);
+  const { data: brands = [], isLoading: brandsLoading } = useQuery({
+    queryKey: queryKeys.brands,
+    queryFn: fetchBrands,
+  });
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
+
+  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+    queryKey: queryKeys.adminOrders,
+    queryFn: fetchAllOrders,
+  });
+
+  const { data: mediators = [], isLoading: mediatorsLoading } = useQuery({
+    queryKey: queryKeys.mediators,
+    queryFn: fetchMediators,
+  });
+
+  const { data: users = [], isLoading: usersLoading } = useQuery({
+    queryKey: queryKeys.adminUsers,
+    queryFn: fetchAllUsers,
+  });
+
+  const loading =
+    brandsLoading ||
+    productsLoading ||
+    ordersLoading ||
+    mediatorsLoading ||
+    usersLoading;
+
   const [commissionDrafts, setCommissionDrafts] = useState<Record<string, string>>(
     {},
   );
@@ -123,110 +150,167 @@ export function DashboardPage() {
   const [whatsappPhoneOverride, setWhatsappPhoneOverride] = useState('');
   const [whatsappSending, setWhatsappSending] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetchBrands().catch(() => []),
-      fetchProducts().catch(() => []),
-      fetchAllOrders().catch(() => []),
-      fetchMediators().catch(() => []),
-      fetchAllUsers().catch(() => []),
-    ]).then(([b, p, o, m, u]) => {
-      if (!active) return;
-      setBrands(b);
-      setProducts(p);
-      setOrders(o);
-      setMediators(m);
-      setUsers(u);
-      setLoading(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [activeTab]);
-
   const productById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
     [products],
   );
 
   const replaceOrderInState = (updated: OrderSubmission) => {
-    setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+    queryClient.setQueryData<OrderSubmission[]>(
+      queryKeys.adminOrders,
+      (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
+    );
   };
 
-  const handleToggleAmountReceived = async (order: OrderSubmission) => {
-    const nextValue = !order.amountReceived;
-    try {
-      const updated = await updateOrderFinancials(order.id, {
+  const patchOrderOptimistically = (
+    orderId: string,
+    patch: Partial<OrderSubmission>,
+  ) => {
+    queryClient.setQueryData<OrderSubmission[]>(
+      queryKeys.adminOrders,
+      (prev = []) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)),
+    );
+  };
+
+  const amountReceivedMutation = useMutation({
+    mutationFn: ({ order, nextValue }: { order: OrderSubmission; nextValue: boolean }) =>
+      updateOrderFinancials(order.id, { amountReceived: nextValue }),
+    onMutate: async ({ order, nextValue }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderOptimistically(order.id, {
         amountReceived: nextValue,
+        sellerPaymentStatus: nextValue ? 'PAID' : 'UNPAID',
       });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, nextValue }) => {
       replaceOrderInState(updated);
+      setToastTone('success');
       setToast(
         nextValue
           ? `Marked payment received from seller for #${order.orderId || order.id.slice(-6)}.`
           : `Unmarked payment received for #${order.orderId || order.id.slice(-6)}.`,
       );
-    } catch (err) {
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to update amount received.',
       );
-    }
-  };
+    },
+  });
 
-  const handleAdminVerify = async (
-    order: OrderSubmission,
-    decision: 'VERIFIED' | 'REJECTED',
-  ) => {
-    try {
-      const updated = await updateOrderFinancials(order.id, {
+  const adminVerifyMutation = useMutation({
+    mutationFn: ({
+      order,
+      decision,
+    }: {
+      order: OrderSubmission;
+      decision: 'VERIFIED' | 'REJECTED';
+    }) =>
+      updateOrderFinancials(order.id, {
         adminVerificationStatus: decision,
+      }),
+    onMutate: async ({ order, decision }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderOptimistically(order.id, {
+        adminVerificationStatus: decision,
+        status: decision === 'VERIFIED' ? 'approved' : 'rejected',
+        mediatorVerification: {
+          ...order.mediatorVerification,
+          status: decision === 'VERIFIED' ? 'verified' : 'rejected',
+        },
       });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, decision }) => {
       replaceOrderInState(updated);
+      setToastTone('success');
       setToast(
         decision === 'VERIFIED'
           ? `Order #${order.orderId || order.id.slice(-6)} verified.`
           : `Order #${order.orderId || order.id.slice(-6)} rejected.`,
       );
-    } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to verify order.',
-      );
-    }
-  };
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
+      setToast(err instanceof Error ? err.message : 'Failed to verify order.');
+    },
+  });
 
-  const handleSaveCommission = async (order: OrderSubmission) => {
-    const raw =
-      commissionDrafts[order.id] ?? String(order.mediatorCommission ?? 0);
-    const num = Number(raw);
-    if (!Number.isFinite(num) || num < 0) {
-      setToast('Enter a valid commission amount (>= 0).');
-      return;
-    }
-    try {
-      const updated = await updateOrderFinancials(order.id, {
-        mediatorCommission: num,
-      });
-      replaceOrderInState(updated);
-      setToast(
-        `Commission updated to ${formatINR(num)} for #${order.orderId || order.id.slice(-6)}.`,
+  const commissionMutation = useMutation({
+    mutationFn: ({ order, amount }: { order: OrderSubmission; amount: number }) =>
+      updateOrderFinancials(order.id, { mediatorCommission: amount }),
+    onMutate: async ({ order, amount }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
       );
-    } catch (err) {
+      patchOrderOptimistically(order.id, { mediatorCommission: amount });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, amount }) => {
+      replaceOrderInState(updated);
+      setToastTone('success');
+      setToast(
+        `Commission updated to ${formatINR(amount)} for #${order.orderId || order.id.slice(-6)}.`,
+      );
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to update commission.',
       );
-    }
-  };
+    },
+  });
 
-  const handleToggleTripleStatus = async (
-    order: OrderSubmission,
-    field: 'sellerPaymentStatus' | 'userPayoutStatus' | 'mediatorPayoutStatus',
-    current: TriplePayoutStatus,
-  ) => {
-    const next: TriplePayoutStatus = current === 'PAID' ? 'UNPAID' : 'PAID';
-    try {
-      const updated = await updateOrderTriplePayoutStatus(order.id, {
+  const tripleStatusMutation = useMutation({
+    mutationFn: ({
+      order,
+      field,
+      next,
+    }: {
+      order: OrderSubmission;
+      field: 'sellerPaymentStatus' | 'userPayoutStatus' | 'mediatorPayoutStatus';
+      next: TriplePayoutStatus;
+    }) =>
+      updateOrderTriplePayoutStatus(order.id, {
         [field]: next,
+      }),
+    onMutate: async ({ order, field, next }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderOptimistically(order.id, {
+        [field]: next,
+        ...(field === 'sellerPaymentStatus'
+          ? { amountReceived: next === 'PAID' }
+          : {}),
+        ...(field === 'userPayoutStatus' && next === 'PAID'
+          ? { payoutStatus: 'PAID_TO_USER' }
+          : field === 'mediatorPayoutStatus' && next === 'PAID'
+            ? { payoutStatus: 'COMMISSION_PAID' }
+            : {}),
       });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, field, next }) => {
       replaceOrderInState(updated);
       const label =
         field === 'sellerPaymentStatus'
@@ -234,14 +318,52 @@ export function DashboardPage() {
           : field === 'userPayoutStatus'
             ? 'User Payout'
             : 'Mediator Payout';
+      setToastTone('success');
       setToast(
         `${label} marked ${next} for #${order.orderId || order.id.slice(-6)}.`,
       );
-    } catch (err) {
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to update payout status.',
       );
+    },
+  });
+
+  const handleToggleAmountReceived = (order: OrderSubmission) => {
+    amountReceivedMutation.mutate({ order, nextValue: !order.amountReceived });
+  };
+
+  const handleAdminVerify = (
+    order: OrderSubmission,
+    decision: 'VERIFIED' | 'REJECTED',
+  ) => {
+    adminVerifyMutation.mutate({ order, decision });
+  };
+
+  const handleSaveCommission = (order: OrderSubmission) => {
+    const raw =
+      commissionDrafts[order.id] ?? String(order.mediatorCommission ?? 0);
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) {
+      setToastTone('danger');
+      setToast('Enter a valid commission amount (>= 0).');
+      return;
     }
+    commissionMutation.mutate({ order, amount: num });
+  };
+
+  const handleToggleTripleStatus = (
+    order: OrderSubmission,
+    field: 'sellerPaymentStatus' | 'userPayoutStatus' | 'mediatorPayoutStatus',
+    current: TriplePayoutStatus,
+  ) => {
+    const next: TriplePayoutStatus = current === 'PAID' ? 'UNPAID' : 'PAID';
+    tripleStatusMutation.mutate({ order, field, next });
   };
 
   const recentOrders = useMemo(() => {
@@ -333,9 +455,10 @@ export function DashboardPage() {
     setFundsSaving(true);
     try {
       const updated = await addBrandFunds(fundsBrand.id, num);
-      setBrands((prev) =>
+      queryClient.setQueryData<Brand[]>(queryKeys.brands, (prev = []) =>
         prev.map((b) => (b.id === updated.id ? updated : b)),
       );
+      setToastTone('success');
       setToast(
         `Added ${formatINR(num)} received for ${fundsBrand.name}.`,
       );
@@ -1784,7 +1907,11 @@ export function DashboardPage() {
         )}
       </BottomSheet>
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }
