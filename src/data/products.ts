@@ -10,6 +10,7 @@ export interface Brand {
   name: string;
   sellerWhatsappNumber?: string;
   amountReceived?: number;
+  amountReceivedFromSeller?: number;
 }
 
 export interface ProductMediatorCommission {

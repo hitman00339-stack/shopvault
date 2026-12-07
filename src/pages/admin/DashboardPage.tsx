@@ -305,6 +305,24 @@ export function DashboardPage() {
     }
   };
 
+  const handleToggleSellerNotified = async (order: OrderSubmission) => {
+    if (!order.sentToSeller) {
+      openWhatsappModal(order);
+      return;
+    }
+    try {
+      const updated = await markOrderSentToSeller(order.id, false);
+      replaceOrderInState(updated);
+      setToast(
+        `Seller Notified turned OFF for #${order.orderId || order.id.slice(-6)}. Hourly reminders resumed.`,
+      );
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to update Seller Notified state.',
+      );
+    }
+  };
+
   const handleAddBrandFunds = async () => {
     if (!fundsBrand) return;
     const num = Number(fundsAmount);
@@ -345,7 +363,8 @@ export function DashboardPage() {
             .sellerPaysAdmin
         );
       }, 0);
-      const amountReceived = brand.amountReceived ?? 0;
+      const amountReceived =
+        brand.amountReceivedFromSeller ?? brand.amountReceived ?? 0;
       const pendingAmount = Math.max(0, totalEarned - amountReceived);
       return {
         id: brand.id,
@@ -480,7 +499,7 @@ export function DashboardPage() {
     },
     {
       key: 'sellerDispatch',
-      header: 'Seller Dispatch',
+      header: 'Seller Notified',
       align: 'left',
       render: (row) => {
         const prod = productById.get(row.productId);
@@ -488,18 +507,44 @@ export function DashboardPage() {
         if (cat !== 'EXCHANGE' && cat !== 'EMPTY_BOX') {
           return <span className="sv-micro text-ink-tertiary">Standard</span>;
         }
+        const notified = Boolean(row.sentToSeller);
         return (
-          <button
-            type="button"
-            onClick={() => openWhatsappModal(row)}
-            className={`sv-payout-toggle ${
-              row.sentToSeller
-                ? 'sv-payout-toggle--paid'
-                : 'sv-payout-toggle--unpaid'
-            }`}
-          >
-            <span>{row.sentToSeller ? 'Sent ✓' : 'Send to Seller'}</span>
-          </button>
+          <div className="sv-ios-switch-wrap">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={notified}
+              aria-label={`Seller Notified for order ${row.orderId || row.id.slice(-6)}`}
+              onClick={() => handleToggleSellerNotified(row)}
+              className="sv-ios-switch-btn"
+            >
+              <span
+                className={`sv-ios-switch-track ${
+                  notified ? 'sv-ios-switch-track--on' : ''
+                }`.trim()}
+                aria-hidden="true"
+              >
+                <span className="sv-ios-switch-thumb" />
+              </span>
+              <span
+                className={`sv-label font-medium ${
+                  notified ? 'text-success' : 'text-ink-secondary'
+                }`}
+              >
+                Seller Notified
+              </span>
+            </button>
+            {!notified && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => openWhatsappModal(row)}
+              >
+                Send Details
+              </Button>
+            )}
+          </div>
         );
       },
     },
@@ -806,7 +851,7 @@ export function DashboardPage() {
   const sellerLedgerColumns: TableColumn<BrandAggregate>[] = [
     {
       key: 'brand',
-      header: 'Brand / Seller',
+      header: 'Brand Name',
       align: 'left',
       render: (row) => (
         <div className="flex flex-col">
@@ -1100,21 +1145,46 @@ export function DashboardPage() {
                           </div>
                           {(prod?.dealCategory === 'EXCHANGE' ||
                             prod?.dealCategory === 'EMPTY_BOX') && (
-                            <button
-                              type="button"
-                              onClick={() => openWhatsappModal(row)}
-                              className={`sv-payout-toggle ${
-                                row.sentToSeller
-                                  ? 'sv-payout-toggle--paid'
-                                  : 'sv-payout-toggle--unpaid'
-                              }`}
-                            >
-                              <span>
-                                {row.sentToSeller
-                                  ? 'Sent to Seller ✓'
-                                  : 'Send to Seller'}
-                              </span>
-                            </button>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={Boolean(row.sentToSeller)}
+                                aria-label={`Seller Notified for order ${row.orderId || row.id.slice(-6)}`}
+                                onClick={() => handleToggleSellerNotified(row)}
+                                className="sv-ios-switch-btn"
+                              >
+                                <span
+                                  className={`sv-ios-switch-track ${
+                                    row.sentToSeller
+                                      ? 'sv-ios-switch-track--on'
+                                      : ''
+                                  }`.trim()}
+                                  aria-hidden="true"
+                                >
+                                  <span className="sv-ios-switch-thumb" />
+                                </span>
+                                <span
+                                  className={`sv-label font-medium ${
+                                    row.sentToSeller
+                                      ? 'text-success'
+                                      : 'text-ink-secondary'
+                                  }`}
+                                >
+                                  Seller Notified
+                                </span>
+                              </button>
+                              {!row.sentToSeller && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => openWhatsappModal(row)}
+                                >
+                                  Send Details
+                                </Button>
+                              )}
+                            </div>
                           )}
                           {(row.adminVerificationStatus ?? 'PENDING') ===
                             'PENDING' && (

@@ -17,24 +17,41 @@ function getFromEmail(): string {
   return process.env.RESEND_FROM_EMAIL || 'shopvault@niranshtechnologies.com';
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function renderMinimalEmailLayout(options: {
   eyebrow: string;
   title: string;
   lead: string;
   highlightLabel?: string;
   highlightValue?: string;
+  highlightIsCode?: boolean;
+  thumbnailUrl?: string;
+  thumbnailLabel?: string;
   metaRows?: Array<{ label: string; value: string }>;
   footer: string;
 }): string {
+  const safeEyebrow = escapeHtml(options.eyebrow);
+  const safeTitle = escapeHtml(options.title);
+  const safeLead = escapeHtml(options.lead);
+  const safeFooter = escapeHtml(options.footer);
+
   const metaHtml =
     options.metaRows && options.metaRows.length > 0
-      ? `<table role="presentation" style="width:100%;border-collapse:collapse;margin:20px 0 0 0;border-top:1px solid rgba(0,0,0,0.1);">
+      ? `<table role="presentation" style="width:100%;border-collapse:collapse;margin:28px 0 0 0;border-top:1px solid #e5e5e7;">
           ${options.metaRows
             .map(
               (row) => `
             <tr>
-              <td style="padding:12px 0;font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#6e6e73;border-bottom:1px solid rgba(0,0,0,0.08);">${row.label}</td>
-              <td style="padding:12px 0;font-size:13px;font-weight:600;color:#0a0a0f;text-align:right;font-family:'SF Mono',ui-monospace,Menlo,monospace;border-bottom:1px solid rgba(0,0,0,0.08);">${row.value}</td>
+              <td style="padding:13px 0;font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:0.08em;color:#6e6e73;border-bottom:1px solid #f0f0f2;">${escapeHtml(row.label)}</td>
+              <td style="padding:13px 0;font-size:13px;font-weight:600;color:#000000;text-align:right;font-variant-numeric:tabular-nums;border-bottom:1px solid #f0f0f2;">${escapeHtml(row.value)}</td>
             </tr>`,
             )
             .join('')}
@@ -43,40 +60,75 @@ function renderMinimalEmailLayout(options: {
 
   const highlightHtml =
     options.highlightValue !== undefined
-      ? `<div style="margin:24px 0 0 0;padding:24px;border:1px solid #0a0a0f;border-radius:12px;background-color:#fafafa;text-align:center;">
+      ? `<div style="margin:28px 0 0 0;padding:28px 24px;border:1px solid #000000;border-radius:12px;background-color:#fafafa;text-align:center;">
           ${
             options.highlightLabel
-              ? `<div style="font-size:11px;font-weight:600;letter-spacing:0.1em;text-transform:uppercase;color:#6e6e73;margin-bottom:8px;">${options.highlightLabel}</div>`
+              ? `<div style="font-size:10px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;color:#6e6e73;margin-bottom:10px;">${escapeHtml(options.highlightLabel)}</div>`
               : ''
           }
-          <div style="font-size:28px;font-weight:700;letter-spacing:0.12em;color:#0a0a0f;font-family:'SF Mono',ui-monospace,Menlo,monospace;">
-            ${options.highlightValue}
+          <div style="font-size:${options.highlightIsCode ? '36px' : '28px'};font-weight:700;letter-spacing:${options.highlightIsCode ? '0.24em' : '0.02em'};color:#000000;font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums;line-height:1.15;">
+            ${escapeHtml(options.highlightValue)}
           </div>
         </div>`
       : '';
 
-  return `
-    <div style="background-color:#f5f5f7;padding:48px 16px;font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',sans-serif;color:#0a0a0f;">
-      <div style="max-width:520px;margin:0 auto;background-color:#ffffff;border:1px solid rgba(0,0,0,0.12);border-radius:16px;padding:40px 32px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:28px;">
-          <span style="font-size:11px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#0a0a0f;border:1px solid #0a0a0f;padding:5px 10px;border-radius:999px;">
-            ${options.eyebrow}
-          </span>
+  const safeThumbUrl =
+    options.thumbnailUrl && /^https?:\/\//i.test(options.thumbnailUrl)
+      ? escapeHtml(options.thumbnailUrl)
+      : '';
+
+  const thumbnailHtml = safeThumbUrl
+    ? `<div style="margin:24px 0 0 0;padding:16px;border:1px solid #e5e5e7;border-radius:12px;background-color:#fafafa;">
+        <div style="font-size:10px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#6e6e73;margin-bottom:12px;">
+          ${escapeHtml(options.thumbnailLabel || 'ORDER SCREENSHOT')}
         </div>
-        <h1 style="margin:0 0 12px 0;font-size:24px;font-weight:600;letter-spacing:-0.03em;line-height:1.2;color:#0a0a0f;">
-          ${options.title}
+        <a href="${safeThumbUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;">
+          <img src="${safeThumbUrl}" alt="Order screenshot thumbnail" style="width:100%;max-height:280px;object-fit:contain;border-radius:8px;display:block;background-color:#ffffff;border:1px solid #e5e5e7;" />
+        </a>
+        <div style="margin-top:10px;text-align:right;">
+          <a href="${safeThumbUrl}" target="_blank" rel="noopener noreferrer" style="font-size:11px;font-weight:600;color:#000000;text-decoration:underline;">Open Full Screenshot</a>
+        </div>
+      </div>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    </style>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f5f5f7;font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#000000;-webkit-font-smoothing:antialiased;">
+    <div style="background-color:#f5f5f7;padding:48px 16px;">
+      <div style="max-width:540px;margin:0 auto;background-color:#ffffff;border:1px solid #e5e5e7;border-radius:16px;padding:40px 36px;">
+        <table role="presentation" style="width:100%;border-collapse:collapse;margin-bottom:32px;">
+          <tr>
+            <td style="font-size:12px;font-weight:700;letter-spacing:0.18em;text-transform:uppercase;color:#000000;">SHOPVAULT</td>
+            <td style="text-align:right;">
+              <span style="display:inline-block;font-size:10px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#000000;border:1px solid #000000;padding:4px 10px;border-radius:999px;">
+                ${safeEyebrow}
+              </span>
+            </td>
+          </tr>
+        </table>
+        <h1 style="margin:0 0 10px 0;font-size:24px;font-weight:600;letter-spacing:-0.03em;line-height:1.2;color:#000000;">
+          ${safeTitle}
         </h1>
         <p style="margin:0;font-size:15px;line-height:1.55;color:#6e6e73;">
-          ${options.lead}
+          ${safeLead}
         </p>
         ${highlightHtml}
+        ${thumbnailHtml}
         ${metaHtml}
-        <p style="margin:28px 0 0 0;padding-top:20px;border-top:1px solid rgba(0,0,0,0.08);font-size:12px;line-height:1.5;color:#86868b;">
-          ${options.footer}
+        <p style="margin:32px 0 0 0;padding-top:20px;border-top:1px solid #e5e5e7;font-size:12px;line-height:1.55;color:#86868b;">
+          ${safeFooter}
         </p>
       </div>
     </div>
-  `;
+  </body>
+</html>`;
 }
 
 export async function sendEmailOtp(
@@ -90,22 +142,22 @@ export async function sendEmailOtp(
       ? 'Verify your account'
       : type === 'reset'
         ? 'Reset your password'
-        : 'Confirm your sign-in';
+        : 'Confirm sign-in';
   const lead =
     type === 'signup'
-      ? 'Enter the one-time verification code below to activate your account.'
+      ? 'Enter the code below to activate your ShopVault account.'
       : type === 'reset'
-        ? 'Enter the single-use verification code below to set a new password.'
-        : 'Use the single-use code below to access your workspace.';
+        ? 'Use the code below to set a new password.'
+        : 'Enter the single-use code below to continue.';
 
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // AUTH',
+    eyebrow: 'AUTH',
     title,
     lead,
-    highlightLabel: 'ONE-TIME VERIFICATION CODE',
+    highlightLabel: 'VERIFICATION CODE',
     highlightValue: otp,
-    footer:
-      'Expires in 10 minutes. If you did not initiate this request, ignore this email.',
+    highlightIsCode: true,
+    footer: 'Valid for 10 minutes. Ignore this message if you did not request it.',
   });
 
   const result = await resend.emails.send({
@@ -126,7 +178,7 @@ export async function sendSupportTicketCreatedEmail(
 ): Promise<void> {
   const resend = getResendClient();
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // SUPPORT',
+    eyebrow: 'SUPPORT',
     title: `Ticket Logged (#${params.ticketId.slice(-6).toUpperCase()})`,
     lead: 'Your request has been queued for review.',
     metaRows: [
@@ -155,7 +207,7 @@ export async function sendSupportTicketUpdatedEmail(
 ): Promise<void> {
   const resend = getResendClient();
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // SUPPORT',
+    eyebrow: 'SUPPORT',
     title: `Ticket ${params.status}`,
     lead: 'An administrator updated the status of your support ticket.',
     metaRows: [
@@ -193,7 +245,7 @@ export async function sendApprovalEmail(
       : `Order verification for ${productName} is complete. Your commission is queued.`;
 
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // SETTLEMENT',
+    eyebrow: 'SETTLEMENT',
     title: 'Approval Confirmed',
     lead,
     highlightLabel: role === 'USER' ? 'APPROVED PAYOUT' : 'APPROVED COMMISSION',
@@ -220,6 +272,65 @@ export async function sendApprovalEmail(
   }
 }
 
+export async function sendAdminOrderDetailsEmail(
+  adminEmail: string,
+  params: {
+    orderRef: string;
+    productName: string;
+    dealCategory: string;
+    orderAmount: number;
+    orderDate: string;
+    reviewerProfileName: string;
+    userEmail?: string | null;
+    whatsappNumber: string;
+    mediatorName: string;
+    screenshotUrl: string;
+  },
+): Promise<void> {
+  const resend = getResendClient();
+  const categoryLabel =
+    params.dealCategory === 'EMPTY_BOX'
+      ? 'Empty Box'
+      : params.dealCategory === 'EXCHANGE'
+        ? 'Exchange'
+        : 'Standard';
+
+  const html = renderMinimalEmailLayout({
+    eyebrow: 'NEW ORDER',
+    title: `Order #${params.orderRef}`,
+    lead: `A new ${categoryLabel.toLowerCase()} deal order has been submitted and is ready for Admin verification.`,
+    thumbnailUrl: params.screenshotUrl,
+    thumbnailLabel: 'UPLOADED ORDER SCREENSHOT',
+    metaRows: [
+      { label: 'Order ID', value: `#${params.orderRef}` },
+      { label: 'Deal Category', value: categoryLabel.toUpperCase() },
+      { label: 'Product', value: params.productName },
+      {
+        label: 'Order Amount',
+        value: `₹${params.orderAmount.toLocaleString('en-IN')}`,
+      },
+      { label: 'Order Date', value: params.orderDate },
+      { label: 'Reviewer', value: params.reviewerProfileName },
+      { label: 'User Email', value: params.userEmail || 'N/A' },
+      { label: 'WhatsApp', value: params.whatsappNumber },
+      { label: 'Mediator', value: params.mediatorName || 'Direct' },
+    ],
+    footer:
+      'Open the Admin Dashboard to verify this order or dispatch seller details via WhatsApp.',
+  });
+
+  const result = await resend.emails.send({
+    from: `ShopVault Orders <${getFromEmail()}>`,
+    to: [adminEmail],
+    subject: `[ShopVault] New ${categoryLabel} Order #${params.orderRef} — ₹${params.orderAmount.toLocaleString('en-IN')}`,
+    html,
+  });
+
+  if (result.error) {
+    throw new Error(result.error.message || 'Failed to send order details email.');
+  }
+}
+
 export async function sendAdminExchangeOrderEmail(
   adminEmail: string,
   params: {
@@ -228,15 +339,18 @@ export async function sendAdminExchangeOrderEmail(
     dealCategory: string;
     orderAmount: number;
     reviewerProfileName: string;
+    screenshotUrl?: string;
   },
 ): Promise<void> {
   const resend = getResendClient();
   const categoryLabel =
     params.dealCategory === 'EMPTY_BOX' ? 'Empty Box' : 'Exchange';
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // DISPATCH ALERT',
+    eyebrow: 'DISPATCH ALERT',
     title: `New ${categoryLabel} Order`,
     lead: 'An Exchange or Empty Box order requires seller WhatsApp dispatch from the Admin dashboard.',
+    thumbnailUrl: params.screenshotUrl,
+    thumbnailLabel: 'ORDER SCREENSHOT',
     metaRows: [
       { label: 'Order Ref', value: `#${params.orderRef}` },
       { label: 'Category', value: categoryLabel.toUpperCase() },
@@ -248,7 +362,7 @@ export async function sendAdminExchangeOrderEmail(
       },
     ],
     footer:
-      'Toggle "Send Details to Seller" ON once dispatched via WhatsApp to clear automated hourly reminders.',
+      'Switch "Seller Notified" ON once dispatched via WhatsApp to stop automated hourly reminders.',
   });
 
   const result = await resend.emails.send({
@@ -274,9 +388,9 @@ export async function sendMediatorReviewReminderEmail(
 ): Promise<void> {
   const resend = getResendClient();
   const html = renderMinimalEmailLayout({
-    eyebrow: 'SHOPVAULT // 15-DAY REMINDER',
-    title: 'Review Upload Due',
-    lead: 'The 15-day holding window has elapsed and no final review screenshot has been submitted yet.',
+    eyebrow: 'REVIEW REMINDER',
+    title: '15-Day Review Window Open',
+    lead: 'Your 15-day wait is over. Please submit your review details to claim your payout.',
     metaRows: [
       { label: 'Order Ref', value: `#${params.orderRef}` },
       { label: 'Product', value: params.productName },
@@ -284,13 +398,13 @@ export async function sendMediatorReviewReminderEmail(
       { label: 'Reviewer', value: params.reviewerProfileName },
     ],
     footer:
-      'Open the Mediator Queue and upload the final review or rating screenshot now.',
+      'Open the Mediator Queue and upload your final review or rating screenshot.',
   });
 
   const result = await resend.emails.send({
     from: `ShopVault Queue <${getFromEmail()}>`,
     to: [mediatorEmail],
-    subject: `[Reminder] Submit review proof for Order #${params.orderRef}`,
+    subject: `[Action Required] Submit review proof for Order #${params.orderRef}`,
     html,
   });
 

@@ -23,6 +23,26 @@ function isAdminCaller(req: Request): boolean {
   }
 }
 
+function serializeBrand(b: {
+  id: string;
+  name: string;
+  sellerWhatsappNumber: string | null;
+  amountReceived: number;
+  amountReceivedFromSeller: number;
+}) {
+  const received = Math.max(
+    b.amountReceivedFromSeller ?? 0,
+    b.amountReceived ?? 0,
+  );
+  return {
+    id: b.id,
+    name: b.name,
+    sellerWhatsappNumber: b.sellerWhatsappNumber ?? undefined,
+    amountReceived: received,
+    amountReceivedFromSeller: received,
+  };
+}
+
 router.get('/', async (req, res: Response): Promise<void> => {
   try {
     const admin = isAdminCaller(req);
@@ -32,12 +52,7 @@ router.get('/', async (req, res: Response): Promise<void> => {
     res.json(
       brands.map((b) =>
         admin
-          ? {
-              id: b.id,
-              name: b.name,
-              sellerWhatsappNumber: b.sellerWhatsappNumber ?? undefined,
-              amountReceived: b.amountReceived ?? 0,
-            }
+          ? serializeBrand(b)
           : {
               id: b.id,
               name: b.name,
@@ -89,12 +104,7 @@ router.post(
         },
       });
 
-      res.status(201).json({
-        id: created.id,
-        name: created.name,
-        sellerWhatsappNumber: created.sellerWhatsappNumber ?? undefined,
-        amountReceived: created.amountReceived ?? 0,
-      });
+      res.status(201).json(serializeBrand(created));
     } catch (err) {
       console.error('Create brand error:', err);
       res.status(500).json({ error: 'Failed to create brand.' });
@@ -140,12 +150,7 @@ router.put(
         },
       });
 
-      res.json({
-        id: updated.id,
-        name: updated.name,
-        sellerWhatsappNumber: updated.sellerWhatsappNumber ?? undefined,
-        amountReceived: updated.amountReceived ?? 0,
-      });
+      res.json(serializeBrand(updated));
     } catch (err) {
       console.error('Update brand error:', err);
       res.status(500).json({ error: 'Failed to update brand.' });
@@ -167,19 +172,27 @@ router.post(
         return;
       }
 
+      const existing = await prisma.brand.findUnique({ where: { id } });
+      if (!existing) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+
+      const currentReceived = Math.max(
+        existing.amountReceivedFromSeller ?? 0,
+        existing.amountReceived ?? 0,
+      );
+      const nextReceived = currentReceived + num;
+
       const updated = await prisma.brand.update({
         where: { id },
         data: {
-          amountReceived: { increment: num },
+          amountReceived: nextReceived,
+          amountReceivedFromSeller: nextReceived,
         },
       });
 
-      res.json({
-        id: updated.id,
-        name: updated.name,
-        sellerWhatsappNumber: updated.sellerWhatsappNumber ?? undefined,
-        amountReceived: updated.amountReceived,
-      });
+      res.json(serializeBrand(updated));
     } catch (err) {
       console.error('Add brand funds error:', err);
       res.status(500).json({ error: 'Failed to record received funds.' });

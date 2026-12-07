@@ -75,6 +75,7 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
         dealCategory: category,
         orderAmount: order.orderAmount,
         reviewerProfileName: order.reviewerProfileName,
+        screenshotUrl: order.screenshotUrl,
       }).catch((err) => {
         console.warn('Admin exchange email warning:', err);
       }),

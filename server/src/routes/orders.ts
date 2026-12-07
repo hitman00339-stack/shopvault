@@ -6,7 +6,10 @@ import {
   requireRole,
   type AuthenticatedRequest,
 } from '../middleware/auth';
-import { sendApprovalEmail } from '../utils/mailer';
+import {
+  sendAdminOrderDetailsEmail,
+  sendApprovalEmail,
+} from '../utils/mailer';
 import { uploadImageToSupabase } from '../utils/supabaseStorage';
 import {
   isWithinEveningCallWindowIST,
@@ -272,7 +275,7 @@ router.post(
 
       const productMeta = await prisma.product.findUnique({
         where: { id: productId },
-        select: { dealModel: true, dealFee: true, dealCategory: true },
+        select: { name: true, dealModel: true, dealFee: true, dealCategory: true },
       });
       const bodyDealFeeRaw = Number(body.dealFee);
       const resolvedDealFee =
@@ -363,6 +366,36 @@ router.post(
           console.warn('Immediate exchange order alert warning:', err);
         });
       }
+
+      void (async () => {
+        const adminUser = await prisma.user.findFirst({
+          where: {
+            OR: [
+              { email: 'shivanshky@gmail.com' },
+              { role: { in: ['admin', 'ADMIN'] } },
+            ],
+          },
+          select: { email: true },
+        });
+        const adminEmail =
+          adminUser?.email || process.env.ADMIN_EMAIL || 'shivanshky@gmail.com';
+        if (adminEmail) {
+          await sendAdminOrderDetailsEmail(adminEmail, {
+            orderRef: created.orderId || created.id.slice(-6),
+            productName: productMeta?.name || 'ShopVault Deal',
+            dealCategory: productMeta?.dealCategory || 'STANDARD',
+            orderAmount: created.orderAmount,
+            orderDate: created.orderDate,
+            reviewerProfileName: created.reviewerProfileName,
+            userEmail: created.userEmail,
+            whatsappNumber: created.whatsappNumber,
+            mediatorName: created.mediatorName,
+            screenshotUrl: created.screenshotUrl,
+          });
+        }
+      })().catch((err) => {
+        console.warn('Admin order details email warning:', err);
+      });
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
     } catch (err) {
