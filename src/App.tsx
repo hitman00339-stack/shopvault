@@ -13,6 +13,7 @@ import { OrdersPage } from './pages/user/OrdersPage';
 import { ProfilePage } from './pages/user/ProfilePage';
 import { SavedPage } from './pages/user/SavedPage';
 import { SellersPage } from './pages/user/SellersPage';
+import { SupportPage as UserSupportPage } from './pages/user/SupportPage';
 import { ThreadPage } from './pages/user/ThreadPage';
 import { QueuePage } from './pages/mediator/QueuePage';
 import { CasePage } from './pages/mediator/CasePage';
@@ -24,6 +25,7 @@ import { BrandsPage } from './pages/admin/BrandsPage';
 import { UsersPage } from './pages/admin/UsersPage';
 import { AdminDealsPage } from './pages/admin/DealsPage';
 import { SettingsPage } from './pages/admin/SettingsPage';
+import { SupportPage as AdminSupportPage } from './pages/admin/SupportPage';
 
 export function App() {
   return (
@@ -115,6 +117,14 @@ export function App() {
               </ProtectedRoute>
             }
           />
+          <Route
+            path="/user/support"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <UserSupportPage />
+              </ProtectedRoute>
+            }
+          />
 
           {/* Mediator Portal (Protected for Mediator role + Admin approval gate) */}
           <Route
@@ -173,6 +183,16 @@ export function App() {
               <ProtectedRoute allowedRoles={['mediator']}>
                 <RequireMediator>
                   <ProfilePage variant="mediator" />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/support"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <UserSupportPage variant="mediator" />
                 </RequireMediator>
               </ProtectedRoute>
             }
@@ -248,6 +268,14 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <SettingsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/support"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <AdminSupportPage />
               </ProtectedRoute>
             }
           />

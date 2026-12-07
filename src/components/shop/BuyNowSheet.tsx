@@ -25,6 +25,7 @@ import {
   type Product,
 } from '../../data/products';
 import {
+  fetchCurrentUser,
   fetchMediators,
   formatINR,
   loadSession,
@@ -195,10 +196,26 @@ export function BuyNowSheet({
       .catch(() => {
         if (active) setApprovedMediators([]);
       });
+
+    if (!isMediator) {
+      fetchCurrentUser()
+        .then((profile) => {
+          if (!active || !profile) return;
+          if (profile.email) {
+            setUserEmail((prev) => prev || profile.email);
+          }
+          if (profile.phone) {
+            const digits = profile.phone.replace(/\D/g, '').slice(-10);
+            setWhatsappNumber((prev) => prev || digits);
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
       active = false;
     };
-  }, [isOpen]);
+  }, [isOpen, isMediator]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -214,9 +231,13 @@ export function BuyNowSheet({
     if (!product && initialProd) {
       setSelectedProductId(initialProd.id);
     }
-    setUserEmail('');
+    setUserEmail(!isMediator && session?.email ? session.email : '');
     setReviewerProfileName('');
-    setWhatsappNumber('');
+    setWhatsappNumber(
+      !isMediator && session?.phone
+        ? session.phone.replace(/\D/g, '').slice(-10)
+        : '',
+    );
     setForUserName('');
     setForUserPhone('');
     setOrderId('');
@@ -304,7 +325,10 @@ export function BuyNowSheet({
     !isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanForUserPhoneDigits);
   const reviewerValid = isMediator || reviewerProfileName.trim().length >= 2;
   const phoneValid = isMediator || TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
-  const orderIdValid = isMediator || orderId.trim().length >= 6;
+  const cleanOrderId = orderId.trim();
+  const orderIdValid =
+    isMediator ||
+    (cleanOrderId.length >= 6 && /^[A-Za-z0-9-]+$/.test(cleanOrderId));
   const orderDateValid = orderDate.trim().length > 0;
   const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
   const mediatorValid = mediatorName.trim().length > 0;
@@ -896,7 +920,9 @@ export function BuyNowSheet({
               variant="primary"
               size="lg"
               fullWidth
+              loading={submitting}
               disabled={!canSubmit || submitting}
+              className="sv-btn-lift"
             >
               {submitting ? 'Submitting order...' : 'Submit Order Form →'}
             </Button>
@@ -948,32 +974,34 @@ export function BuyNowSheet({
       </BottomSheet>
 
       {/* Valid Screenshot Sample Sheet */}
-      <BottomSheet
-        open={sampleOpen}
-        onClose={() => setSampleOpen(false)}
-        title="Valid Order Screenshot Sample"
-        triggerRef={sampleBtnRef}
-        variant={isDesktop ? 'modal' : 'sheet'}
-      >
-        <div className="flex flex-col gap-4">
-          <p className="sv-label text-ink-secondary m-0">
-            Capture the full order summary showing the Order ID, item details,
-            order date, and total price clearly.
-          </p>
-          <img
-            src="/samples/order-sample.jpg"
-            alt="Valid desktop and mobile full-screen order confirmation screenshot examples from Flipkart, Amazon, Myntra, and Blinkit"
-            className="sv-sample-img"
-          />
-          <Button
-            variant="secondary"
-            fullWidth
-            onClick={() => setSampleOpen(false)}
-          >
-            Got it
-          </Button>
-        </div>
-      </BottomSheet>
+      <div className="sv-sheet-topmost">
+        <BottomSheet
+          open={sampleOpen}
+          onClose={() => setSampleOpen(false)}
+          title="Valid Order Screenshot Sample"
+          triggerRef={sampleBtnRef}
+          variant={isDesktop ? 'modal' : 'sheet'}
+        >
+          <div className="flex flex-col gap-4">
+            <p className="sv-label text-ink-secondary m-0">
+              Capture the full order summary showing the Order ID, item details,
+              order date, and total price clearly.
+            </p>
+            <img
+              src="/samples/order-sample.jpg"
+              alt="Valid desktop and mobile full-screen order confirmation screenshot examples from Flipkart and Amazon"
+              className="sv-sample-img"
+            />
+            <Button
+              variant="secondary"
+              fullWidth
+              onClick={() => setSampleOpen(false)}
+            >
+              Got it
+            </Button>
+          </div>
+        </BottomSheet>
+      </div>
     </>
   );
 }

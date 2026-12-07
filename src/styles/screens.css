@@ -1178,7 +1178,88 @@
   padding: var(--space-32) var(--space-20);
   border: var(--hairline) solid var(--line);
   background-color: var(--surface);
+  background-image:
+    radial-gradient(
+      at 18% 18%,
+      rgba(26, 127, 75, 0.08) 0%,
+      transparent 55%
+    ),
+    radial-gradient(
+      at 85% 25%,
+      rgba(26, 127, 75, 0.06) 0%,
+      transparent 50%
+    ),
+    radial-gradient(
+      at 50% 95%,
+      rgba(26, 127, 75, 0.05) 0%,
+      transparent 60%
+    );
   box-shadow: var(--elev-1);
+}
+
+/* Horizontal Snap-Scroll Category Pills */
+.sv-category-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding: var(--space-4) 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sv-category-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.sv-category-pill {
+  scroll-snap-align: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--tap-mobile);
+  padding: var(--space-8) var(--space-16);
+  border-radius: var(--r-full);
+  background-color: var(--surface);
+  color: var(--ink);
+  border: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-1);
+  font-family: var(--font-sans);
+  font-size: var(--text-label);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-tab) var(--ease-press),
+    color var(--dur-tab) var(--ease-press),
+    border-color var(--dur-tab) var(--ease-press),
+    transform var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-category-pill {
+    min-height: var(--tap-desktop);
+  }
+}
+
+@media (hover: hover) {
+  .sv-category-pill:hover {
+    border-color: var(--accent);
+    transform: translateY(calc(var(--hairline) * -1));
+  }
+}
+
+.sv-category-pill--active {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.sv-sheet-topmost .sv-sheet-backdrop {
+  z-index: 65;
 }
 
 @media (min-width: 768px) {

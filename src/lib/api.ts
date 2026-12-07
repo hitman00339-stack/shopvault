@@ -607,3 +607,62 @@ export function recordRecentProductId(id: string): string[] {
   }
   return next;
 }
+
+export type SupportTicketStatus = 'OPEN' | 'RESOLVED' | 'CLOSED';
+
+export interface SupportTicket {
+  id: string;
+  userId: string;
+  subject: string;
+  description: string;
+  status: SupportTicketStatus;
+  attachmentUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+  };
+}
+
+function normalizeTicket(t: SupportTicket): SupportTicket {
+  return {
+    ...t,
+    attachmentUrl: t.attachmentUrl ? resolveAssetUrl(t.attachmentUrl) : undefined,
+  };
+}
+
+export async function createSupportTicket(
+  formData: FormData,
+): Promise<SupportTicket> {
+  const created = await apiClient<SupportTicket>('/api/support', {
+    method: 'POST',
+    body: formData,
+  });
+  return normalizeTicket(created);
+}
+
+export async function fetchMySupportTickets(): Promise<SupportTicket[]> {
+  if (!getAuthToken()) return [];
+  const list = await apiClient<SupportTicket[]>('/api/support/my-tickets');
+  return list.map(normalizeTicket);
+}
+
+export async function fetchAllSupportTickets(): Promise<SupportTicket[]> {
+  if (!getAuthToken()) return [];
+  const list = await apiClient<SupportTicket[]>('/api/support/all');
+  return list.map(normalizeTicket);
+}
+
+export async function updateSupportTicketStatus(
+  id: string,
+  status: SupportTicketStatus,
+): Promise<SupportTicket> {
+  const updated = await apiClient<SupportTicket>(`/api/support/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+  return normalizeTicket(updated);
+}

@@ -1,8 +1,25 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Lock, Moon, Search, Sun } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  ChevronRight,
+  Cpu,
+  Home,
+  LayoutGrid,
+  Lock,
+  Moon,
+  Search,
+  Shirt,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import { Button, Card, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
+import {
+  matchesStoreCategory,
+  STORE_CATEGORIES,
+  type StoreCategory,
+} from '../data/categories';
 import type { Brand, Product } from '../data/products';
 import { fetchBrands, fetchProducts } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
@@ -21,12 +38,22 @@ const LOCKED_PREVIEW_SLOTS = [
   { id: 'slot-4', tag: 'FLK', label: 'Smart Accessories' },
 ];
 
+const CATEGORY_ICONS: Record<StoreCategory, typeof LayoutGrid> = {
+  All: LayoutGrid,
+  Electronics: Cpu,
+  Home: Home,
+  Fashion: Shirt,
+  Beauty: Sparkles,
+};
+
 export function LandingPage() {
   const { theme, toggle } = useTheme();
+  const shouldReduceMotion = useReducedMotion();
   const [loading, setLoading] = useState(true);
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<StoreCategory>('All');
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -61,16 +88,19 @@ export function LandingPage() {
 
   const filteredOffers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return liveOffers;
     return liveOffers.filter((p) => {
-      const brand = (brandNameById.get(p.brandId) ?? '').toLowerCase();
+      const brand = brandNameById.get(p.brandId) ?? '';
+      if (!matchesStoreCategory(p, activeCategory, brand)) {
+        return false;
+      }
+      if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         p.sourcePlatform.toLowerCase().includes(q) ||
-        brand.includes(q)
+        brand.toLowerCase().includes(q)
       );
     });
-  }, [liveOffers, searchQuery, brandNameById]);
+  }, [liveOffers, searchQuery, brandNameById, activeCategory]);
 
   const handleHeroSearch = (e: FormEvent) => {
     e.preventDefault();
@@ -193,6 +223,32 @@ export function LandingPage() {
             </Link>
           </div>
 
+          {/* Horizontal Snap-Scroll Category Pills */}
+          <div
+            role="group"
+            aria-label="Browse categories"
+            className="sv-category-strip"
+          >
+            {STORE_CATEGORIES.map((category) => {
+              const Icon = CATEGORY_ICONS[category];
+              const active = activeCategory === category;
+              return (
+                <button
+                  key={category}
+                  type="button"
+                  onClick={() => setActiveCategory(category)}
+                  aria-pressed={active}
+                  className={`sv-category-pill ${
+                    active ? 'sv-category-pill--active' : ''
+                  }`.trim()}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{category}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {loading ? (
             <div
               className="sv-product-grid"
@@ -264,23 +320,39 @@ export function LandingPage() {
           ) : filteredOffers.length === 0 ? (
             <EmptyState
               title="No matching live offers"
-              description="Try another brand or product keyword to see available drops."
+              description="Try another category or product keyword to see available drops."
               action={{
                 label: 'Show all offers',
-                onClick: () => setSearchQuery(''),
+                onClick: () => {
+                  setSearchQuery('');
+                  setActiveCategory('All');
+                },
               }}
             />
           ) : (
             <div className="sv-product-grid">
-              {filteredOffers.map((product) => (
-                <PublicProductCard
+              {filteredOffers.map((product, idx) => (
+                <motion.div
                   key={product.id}
-                  product={product}
-                  onBuyNow={(p) => {
-                    setHasOpenedBuy(true);
-                    setBuyProduct(p);
+                  initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 }}
+                  whileInView={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 0.15 }}
+                  transition={{
+                    duration: 0.35,
+                    delay: Math.min(idx * 0.05, 0.3),
                   }}
-                />
+                  whileHover={shouldReduceMotion ? undefined : { scale: 1.02 }}
+                  className="flex"
+                >
+                  <PublicProductCard
+                    product={product}
+                    onBuyNow={(p) => {
+                      setHasOpenedBuy(true);
+                      setBuyProduct(p);
+                    }}
+                    className="w-full"
+                  />
+                </motion.div>
               ))}
             </div>
           )}

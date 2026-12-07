@@ -6,6 +6,7 @@ import {
   Compass,
   FileText,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   MessageSquare,
   Moon,
@@ -81,6 +82,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       shortLabel: 'Queries',
       icon: <MessageSquare className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
+    {
+      to: '/user/support',
+      label: 'Support',
+      shortLabel: 'Support',
+      icon: <LifeBuoy className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
   ],
   mediator: [
     {
@@ -106,6 +113,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Bank & Profile',
       shortLabel: 'Bank',
       icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/support',
+      label: 'Support',
+      shortLabel: 'Support',
+      icon: <LifeBuoy className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
   ],
   admin: [
@@ -138,6 +151,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Deals Ledger',
       shortLabel: 'Deals',
       icon: <Briefcase className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/support',
+      label: 'Support',
+      shortLabel: 'Support',
+      icon: <LifeBuoy className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/settings',
