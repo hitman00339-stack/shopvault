@@ -67,10 +67,22 @@ export async function dispatchVoiceCall(
       throw new Error('OMNIDIM_AGENT_ID is not configured with a valid agent ID.');
     }
 
+    const messageText =
+      typeof callContext.message === 'string' && callContext.message.trim()
+        ? callContext.message.trim()
+        : typeof callContext.message_context === 'string'
+          ? callContext.message_context.trim()
+          : '';
+
+    const normalizedContext: Record<string, unknown> = {
+      ...callContext,
+      ...(messageText ? { message: messageText } : {}),
+    };
+
     await client.calls.dispatch({
       agent_id: agentId,
       to_number: formattedNumber,
-      call_context: callContext,
+      call_context: normalizedContext,
     });
   } catch (error) {
     console.error(`Failed to dispatch OmniDimension ${label}:`, error);
@@ -83,12 +95,13 @@ export async function sendVoiceOtp(
   otp: string,
 ): Promise<void> {
   const spokenOtp = otp.split('').join(' ');
+  const messageText = `नमस्ते। आपका वेरिफिकेशन कोड है: ${otp}`;
   await dispatchVoiceCall(
     phoneNumber,
     {
+      message: messageText,
       otp,
       spoken_otp: spokenOtp,
-      message: `Your ShopVault verification code is ${spokenOtp}`,
     },
     'Voice OTP',
   );

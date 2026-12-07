@@ -25,11 +25,11 @@ export async function triggerHindiVoiceCall(
     await dispatchVoiceCall(
       phoneNumber,
       {
+        ...extraContext,
         message: messageContext,
         message_context: messageContext,
         language: 'hi',
         spoken_language: 'Hindi',
-        ...extraContext,
       },
       'Hindi Voice Call',
     );
