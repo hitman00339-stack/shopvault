@@ -44,10 +44,10 @@ export function calculateOrderFinances(
     ? order.orderAmount + (product?.sellerCommission ?? 0)
     : (product?.sellerDealAmount ?? 0);
 
-  // What the Admin pays the User (full refund on Commission deals; fee handled separately)
+  // What the Admin pays the User (full refund on Commission deals; User Cashback = offerPrice on Margin deals)
   const userPayout = isCommission
     ? order.orderAmount
-    : order.orderAmount - (product?.offerPrice ?? 0);
+    : Math.max(0, product?.offerPrice ?? 0);
 
   // What the Admin pays the Mediator
   const mediatorPayout = mediatorCommission;

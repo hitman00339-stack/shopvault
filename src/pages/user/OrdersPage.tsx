@@ -117,6 +117,7 @@ export function OrdersPage() {
     for (const order of orders) {
       const product =
         productById[order.productId] ??
+        order.product ??
         (order.offerPrice !== undefined
           ? { offerPrice: order.offerPrice }
           : undefined);
@@ -284,7 +285,12 @@ export function OrdersPage() {
       header: 'PAYOUT & AMOUNT',
       align: 'right',
       render: (order) => {
-        const product = productById[order.productId];
+        const product =
+          productById[order.productId] ??
+          order.product ??
+          (order.offerPrice !== undefined
+            ? { offerPrice: order.offerPrice }
+            : undefined);
         const payoutAmount = calculateOrderFinances(
           order,
           product,
@@ -530,6 +536,7 @@ export function OrdersPage() {
                               calculateOrderFinances(
                                 order,
                                 product ??
+                                  order.product ??
                                   (order.offerPrice !== undefined
                                     ? { offerPrice: order.offerPrice }
                                     : undefined),

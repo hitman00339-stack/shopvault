@@ -726,7 +726,7 @@ export function ProductFormPage() {
               </div>
               <span className="sv-micro text-ink-secondary">
                 {dealModel === 'MARGIN'
-                  ? 'Margin: Seller pays the agreed deal amount; user receives cashback equal to Order Amount minus Offer Price.'
+                  ? 'Margin: Seller pays Seller Deal Amount; User pays Net Cost (MRP minus User Cashback) and receives User Cashback.'
                   : 'Commission: User receives full refund of Order Amount; seller pays Order Amount plus Seller Commission.'}
               </span>
             </div>

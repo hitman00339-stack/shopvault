@@ -52,10 +52,10 @@ function truncateProductName(name: string, maxChars = 45): string {
 
 function getOptionPriceText(item: Product): string {
   const isComm = (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
-  if (isComm && item.offerPrice <= 0) {
-    return `(Refund ${formatINR(item.actualPrice)})`;
-  }
-  return `(${formatINR(item.offerPrice)})`;
+  const netCost = isComm
+    ? Math.max(0, item.dealFee || 0)
+    : Math.max(0, item.actualPrice - item.offerPrice);
+  return `(${formatINR(netCost)})`;
 }
 
 function formatRemainingHms(ms: number): string {
@@ -323,13 +323,26 @@ export function BuyNowSheet({
       setResolvedCommissionKey('');
       return;
     }
+    const isSelfMediator =
+      isMediator &&
+      Boolean(session?.name) &&
+      mediatorName.trim().toLowerCase() === session!.name.trim().toLowerCase();
+    const lookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
+
+    if (isSelfMediator && typeof activeProduct.commissionAmount === 'number') {
+      setSelectedMediatorCommission(activeProduct.commissionAmount);
+      setResolvedCommissionKey(lookupKey);
+      return;
+    }
+
     let active = true;
     const matchedMediator = approvedMediators.find(
       (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
     );
-    const lookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
+    const targetMediatorId =
+      matchedMediator?.id ?? (isSelfMediator ? session?.id : undefined);
     fetchMediatorCommissionLookup(activeProduct.id, {
-      mediatorId: matchedMediator?.id,
+      mediatorId: targetMediatorId,
       mediatorName: mediatorName.trim(),
     })
       .then((amount) => {
@@ -345,7 +358,16 @@ export function BuyNowSheet({
     return () => {
       active = false;
     };
-  }, [isOpen, activeProduct?.id, mediatorName, approvedMediators]);
+  }, [
+    isOpen,
+    isMediator,
+    session?.id,
+    session?.name,
+    activeProduct?.id,
+    activeProduct?.commissionAmount,
+    mediatorName,
+    approvedMediators,
+  ]);
 
   useEffect(() => {
     if (!productPickerOpen) return;
@@ -536,16 +558,28 @@ export function BuyNowSheet({
       const matchedMediator = approvedMediators.find(
         (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
       );
+      const isSelfMediator =
+        isMediator &&
+        Boolean(session?.name) &&
+        mediatorName.trim().toLowerCase() === session!.name.trim().toLowerCase();
+      const targetMediatorId =
+        matchedMediator?.id ?? (isSelfMediator ? session?.id : undefined);
       const currentLookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
-      let finalCommission = selectedMediatorCommission;
-      if (resolvedCommissionKey !== currentLookupKey) {
+      let finalCommission =
+        isSelfMediator && typeof activeProduct.commissionAmount === 'number'
+          ? activeProduct.commissionAmount
+          : selectedMediatorCommission;
+      if (
+        !(isSelfMediator && typeof activeProduct.commissionAmount === 'number') &&
+        resolvedCommissionKey !== currentLookupKey
+      ) {
         finalCommission = await fetchMediatorCommissionLookup(activeProduct.id, {
-          mediatorId: matchedMediator?.id,
+          mediatorId: targetMediatorId,
           mediatorName: mediatorName.trim(),
         }).catch(() => 0);
       }
-      if (matchedMediator?.id) {
-        formData.append('mediatorId', matchedMediator.id);
+      if (targetMediatorId) {
+        formData.append('mediatorId', targetMediatorId);
       }
       formData.append('mediatorCommission', String(finalCommission));
       if (activeDealFee > 0) {
@@ -742,6 +776,18 @@ export function BuyNowSheet({
                       <span>Order link</span>
                       <ExternalLink className="w-3 h-3" aria-hidden="true" />
                     </a>
+                    {isMediator && (
+                      <Chip tone="success">
+                        Your Commission:{' '}
+                        {formatINR(
+                          typeof activeProduct.commissionAmount === 'number' &&
+                            mediatorName.trim().toLowerCase() ===
+                              (session?.name ?? '').trim().toLowerCase()
+                            ? activeProduct.commissionAmount
+                            : selectedMediatorCommission,
+                        )}
+                      </Chip>
+                    )}
                   </div>
                 </div>
               </div>

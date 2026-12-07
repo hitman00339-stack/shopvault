@@ -288,6 +288,9 @@ router.post(
           : 0;
 
       let targetMediatorId = bodyMediatorId;
+      if (!targetMediatorId && isMediatorOrder) {
+        targetMediatorId = req.user.userId;
+      }
       if (!targetMediatorId && mediatorName.trim()) {
         const medUser = await prisma.user.findFirst({
           where: {
@@ -977,7 +980,7 @@ router.patch(
         const isCommissionDeal = updated.product?.dealModel === 'COMMISSION';
         const userPayoutAmount = isCommissionDeal
           ? updated.orderAmount
-          : Math.max(0, updated.orderAmount - (updated.product?.offerPrice ?? 0));
+          : Math.max(0, updated.product?.offerPrice ?? 0);
         const mediatorCommissionAmount = updated.mediatorCommission || 0;
         const userRecipientEmail =
           updated.user?.email || updated.userEmail || '';
