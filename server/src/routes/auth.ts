@@ -24,6 +24,7 @@ function formatUserResponse(user: {
   bankName: string | null;
   accountNumber: string | null;
   ifscCode: string | null;
+  upiId: string | null;
   joinedAt: Date;
 }) {
   const normalizedRole = user.role.toLowerCase() as 'user' | 'mediator' | 'admin';
@@ -40,6 +41,7 @@ function formatUserResponse(user: {
     bankName: user.bankName ?? undefined,
     accountNumber: user.accountNumber ?? undefined,
     ifscCode: user.ifscCode ?? undefined,
+    upiId: user.upiId ?? undefined,
     joinedAt: user.joinedAt.toISOString(),
   };
 }

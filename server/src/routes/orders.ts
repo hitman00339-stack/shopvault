@@ -405,6 +405,259 @@ router.get(
 );
 
 router.get(
+  '/track/:orderId',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const rawParam = String(req.params.orderId ?? '').trim();
+      const cleanId = rawParam.replace(/^#+/, '').trim();
+      if (!cleanId) {
+        res.status(400).json({ error: 'Order ID is required.' });
+        return;
+      }
+
+      const idMatchWhere = {
+        OR: [
+          { orderId: { equals: cleanId, mode: 'insensitive' as const } },
+          { id: cleanId },
+          ...(cleanId.length >= 6
+            ? [{ id: { endsWith: cleanId } }]
+            : []),
+        ],
+      };
+
+      const roleNormalized = req.user.role.toLowerCase();
+      const scopedWhere =
+        roleNormalized === 'admin'
+          ? idMatchWhere
+          : roleNormalized === 'mediator'
+            ? {
+                AND: [
+                  idMatchWhere,
+                  {
+                    OR: [
+                      { userId: req.user.userId },
+                      {
+                        mediatorName: {
+                          equals: req.user.name,
+                          mode: 'insensitive' as const,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              }
+            : {
+                AND: [idMatchWhere, { userId: req.user.userId }],
+              };
+
+      const found = await prisma.order.findFirst({
+        where: scopedWhere,
+        orderBy: { submittedAt: 'desc' },
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+          product: {
+            select: {
+              id: true,
+              name: true,
+              imageUrl: true,
+              sourcePlatform: true,
+              offerPrice: true,
+              actualPrice: true,
+              dealModel: true,
+              sellerCommission: true,
+              sellerDealAmount: true,
+            },
+          },
+        },
+      });
+
+      if (!found) {
+        res.status(404).json({ error: 'Order not found. Please check the ID.' });
+        return;
+      }
+
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const anchorDate = found.verifiedAt ?? found.submittedAt;
+      const elapsedDays = Math.floor((Date.now() - anchorDate.getTime()) / DAY_MS);
+      const waitDaysRemaining = Math.max(0, 15 - elapsedDays);
+      const isReviewSubmitted =
+        Boolean(found.reviewSubmittedAt) ||
+        found.reviewApprovalStatus === 'PENDING' ||
+        found.reviewApprovalStatus === 'APPROVED' ||
+        found.reviewApprovalStatus === 'REJECTED';
+
+      let trackingStatus = 'Pending Verification';
+      if (found.refundStatus === 'REQUESTED') {
+        trackingStatus = 'Refund Requested';
+      } else if (found.refundStatus === 'APPROVED') {
+        trackingStatus = 'Refund Approved';
+      } else if (found.refundStatus === 'REJECTED') {
+        trackingStatus = 'Refund Declined';
+      } else if (found.adminVerificationStatus === 'REJECTED') {
+        trackingStatus = 'Rejected by Admin';
+      } else if (found.verificationStatus === 'rejected') {
+        trackingStatus = 'Verification Rejected';
+      } else if (found.reviewApprovalStatus === 'APPROVED') {
+        trackingStatus =
+          found.userPayoutStatus === 'PAID' || found.payoutStatus === 'PAID_TO_USER'
+            ? 'Approved & Paid'
+            : 'Approved — Payout Queued';
+      } else if (found.reviewApprovalStatus === 'REJECTED') {
+        trackingStatus = 'Review Rejected';
+      } else if (isReviewSubmitted) {
+        trackingStatus = 'Review Submitted — Awaiting Approval';
+      } else if (found.adminVerificationStatus === 'VERIFIED') {
+        trackingStatus =
+          waitDaysRemaining > 0
+            ? `15-Day Wait (${waitDaysRemaining}d remaining)`
+            : 'Ready for Review Submission';
+      } else if (found.verificationStatus === 'verified') {
+        trackingStatus = 'Verified by Mediator — Awaiting Admin';
+      }
+
+      const timeline = [
+        {
+          key: 'submitted',
+          label: 'Order Submitted',
+          description: `Order #${found.orderId || found.id.slice(-6)} logged for ₹${found.orderAmount.toLocaleString('en-IN')}.`,
+          timestamp: found.submittedAt.toISOString(),
+          status: 'completed' as const,
+        },
+        {
+          key: 'mediator',
+          label: 'Mediator Verification',
+          description:
+            found.verificationStatus === 'verified'
+              ? `Verified by ${found.mediatorName}.`
+              : found.verificationStatus === 'rejected'
+                ? found.verificationNote || `Rejected by ${found.mediatorName}.`
+                : `Awaiting verification from ${found.mediatorName}.`,
+          timestamp: found.verifiedAt ? found.verifiedAt.toISOString() : undefined,
+          status:
+            found.verificationStatus === 'verified'
+              ? ('completed' as const)
+              : found.verificationStatus === 'rejected'
+                ? ('rejected' as const)
+                : ('active' as const),
+        },
+        {
+          key: 'wait',
+          label: 'Admin Approval & 15-Day Escrow Hold',
+          description:
+            found.adminVerificationStatus === 'REJECTED'
+              ? 'Order rejected by Admin.'
+              : found.adminVerificationStatus === 'VERIFIED'
+                ? waitDaysRemaining > 0 && !isReviewSubmitted
+                  ? `${waitDaysRemaining} day(s) remaining before review submission unlocks.`
+                  : '15-day escrow hold completed.'
+                : found.verificationStatus === 'verified'
+                  ? 'Pending final Admin verification.'
+                  : 'Starts after Mediator verification.',
+          timestamp: found.verifiedAt ? found.verifiedAt.toISOString() : undefined,
+          status:
+            found.adminVerificationStatus === 'REJECTED'
+              ? ('rejected' as const)
+              : found.adminVerificationStatus === 'VERIFIED' &&
+                  (waitDaysRemaining === 0 || isReviewSubmitted)
+                ? ('completed' as const)
+                : found.adminVerificationStatus === 'VERIFIED' ||
+                    found.verificationStatus === 'verified'
+                  ? ('active' as const)
+                  : ('pending' as const),
+        },
+        {
+          key: 'review',
+          label: 'Review & Proof Submitted',
+          description: isReviewSubmitted
+            ? 'Final review link and screenshot submitted.'
+            : found.adminVerificationStatus === 'VERIFIED' &&
+                waitDaysRemaining === 0
+              ? 'Review window open — upload review link and screenshot.'
+              : 'Available once the 15-day escrow wait finishes.',
+          timestamp: found.reviewSubmittedAt
+            ? found.reviewSubmittedAt.toISOString()
+            : undefined,
+          status: isReviewSubmitted
+            ? ('completed' as const)
+            : found.adminVerificationStatus === 'VERIFIED' &&
+                waitDaysRemaining === 0
+              ? ('active' as const)
+              : ('pending' as const),
+        },
+        {
+          key: 'approved',
+          label: 'Approved & Payout',
+          description:
+            found.reviewApprovalStatus === 'APPROVED'
+              ? found.userPayoutStatus === 'PAID' ||
+                found.payoutStatus === 'PAID_TO_USER'
+                ? 'Review approved and payout completed.'
+                : 'Review approved — payout is being processed.'
+              : found.reviewApprovalStatus === 'REJECTED'
+                ? found.verificationNote || 'Submitted review was declined.'
+                : isReviewSubmitted
+                  ? 'Awaiting final Admin review approval.'
+                  : 'Completes after review approval.',
+          timestamp: undefined,
+          status:
+            found.reviewApprovalStatus === 'APPROVED'
+              ? ('completed' as const)
+              : found.reviewApprovalStatus === 'REJECTED'
+                ? ('rejected' as const)
+                : isReviewSubmitted
+                  ? ('active' as const)
+                  : ('pending' as const),
+        },
+      ];
+
+      if (found.refundStatus !== 'NONE') {
+        timeline.push({
+          key: 'refund',
+          label: `Refund ${found.refundStatus}`,
+          description:
+            found.refundStatus === 'APPROVED'
+              ? 'Refund approved to saved payout method.'
+              : found.refundStatus === 'REJECTED'
+                ? 'Refund request declined.'
+                : 'Refund requested by customer.',
+          timestamp: found.updatedAt.toISOString(),
+          status:
+            found.refundStatus === 'APPROVED'
+              ? ('completed' as const)
+              : found.refundStatus === 'REJECTED'
+                ? ('rejected' as const)
+                : ('active' as const),
+        });
+      }
+
+      res.json({
+        order: serializeOrder(found),
+        product: found.product ?? null,
+        trackingStatus,
+        timeline,
+      });
+    } catch (err) {
+      console.error('Track order error:', err);
+      res.status(500).json({ error: 'Failed to track order.' });
+    }
+  },
+);
+
+router.get(
   '/',
   authenticate,
   requireRole('admin'),

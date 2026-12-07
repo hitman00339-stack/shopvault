@@ -24,7 +24,13 @@ import {
   fetchUserOrders,
   formatINR,
   requestOrderRefund,
+  trackOrderById,
+  type OrderTrackingResponse,
 } from '../../lib/api';
+import {
+  OrderTrackingSearchBar,
+  OrderTrackingSheet,
+} from '../../components/shop/OrderTrackingSheet';
 import { calculateOrderFinances } from '../../lib/utils';
 
 const BuyNowSheet = lazy(() =>
@@ -61,7 +67,11 @@ export function OrdersPage() {
   const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
   const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
   const [previewOrder, setPreviewOrder] = useState<OrderSubmission | null>(null);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingResult, setTrackingResult] =
+    useState<OrderTrackingResponse | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   useEffect(() => {
     let active = true;
@@ -99,11 +109,26 @@ export function OrdersPage() {
       setOrders((prev) =>
         prev.map((o) => (o.id === updated.id ? updated : o)),
       );
+      setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
     } catch (err) {
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to request refund.',
       );
+    }
+  };
+
+  const handleTrackOrder = async (orderIdQuery: string) => {
+    setTrackingLoading(true);
+    try {
+      const result = await trackOrderById(orderIdQuery);
+      setTrackingResult(result);
+    } catch {
+      setToastTone('danger');
+      setToast('Order not found. Please check the ID.');
+    } finally {
+      setTrackingLoading(false);
     }
   };
 
@@ -299,6 +324,11 @@ export function OrdersPage() {
   return (
     <AppShell variant="user" title="Order History">
       <div className="sv-shop-container mx-auto flex flex-col gap-8">
+        <OrderTrackingSearchBar
+          loading={trackingLoading}
+          onSearch={handleTrackOrder}
+        />
+
         <header className="flex flex-col gap-1">
           <h1 className="sv-h1 text-ink">Order History</h1>
           <p className="sv-body text-ink-secondary m-0">
@@ -557,7 +587,16 @@ export function OrdersPage() {
         )}
       </BottomSheet>
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <OrderTrackingSheet
+        tracking={trackingResult}
+        onClose={() => setTrackingResult(null)}
+      />
+
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

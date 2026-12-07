@@ -53,19 +53,31 @@ router.put(
         return;
       }
 
-      const { bankName, accountNumber, ifscCode } = req.body as {
+      const { bankName, accountNumber, ifscCode, upiId } = req.body as {
         bankName?: string;
         accountNumber?: string;
         ifscCode?: string;
+        upiId?: string;
       };
 
       const cleanBank = (bankName ?? '').trim();
       const cleanAcc = (accountNumber ?? '').trim();
       const cleanIfsc = (ifscCode ?? '').trim().toUpperCase();
+      const cleanUpi = (upiId ?? '').trim();
 
-      if (!cleanBank || !cleanAcc || !cleanIfsc) {
+      const hasAllBank = Boolean(cleanBank && cleanAcc && cleanIfsc);
+      const hasAnyBank = Boolean(cleanBank || cleanAcc || cleanIfsc);
+
+      if (hasAnyBank && !hasAllBank) {
         res.status(400).json({
-          error: 'Bank name, account number, and IFSC code are required.',
+          error: 'Bank name, account number, and IFSC code must all be completed together.',
+        });
+        return;
+      }
+
+      if (!hasAllBank && !cleanUpi) {
+        res.status(400).json({
+          error: 'Provide a UPI ID or complete Bank Name, Account Number, and IFSC code.',
         });
         return;
       }
@@ -73,9 +85,10 @@ router.put(
       const updated = await prisma.user.update({
         where: { id: req.user.userId },
         data: {
-          bankName: cleanBank,
-          accountNumber: cleanAcc,
-          ifscCode: cleanIfsc,
+          bankName: cleanBank || null,
+          accountNumber: cleanAcc || null,
+          ifscCode: cleanIfsc || null,
+          upiId: cleanUpi || null,
         },
       });
 
@@ -84,15 +97,17 @@ router.put(
           id: updated.id,
           name: updated.name,
           email: updated.email,
-          role: updated.role,
+          role: updated.role.toLowerCase(),
           mediatorStatus: updated.mediatorStatus,
-          mediatorId: updated.role === 'mediator' ? updated.id : undefined,
+          mediatorId:
+            updated.role.toLowerCase() === 'mediator' ? updated.id : undefined,
           trustScore: updated.trustScore,
           phone: updated.phone ?? undefined,
           isVerified: updated.isVerified,
-          bankName: updated.bankName,
-          accountNumber: updated.accountNumber,
-          ifscCode: updated.ifscCode,
+          bankName: updated.bankName ?? undefined,
+          accountNumber: updated.accountNumber ?? undefined,
+          ifscCode: updated.ifscCode ?? undefined,
+          upiId: updated.upiId ?? undefined,
           joinedAt: updated.joinedAt.toISOString(),
         },
       });
@@ -148,6 +163,7 @@ router.post(
           bankName: updated.bankName ?? undefined,
           accountNumber: updated.accountNumber ?? undefined,
           ifscCode: updated.ifscCode ?? undefined,
+          upiId: updated.upiId ?? undefined,
           joinedAt: updated.joinedAt.toISOString(),
         },
       });

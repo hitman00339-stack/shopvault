@@ -639,6 +639,10 @@
   background-color: var(--warning);
 }
 
+.sv-timeline-dot--rejected {
+  background-color: var(--danger);
+}
+
 /* Desktop Table Shell (hidden below md) */
 .sv-table-wrap {
   display: none;

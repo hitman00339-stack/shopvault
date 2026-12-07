@@ -35,6 +35,7 @@ export interface AuthSession {
   bankName?: string;
   accountNumber?: string;
   ifscCode?: string;
+  upiId?: string;
 }
 
 interface AuthResponse {
@@ -355,9 +356,10 @@ export async function fetchCurrentUser(): Promise<AuthSession | null> {
 }
 
 export async function updateBankDetails(input: {
-  bankName: string;
-  accountNumber: string;
-  ifscCode: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  upiId?: string;
 }): Promise<AuthSession> {
   const data = await apiClient<{ user: AuthSession }>('/api/users/bank', {
     method: 'PUT',
@@ -473,6 +475,34 @@ export async function fetchUserOrders(): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
   const orders = await apiClient<OrderSubmission[]>('/api/orders/user');
   return orders.map(normalizeOrder);
+}
+
+export interface OrderTimelineStep {
+  key: string;
+  label: string;
+  description: string;
+  timestamp?: string;
+  status: 'completed' | 'active' | 'pending' | 'rejected';
+}
+
+export interface OrderTrackingResponse {
+  order: OrderSubmission;
+  product: Partial<Product> | null;
+  trackingStatus: string;
+  timeline: OrderTimelineStep[];
+}
+
+export async function trackOrderById(
+  orderId: string,
+): Promise<OrderTrackingResponse> {
+  const trimmed = orderId.trim();
+  const res = await apiClient<OrderTrackingResponse>(
+    `/api/orders/track/${encodeURIComponent(trimmed)}`,
+  );
+  return {
+    ...res,
+    order: normalizeOrder(res.order),
+  };
 }
 
 export async function fetchMediatorOrders(): Promise<OrderSubmission[]> {

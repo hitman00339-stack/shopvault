@@ -32,7 +32,13 @@ import {
   formatINR,
   loadSession,
   requestOrderRefund,
+  trackOrderById,
+  type OrderTrackingResponse,
 } from '../../lib/api';
+import {
+  OrderTrackingSearchBar,
+  OrderTrackingSheet,
+} from '../../components/shop/OrderTrackingSheet';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -73,7 +79,11 @@ export function QueuePage() {
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
   const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingResult, setTrackingResult] =
+    useState<OrderTrackingResponse | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   useEffect(() => {
     let active = true;
@@ -148,11 +158,26 @@ export function QueuePage() {
       setOrders((prev) =>
         prev.map((o) => (o.id === updated.id ? updated : o)),
       );
+      setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
     } catch (err) {
+      setToastTone('danger');
       setToast(
         err instanceof Error ? err.message : 'Failed to request refund.',
       );
+    }
+  };
+
+  const handleTrackOrder = async (orderIdQuery: string) => {
+    setTrackingLoading(true);
+    try {
+      const result = await trackOrderById(orderIdQuery);
+      setTrackingResult(result);
+    } catch {
+      setToastTone('danger');
+      setToast('Order not found. Please check the ID.');
+    } finally {
+      setTrackingLoading(false);
     }
   };
 
@@ -289,6 +314,11 @@ export function QueuePage() {
   return (
     <AppShell variant="mediator" title="Verification Queue">
       <div className="flex flex-col gap-6 pb-24 md:pb-16">
+        <OrderTrackingSearchBar
+          loading={trackingLoading}
+          onSearch={handleTrackOrder}
+        />
+
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex flex-col gap-2">
             <h1 className="sv-h1 text-ink">Verification Queue</h1>
@@ -614,7 +644,16 @@ export function QueuePage() {
         onConfirm={handleConfirmRefund}
       />
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <OrderTrackingSheet
+        tracking={trackingResult}
+        onClose={() => setTrackingResult(null)}
+      />
+
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

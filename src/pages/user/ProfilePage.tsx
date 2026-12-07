@@ -30,6 +30,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   const [bankName, setBankName] = useState(session?.bankName ?? '');
   const [accountNumber, setAccountNumber] = useState(session?.accountNumber ?? '');
   const [ifscCode, setIfscCode] = useState(session?.ifscCode ?? '');
+  const [upiId, setUpiId] = useState(session?.upiId ?? '');
   const [savingBank, setSavingBank] = useState(false);
   const [applyingMediator, setApplyingMediator] = useState(false);
   const [bankError, setBankError] = useState<string | undefined>();
@@ -44,6 +45,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
       setBankName(fresh.bankName ?? '');
       setAccountNumber(fresh.accountNumber ?? '');
       setIfscCode(fresh.ifscCode ?? '');
+      setUpiId(fresh.upiId ?? '');
     });
 
     const loadOrderCount =
@@ -61,21 +63,34 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
 
   const handleSaveBank = async (e: FormEvent) => {
     e.preventDefault();
-    if (!bankName.trim() || !accountNumber.trim() || !ifscCode.trim()) {
-      setBankError('Bank name, account number, and IFSC code are all required.');
+    const cleanBank = bankName.trim();
+    const cleanAcc = accountNumber.trim();
+    const cleanIfsc = ifscCode.trim().toUpperCase();
+    const cleanUpi = upiId.trim();
+    const hasAllBank = Boolean(cleanBank && cleanAcc && cleanIfsc);
+    const hasAnyBank = Boolean(cleanBank || cleanAcc || cleanIfsc);
+
+    if (hasAnyBank && !hasAllBank) {
+      setBankError('Bank name, account number, and IFSC code are all required when adding bank details.');
       return;
     }
+    if (!hasAllBank && !cleanUpi) {
+      setBankError('Enter a UPI ID or complete Bank Name, Account Number, and IFSC code.');
+      return;
+    }
+
     setBankError(undefined);
     setSavingBank(true);
     try {
       const updated = await updateBankDetails({
-        bankName: bankName.trim(),
-        accountNumber: accountNumber.trim(),
-        ifscCode: ifscCode.trim().toUpperCase(),
+        bankName: cleanBank,
+        accountNumber: cleanAcc,
+        ifscCode: cleanIfsc,
+        upiId: cleanUpi,
       });
       setSession(updated);
       setUser(updated);
-      setToast('Bank details saved for payouts & refunds.');
+      setToast('Payout details (UPI & Bank) saved for payouts & refunds.');
     } catch (err) {
       setBankError(
         err instanceof Error ? err.message : 'Failed to save bank details.',
@@ -217,6 +232,14 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
           </div>
 
           <form onSubmit={handleSaveBank} noValidate className="flex flex-col gap-4">
+            <Input
+              size="lg"
+              label="UPI ID"
+              value={upiId}
+              onChange={(e) => setUpiId(e.target.value)}
+              placeholder="yourname@upi"
+            />
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <Input
                 size="lg"
@@ -224,7 +247,6 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
                 value={bankName}
                 onChange={(e) => setBankName(e.target.value)}
                 placeholder="e.g. HDFC Bank"
-                required
               />
               <Input
                 size="lg"
@@ -232,7 +254,6 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
                 value={accountNumber}
                 onChange={(e) => setAccountNumber(e.target.value)}
                 placeholder="e.g. 501004829102"
-                required
               />
               <Input
                 size="lg"
@@ -241,7 +262,6 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
                 onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
                 placeholder="e.g. HDFC0001234"
                 error={bankError}
-                required
               />
             </div>
 
