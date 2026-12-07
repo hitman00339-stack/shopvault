@@ -113,7 +113,6 @@ type TouchedState = {
   orderDate: boolean;
   orderAmount: boolean;
   mediatorName: boolean;
-  userReviewText: boolean;
   screenshot: boolean;
 };
 
@@ -125,7 +124,6 @@ const INITIAL_TOUCHED: TouchedState = {
   orderDate: false,
   orderAmount: false,
   mediatorName: false,
-  userReviewText: false,
   screenshot: false,
 };
 
@@ -178,7 +176,6 @@ export function BuyNowSheet({
   const [orderAmount, setOrderAmount] = useState('');
   const [dealType, setDealType] = useState<DealType>('review');
   const [mediatorName, setMediatorName] = useState('');
-  const [userReviewText, setUserReviewText] = useState('');
   const [screenshotUrl, setScreenshotUrl] = useState('');
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotName, setScreenshotName] = useState('');
@@ -257,19 +254,11 @@ export function BuyNowSheet({
     );
     setOrderId('');
     setOrderDate(new Date().toISOString().slice(0, 10));
-    const initialIsComm =
-      initialProd &&
-      (initialProd.dealModel ?? initialProd.adminEarningType) === 'COMMISSION';
-    setOrderAmount(
-      initialProd
-        ? String(initialIsComm ? initialProd.actualPrice : initialProd.offerPrice)
-        : '',
-    );
+    setOrderAmount('');
     setDealType(initialProd?.dealType === 'rating' ? 'rating' : 'review');
     setMediatorName(isMediator && session?.name ? session.name : '');
     setSelectedMediatorCommission(0);
     setResolvedCommissionKey('');
-    setUserReviewText('');
     setScreenshotUrl('');
     setScreenshotFile(null);
     setScreenshotName('');
@@ -383,17 +372,8 @@ export function BuyNowSheet({
     handleFile(e.dataTransfer.files?.[0]);
   };
 
-  const platformLabel =
-    activeProduct?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon';
-
   const cleanPhoneDigits = whatsappNumber.replace(/\D/g, '');
   const parsedAmount = Number(orderAmount);
-  const requiresReviewText =
-    !isMediator &&
-    (dealType === 'review' ||
-      dealType === 'rating' ||
-      activeProduct?.dealType === 'review' ||
-      activeProduct?.dealType === 'rating');
 
   const emailValid = isMediator
     ? userEmail.trim().length === 0 || EMAIL_REGEX.test(userEmail.trim())
@@ -402,12 +382,13 @@ export function BuyNowSheet({
   const phoneValid = TEN_DIGIT_PHONE_REGEX.test(cleanPhoneDigits);
   const cleanOrderId = orderId.trim();
   const orderIdValid =
-    isMediator ||
-    (cleanOrderId.length >= 6 && /^[A-Za-z0-9-]+$/.test(cleanOrderId));
+    cleanOrderId.length >= 6 && /^[A-Za-z0-9-]+$/.test(cleanOrderId);
   const orderDateValid = orderDate.trim().length > 0;
-  const amountValid = Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const amountValid =
+    orderAmount.trim().length > 0 &&
+    Number.isFinite(parsedAmount) &&
+    parsedAmount > 0;
   const mediatorValid = mediatorName.trim().length > 0;
-  const reviewValid = !requiresReviewText || userReviewText.trim().length > 0;
   const screenshotValid =
     screenshotFile !== null &&
     screenshotUrl.trim().length > 0 &&
@@ -422,7 +403,6 @@ export function BuyNowSheet({
     orderDateValid &&
     amountValid &&
     mediatorValid &&
-    reviewValid &&
     screenshotValid;
 
   const canSubmit = allFieldsValid && confirmed;
@@ -446,7 +426,9 @@ export function BuyNowSheet({
 
   const orderIdError =
     (touched.orderId || submitAttempted) && !orderIdValid
-      ? `Enter a valid ${platformLabel} order ID (minimum 6 characters).`
+      ? cleanOrderId.length === 0
+        ? 'Order number is required.'
+        : 'Order number must be at least 6 characters (letters, numbers, or hyphens).'
       : undefined;
 
   const orderDateError =
@@ -456,17 +438,12 @@ export function BuyNowSheet({
 
   const amountError =
     (touched.orderAmount || submitAttempted) && !amountValid
-      ? 'Enter a valid total order amount greater than ₹0.'
+      ? 'Enter a valid order amount greater than ₹0.'
       : undefined;
 
   const mediatorError =
     (touched.mediatorName || submitAttempted) && !mediatorValid
       ? 'Please select an assigned mediator.'
-      : undefined;
-
-  const reviewError =
-    (touched.userReviewText || submitAttempted) && !reviewValid
-      ? 'Please enter your review or rating submission text.'
       : undefined;
 
   const screenshotError =
@@ -487,7 +464,6 @@ export function BuyNowSheet({
       orderDate: true,
       orderAmount: true,
       mediatorName: true,
-      userReviewText: true,
       screenshot: true,
     });
 
@@ -495,10 +471,8 @@ export function BuyNowSheet({
 
     const formData = new FormData();
     formData.append('productId', activeProduct.id);
-    if (orderId.trim()) {
-      formData.append('orderId', orderId.trim());
-      formData.append('platformOrderId', orderId.trim());
-    }
+    formData.append('orderId', cleanOrderId);
+    formData.append('platformOrderId', cleanOrderId);
     if (userEmail.trim()) {
       formData.append('userEmail', userEmail.trim());
     }
@@ -508,7 +482,6 @@ export function BuyNowSheet({
     formData.append('orderAmount', String(parsedAmount));
     formData.append('dealType', dealType);
     formData.append('mediatorName', mediatorName);
-    formData.append('userReviewText', userReviewText.trim());
     formData.append('screenshot', screenshotFile);
     if (replacingOrderId) {
       formData.append('replacingOrderId', replacingOrderId);
@@ -645,16 +618,6 @@ export function BuyNowSheet({
                               aria-selected={isSelected}
                               onClick={() => {
                                 setSelectedProductId(item.id);
-                                const foundIsComm =
-                                  (item.dealModel ?? item.adminEarningType) ===
-                                  'COMMISSION';
-                                setOrderAmount(
-                                  String(
-                                    foundIsComm
-                                      ? item.actualPrice
-                                      : item.offerPrice,
-                                  ),
-                                );
                                 setDealType(
                                   item.dealType === 'rating' ? 'rating' : 'review',
                                 );
@@ -798,13 +761,13 @@ export function BuyNowSheet({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <Input
                 type="text"
-                label={isMediator ? 'Platform Order ID (Optional)' : 'Order ID *'}
+                label="Order Number *"
                 value={orderId}
                 onChange={(e) => setOrderId(e.target.value)}
                 onBlur={() => markTouched('orderId')}
                 placeholder="e.g. 402-1234567-8901234"
-                error={isMediator ? undefined : orderIdError}
-                required={!isMediator}
+                error={orderIdError}
+                required
               />
               <Input
                 type="date"
@@ -817,17 +780,14 @@ export function BuyNowSheet({
               />
               <Input
                 type="number"
-                label="Total Order Amount *"
+                min={1}
+                step="any"
+                label="Order Amount *"
                 leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
                 value={orderAmount}
                 onChange={(e) => setOrderAmount(e.target.value)}
                 onBlur={() => markTouched('orderAmount')}
-                placeholder={String(
-                  (activeProduct.dealModel ?? activeProduct.adminEarningType) ===
-                    'COMMISSION'
-                    ? activeProduct.actualPrice
-                    : activeProduct.offerPrice,
-                )}
+                placeholder="Actual amount paid"
                 error={amountError}
                 required
               />
@@ -873,28 +833,6 @@ export function BuyNowSheet({
                   );
                 })}
               </div>
-            </div>
-
-            {/* Your Review / Rating Textarea */}
-            <div className="flex flex-col gap-2">
-              <label htmlFor="sv-user-review" className="sv-label text-ink">
-                Your Review/Rating *
-              </label>
-              <textarea
-                id="sv-user-review"
-                value={userReviewText}
-                onChange={(e) => setUserReviewText(e.target.value)}
-                onBlur={() => markTouched('userReviewText')}
-                placeholder="Paste or write your review or rating submission summary..."
-                aria-invalid={Boolean(reviewError) || undefined}
-                className={`sv-textarea ${reviewError ? 'sv-select--error' : ''}`.trim()}
-                required={requiresReviewText}
-              />
-              {reviewError && (
-                <span className="sv-label text-danger" role="alert">
-                  {reviewError}
-                </span>
-              )}
             </div>
 
             {/* Mediator Name Dropdown */}

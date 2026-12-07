@@ -255,11 +255,16 @@ router.post(
         return;
       }
 
-      if (!isMediatorOrder) {
-        if (!rawOrderId || !userEmail) {
-          res.status(400).json({ error: 'All required order fields must be provided.' });
-          return;
-        }
+      if (!rawOrderId || rawOrderId.length < 6) {
+        res.status(400).json({
+          error: 'Order number is required (minimum 6 characters).',
+        });
+        return;
+      }
+
+      if (!isMediatorOrder && !userEmail) {
+        res.status(400).json({ error: 'All required order fields must be provided.' });
+        return;
       }
 
       if (!req.file) {
