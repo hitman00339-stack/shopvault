@@ -29,7 +29,7 @@ export function clearAuthToken(): void {
 
 export function resolveAssetUrl(url: string): string {
   if (!url) return url;
-  if (url.startsWith('/uploads/')) {
+  if (url.startsWith('/uploads/') || url.startsWith('/api/')) {
     return `${API_BASE_URL}${url}`;
   }
   return url;

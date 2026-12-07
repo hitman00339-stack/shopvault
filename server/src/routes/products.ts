@@ -44,10 +44,9 @@ function parseDealEndsAt(raw: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-const PUBLIC_PRODUCT_SELECT = {
+const PUBLIC_LIST_PRODUCT_SELECT = {
   id: true,
   name: true,
-  imageUrl: true,
   sourcePlatform: true,
   sourceUrl: true,
   available: true,
@@ -67,6 +66,18 @@ const PUBLIC_PRODUCT_SELECT = {
   updatedAt: true,
 } as const;
 
+const ADMIN_LIST_PRODUCT_SELECT = {
+  ...PUBLIC_LIST_PRODUCT_SELECT,
+  sellerCommission: true,
+  sellerDealAmount: true,
+  adminProfit: true,
+} as const;
+
+const PUBLIC_PRODUCT_SELECT = {
+  ...PUBLIC_LIST_PRODUCT_SELECT,
+  imageUrl: true,
+} as const;
+
 const ADMIN_PRODUCT_SELECT = {
   ...PUBLIC_PRODUCT_SELECT,
   sellerCommission: true,
@@ -74,11 +85,18 @@ const ADMIN_PRODUCT_SELECT = {
   adminProfit: true,
 } as const;
 
+function resolvePublicImagePath(id: string, imageUrl: string | undefined, updatedAt: Date): string {
+  if (imageUrl && !imageUrl.startsWith('data:')) {
+    return imageUrl;
+  }
+  return `/api/products/${id}/image?v=${updatedAt.getTime()}`;
+}
+
 function serializeProduct(
   p: {
     id: string;
     name: string;
-    imageUrl: string;
+    imageUrl?: string;
     sourcePlatform: string;
     sourceUrl: string;
     available: number;
@@ -106,7 +124,7 @@ function serializeProduct(
   const base = {
     id: p.id,
     name: p.name,
-    imageUrl: p.imageUrl,
+    imageUrl: resolvePublicImagePath(p.id, p.imageUrl, p.updatedAt),
     sourcePlatform: p.sourcePlatform,
     sourceUrl: p.sourceUrl,
     available: p.available,
@@ -152,8 +170,9 @@ router.get('/', async (req, res: Response): Promise<void> => {
     const isAdmin = isAdminRequest(req);
     const products = await prisma.product.findMany({
       where: isAdmin ? undefined : { isVisible: true },
-      select: isAdmin ? ADMIN_PRODUCT_SELECT : PUBLIC_PRODUCT_SELECT,
+      select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
       orderBy: { createdAt: 'desc' },
+      take: 30,
     });
     res.json(products.map((p) => serializeProduct(p, isAdmin)));
   } catch (err) {
@@ -175,13 +194,14 @@ router.get(
       const products = await prisma.product.findMany({
         where: { isVisible: true },
         select: {
-          ...PUBLIC_PRODUCT_SELECT,
+          ...PUBLIC_LIST_PRODUCT_SELECT,
           mediatorCommissions: {
             where: { mediatorId: req.user.userId },
             select: { commissionAmount: true },
           },
         },
         orderBy: { createdAt: 'desc' },
+        take: 30,
       });
       res.json(
         products.map((p) =>
@@ -198,6 +218,43 @@ router.get(
     }
   },
 );
+
+router.get('/:id/image', async (req, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const product = await prisma.product.findUnique({
+      where: { id },
+      select: { imageUrl: true },
+    });
+    if (!product || !product.imageUrl) {
+      res.status(404).json({ error: 'Product image not found.' });
+      return;
+    }
+
+    const raw = product.imageUrl.trim();
+    if (raw.toLowerCase().startsWith('data:')) {
+      const match = /^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/is.exec(raw);
+      if (!match) {
+        res.status(415).json({ error: 'Unsupported image format.' });
+        return;
+      }
+      const mimeType = match[1];
+      const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader(
+        'Cache-Control',
+        'public, max-age=86400, stale-while-revalidate=604800',
+      );
+      res.send(buffer);
+      return;
+    }
+
+    res.redirect(302, raw);
+  } catch (err) {
+    console.error('Get product image error:', err);
+    res.status(500).json({ error: 'Failed to load product image.' });
+  }
+});
 
 router.get(
   '/:id/checkout-fee',
@@ -416,11 +473,16 @@ router.put(
         return;
       }
 
+      const trimmedImageUrl = body.imageUrl?.trim();
+      const isImageProxyRef =
+        Boolean(trimmedImageUrl) &&
+        trimmedImageUrl!.includes(`/api/products/${id}/image`);
+
       const updated = await prisma.product.update({
         where: { id },
         data: {
           name: body.name?.trim(),
-          imageUrl: body.imageUrl?.trim(),
+          ...(isImageProxyRef ? {} : { imageUrl: trimmedImageUrl }),
           sourcePlatform: body.sourcePlatform,
           sourceUrl: body.sourceUrl?.trim(),
           available,

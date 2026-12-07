@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ChevronRight, Lock, Moon, Sun } from 'lucide-react';
@@ -7,6 +8,7 @@ import { Button, Card, EmptyState, Logo, Skeleton, Toast } from '../components/u
 import type { DealCategory, Product } from '../data/products';
 import { fetchProducts } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
+import { queryKeys } from '../lib/queryClient';
 import { useTheme } from '../lib/theme';
 
 const BuyNowSheet = lazy(() =>
@@ -34,8 +36,6 @@ const CATEGORY_PILLS: Array<{ id: CategoryTab; label: string }> = [
 export function LandingPage() {
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
-  const [loading, setLoading] = useState(true);
-  const [products, setProducts] = useState<Product[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>('ALL');
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
@@ -43,19 +43,21 @@ export function LandingPage() {
 
   const isLoggedIn = Boolean(getAuthToken());
 
-  useEffect(() => {
-    let active = true;
-    fetchProducts()
-      .catch(() => [])
-      .then((prods) => {
-        if (!active) return;
-        setProducts(prods);
-        setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const {
+    data: products = [],
+    isLoading: loading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
+
+  const errorMessage =
+    error instanceof Error && error.message
+      ? error.message
+      : 'Unable to reach the server. Please try again.';
 
   const liveOffers = useMemo(
     () => products.filter((p) => p.status !== 'paused'),
@@ -179,6 +181,15 @@ export function LandingPage() {
                 </Card>
               ))}
             </div>
+          ) : isError && products.length === 0 ? (
+            <EmptyState
+              title="Unable to load live offers"
+              description={errorMessage}
+              action={{
+                label: 'Retry',
+                onClick: () => void refetch(),
+              }}
+            />
           ) : liveOffers.length === 0 ? (
             <div
               className="sv-product-grid"

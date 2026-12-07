@@ -463,13 +463,24 @@ export async function addBrandFunds(id: string, amount: number): Promise<Brand> 
   });
 }
 
+function normalizeProduct(p: Product): Product {
+  return {
+    ...p,
+    imageUrl: resolveAssetUrl(p.imageUrl),
+  };
+}
+
 export async function fetchProducts(): Promise<Product[]> {
-  return apiClient<Product[]>('/api/products');
+  const list = await apiClient<Product[]>('/api/products');
+  return list.map(normalizeProduct);
 }
 
 export async function fetchMediatorProducts(): Promise<Product[]> {
   if (!getAuthToken()) return [];
-  return apiClient<Product[]>('/api/products/mediator', { cache: 'no-store' });
+  const list = await apiClient<Product[]>('/api/products/mediator', {
+    cache: 'no-store',
+  });
+  return list.map(normalizeProduct);
 }
 
 export async function toggleProductVisibility(
@@ -482,7 +493,7 @@ export async function toggleProductVisibility(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
-  return updated;
+  return normalizeProduct(updated);
 }
 
 export async function fetchProductCheckoutFee(
@@ -510,7 +521,7 @@ export async function createProduct(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
-  return created;
+  return normalizeProduct(created);
 }
 
 export async function updateProduct(
@@ -523,7 +534,7 @@ export async function updateProduct(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
-  return updated;
+  return normalizeProduct(updated);
 }
 
 export async function deleteProduct(id: string): Promise<void> {

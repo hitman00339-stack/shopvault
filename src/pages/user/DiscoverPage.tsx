@@ -94,7 +94,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     loadRecentProductIds(),
   );
 
-  const { data: products = [], isLoading: productsLoading } = useQuery({
+  const {
+    data: products = [],
+    isLoading: productsLoading,
+    isError: productsError,
+    error: productsErrorObj,
+    refetch: refetchProducts,
+  } = useQuery({
     queryKey: queryKeys.products,
     queryFn: fetchProducts,
   });
@@ -105,6 +111,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   });
 
   const loading = productsLoading || ordersLoading;
+  const productsErrorMessage =
+    productsErrorObj instanceof Error && productsErrorObj.message
+      ? productsErrorObj.message
+      : 'Could not reach the server. Please try again.';
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounce(query, 300);
   const [selectedCategory, setSelectedCategory] =
@@ -459,6 +469,15 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               </Card>
             ))}
           </div>
+        ) : productsError && products.length === 0 ? (
+          <EmptyState
+            title="Unable to load deals"
+            description={productsErrorMessage}
+            action={{
+              label: 'Retry',
+              onClick: () => void refetchProducts(),
+            }}
+          />
         ) : (
           <div className="sv-content-crossfade flex flex-col gap-6">
             <section aria-label="Shop catalog" className="flex flex-col gap-3">
