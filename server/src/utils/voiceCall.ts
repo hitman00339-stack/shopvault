@@ -3,14 +3,21 @@ import { dispatchVoiceCall } from './voiceOtp';
 export const ADMIN_EXCHANGE_HINDI_MESSAGE =
   'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
 
-export function buildMediatorReminderHindiMessage(mediatorName: string): string {
-  const cleanName = mediatorName.trim() || 'मीडिएटर';
-  return `नमस्ते ${cleanName}। ShopVault से आपके एक ऑर्डर के 10 दिन पूरे हो गए हैं। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
+export function getShortProductName(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'ShopVault Deal';
+  if (words.length <= 3) return words.join(' ');
+  return `${words.slice(0, 3).join(' ')}...`;
+}
+
+export function buildMediatorReminderHindiMessage(productName: string): string {
+  const shortProductName = getShortProductName(productName);
+  return `नमस्ते, आपके ShopVault ऑर्डर ${shortProductName} के 10 दिन पूरे हो गए हैं। कृपया अपना रिव्यू अपलोड करें ताकि आपको पेमेंट मिल सके। धन्यवाद।`;
 }
 
 export function buildAbandonedCartHindiMessage(productName: string): string {
-  const cleanProduct = productName.trim() || 'यह प्रोडक्ट';
-  return `नमस्ते सर, आपने ShopVault पर ${cleanProduct} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी।`;
+  const shortProductName = getShortProductName(productName);
+  return `नमस्ते सर, आपने ShopVault पर हाल ही में ${shortProductName} देखा था। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी। धन्यवाद।`;
 }
 
 /**
@@ -58,12 +65,12 @@ export async function triggerAdminExchangeAlertCall(
 
 export async function triggerMediatorReminderCall(
   phoneNumber: string,
-  mediatorName: string,
+  productName: string,
   extraContext: Record<string, unknown> = {},
 ): Promise<boolean> {
   return triggerHindiVoiceCall(
     phoneNumber,
-    buildMediatorReminderHindiMessage(mediatorName),
+    buildMediatorReminderHindiMessage(productName),
     extraContext,
   );
 }

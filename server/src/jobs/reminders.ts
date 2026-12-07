@@ -4,6 +4,7 @@ import {
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
 import {
+  getShortProductName,
   triggerAbandonedCartCall,
   triggerAdminExchangeAlertCall,
   triggerMediatorReminderCall,
@@ -173,16 +174,19 @@ export async function processMediatorTenDayReminders(): Promise<{
 
     const orderRef = order.orderId || order.id.slice(-6);
     const productName = order.product?.name || 'ShopVault Deal';
+    const shortProductName = getShortProductName(productName);
     const mediatorDisplayName = mediatorUser?.name || cleanMedName;
     const targetPhone = mediatorUser?.phone || order.whatsappNumber || '';
 
     const tasks: Array<Promise<unknown>> = [];
     if (targetPhone) {
       tasks.push(
-        triggerMediatorReminderCall(targetPhone, mediatorDisplayName, {
+        triggerMediatorReminderCall(targetPhone, shortProductName, {
           orderId: order.id,
           orderRef,
           mediatorId: mediatorUser?.id,
+          mediatorName: mediatorDisplayName,
+          productName: shortProductName,
         }),
       );
     }
@@ -231,7 +235,9 @@ export async function processAbandonedCarts(): Promise<{
   const calledIds: string[] = [];
   for (const cart of dueCarts) {
     const targetPhone = cart.user?.phone?.trim() || '';
-    const productName = cart.product?.name?.trim() || 'ShopVault Deal';
+    const shortProductName = getShortProductName(
+      cart.product?.name || 'ShopVault Deal',
+    );
 
     await prisma.abandonedCart.update({
       where: { id: cart.id },
@@ -239,10 +245,11 @@ export async function processAbandonedCarts(): Promise<{
     });
 
     if (targetPhone) {
-      await triggerAbandonedCartCall(targetPhone, productName, {
+      await triggerAbandonedCartCall(targetPhone, shortProductName, {
         abandonedCartId: cart.id,
         productId: cart.productId,
         userId: cart.userId,
+        productName: shortProductName,
       }).catch((err) => {
         console.warn(`Abandoned cart AI call failed for ${cart.id}:`, err);
       });
