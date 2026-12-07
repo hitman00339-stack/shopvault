@@ -974,109 +974,168 @@ export function AdminDealsPage() {
                 onRowClick={(entry) => setSelectedOrderId(entry.order.id)}
               />
 
-              <div className="sv-mobile-cards p-3">
-                {filteredRows.map((item) => {
-                  const {
-                    order,
-                    product,
-                    brandName,
-                    reference,
-                    customerName,
-                    roleLabel,
-                    escrow,
-                    stateLabel,
-                    reviewCountdown,
-                    finances,
-                  } = item;
+              <div className="sv-sheet-scroll sv-ledger-mobile-scroll overflow-x-auto w-full md:hidden">
+                <table
+                  className="sv-spreadsheet-table sv-spreadsheet-table--wide"
+                  aria-label="Admin Deals Ledger Spreadsheet"
+                >
+                  <thead>
+                    <tr>
+                      <th scope="col" className="text-left">
+                        Date
+                      </th>
+                      <th scope="col" className="text-left">
+                        Order No.
+                      </th>
+                      <th scope="col" className="text-left">
+                        Product
+                      </th>
+                      <th scope="col" className="text-left">
+                        Parties
+                      </th>
+                      <th scope="col" className="text-right">
+                        Amount
+                      </th>
+                      <th scope="col" className="text-left">
+                        State / Timeline
+                      </th>
+                      <th scope="col" className="text-right">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRows.map((item) => {
+                      const {
+                        order,
+                        product,
+                        brandName,
+                        reference,
+                        customerName,
+                        roleLabel,
+                        escrow,
+                        stateLabel,
+                        reviewCountdown,
+                        finances,
+                      } = item;
 
-                  const profitPositive = finances.adminProfit >= 0;
-                  const formattedProfit = profitPositive
-                    ? `+ ${formatINR(finances.adminProfit)}`
-                    : formatINR(finances.adminProfit);
+                      const profitPositive = finances.adminProfit >= 0;
+                      const formattedProfit = profitPositive
+                        ? `+ ${formatINR(finances.adminProfit)}`
+                        : formatINR(finances.adminProfit);
 
-                  return (
-                    <Card
-                      key={order.id}
-                      tappable
-                      onClick={() => setSelectedOrderId(order.id)}
-                      className="flex flex-col gap-3 p-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="sv-ledger-thumb">
-                            <img
-                              src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                              alt={product?.name ?? 'Product'}
-                              loading="lazy"
-                              decoding="async"
-                            />
-                          </div>
-                          <div className="flex flex-col min-w-0">
-                            <span className="sv-body font-semibold text-ink truncate">
-                              {product?.name ?? 'Shop Product'}
-                            </span>
-                            <span className="sv-micro text-ink-secondary truncate">
-                              {brandName} · #{reference} · {order.orderDate}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className="sv-body font-semibold text-ink tabular-nums">
-                            {formatINR(order.orderAmount)}
-                          </span>
-                          <span
-                            className={`sv-micro font-semibold tabular-nums ${
-                              profitPositive ? 'text-success' : 'text-danger'
-                            }`}
-                          >
-                            {formattedProfit}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span className="sv-label font-medium text-ink truncate">
-                          {customerName}
-                        </span>
-                        <Chip tone="neutral">{roleLabel}</Chip>
-                        <ArrowRight
-                          className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span className="sv-label text-ink-secondary truncate">
-                          {order.mediatorName || 'Direct'}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Chip tone={escrow.tone}>{stateLabel}</Chip>
-                          {!order.finalReviewScreenshotUrl &&
-                            order.adminVerificationStatus !== 'REJECTED' &&
-                            order.refundStatus !== 'APPROVED' && (
-                              <Chip tone={reviewCountdown.tone}>
-                                {reviewCountdown.label}
-                              </Chip>
-                            )}
-                        </div>
-
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          leftIcon={<Eye className="w-3.5 h-3.5" />}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedOrderId(order.id);
+                      return (
+                        <tr
+                          key={order.id}
+                          onClick={() => setSelectedOrderId(order.id)}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedOrderId(order.id);
+                            }
                           }}
+                          className="sv-table-row--clickable"
                         >
-                          View Details
-                        </Button>
-                      </div>
-                    </Card>
-                  );
-                })}
+                          <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs">
+                            {order.orderDate || order.submittedAt.slice(0, 10)}
+                          </td>
+
+                          <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs">
+                            #{reference}
+                          </td>
+
+                          <td className="text-left text-xs">
+                            <div className="flex items-center gap-2 min-w-0 max-w-56">
+                              <div className="sv-ledger-thumb">
+                                <img
+                                  src={
+                                    product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE
+                                  }
+                                  alt={product?.name ?? 'Product'}
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              </div>
+                              <div className="flex flex-col min-w-0">
+                                <span
+                                  className="font-semibold text-ink truncate"
+                                  title={product?.name}
+                                >
+                                  {product?.name ?? 'Shop Product'}
+                                </span>
+                                <span className="sv-micro text-ink-secondary truncate">
+                                  {brandName}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="text-left text-xs whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-medium text-ink truncate max-w-28">
+                                {customerName}
+                              </span>
+                              <Chip tone="neutral">{roleLabel}</Chip>
+                              <ArrowRight
+                                className="w-3 h-3 text-ink-tertiary shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="text-ink-secondary truncate max-w-28">
+                                {order.mediatorName || 'Direct'}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="text-right whitespace-nowrap tabular-nums text-xs">
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="font-semibold text-ink">
+                                {formatINR(order.orderAmount)}
+                              </span>
+                              <span
+                                className={`sv-micro font-semibold ${
+                                  profitPositive ? 'text-success' : 'text-danger'
+                                }`}
+                              >
+                                {formattedProfit}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="text-left whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                              {!order.finalReviewScreenshotUrl &&
+                                order.adminVerificationStatus !== 'REJECTED' &&
+                                order.refundStatus !== 'APPROVED' && (
+                                  <Chip tone={reviewCountdown.tone}>
+                                    {reviewCountdown.label}
+                                  </Chip>
+                                )}
+                            </div>
+                          </td>
+
+                          <td
+                            className="text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                              }
+                              onClick={() => setSelectedOrderId(order.id)}
+                            >
+                              View
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </>
           )}
