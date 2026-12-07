@@ -3,21 +3,21 @@ import { dispatchVoiceCall } from './voiceOtp';
 export const ADMIN_EXCHANGE_HINDI_MESSAGE =
   'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
 
-export function getShortProductName(name: string): string {
+export function getShortProductName(name: string, maxWords = 4): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return 'ShopVault Deal';
-  if (words.length <= 3) return words.join(' ');
-  return `${words.slice(0, 3).join(' ')}...`;
+  if (words.length <= maxWords) return words.join(' ');
+  return `${words.slice(0, maxWords).join(' ')}...`;
 }
 
 export function buildMediatorReminderHindiMessage(productName: string): string {
-  const shortProductName = getShortProductName(productName);
+  const shortProductName = getShortProductName(productName, 4);
   return `नमस्ते, आपके ShopVault ऑर्डर ${shortProductName} के 10 दिन पूरे हो गए हैं। कृपया अपना रिव्यू अपलोड करें ताकि आपको पेमेंट मिल सके। धन्यवाद।`;
 }
 
 export function buildAbandonedCartHindiMessage(productName: string): string {
-  const shortProductName = getShortProductName(productName);
-  return `नमस्ते सर, आपने ShopVault पर हाल ही में ${shortProductName} देखा था। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी। धन्यवाद।`;
+  const shortProductName = getShortProductName(productName, 4);
+  return `नमस्ते सर, आपने ShopVault पर ${shortProductName} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी।`;
 }
 
 /**

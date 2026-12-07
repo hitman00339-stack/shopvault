@@ -35,6 +35,7 @@ import {
   fetchProductCheckoutFee,
   formatINR,
   loadSession,
+  markAbandonedCartConverted,
   submitOrder,
   trackAbandonedCart,
 } from '../../lib/api';
@@ -610,6 +611,7 @@ export function BuyNowSheet({
       }
 
       const record = await submitOrder(formData);
+      void markAbandonedCartConverted(activeProduct.id).catch(() => {});
       setSubmittedOrder(record);
       onSubmitted?.(
         record,

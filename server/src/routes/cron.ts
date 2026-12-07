@@ -1,6 +1,10 @@
 import { Router, type Request, type Response } from 'express';
 import { prisma } from '../prisma';
-import { authenticate, requireRole } from '../middleware/auth';
+import {
+  authenticate,
+  requireRole,
+  type AuthenticatedRequest,
+} from '../middleware/auth';
 import {
   processAbandonedCarts,
   processMediatorTenDayReminders,
@@ -64,53 +68,123 @@ router.post(
   '/test-abandoned-call',
   authenticate,
   requireRole('admin'),
-  async (req: Request, res: Response): Promise<void> => {
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const requestedCartId = String(
         (req.body as { cartId?: string })?.cartId ?? '',
       ).trim();
 
-      const cart = requestedCartId
-        ? await prisma.abandonedCart.findUnique({
-            where: { id: requestedCartId },
-            include: {
-              user: { select: { id: true, name: true, phone: true } },
-              product: { select: { id: true, name: true } },
-            },
-          })
-        : await prisma.abandonedCart.findFirst({
-            orderBy: { createdAt: 'desc' },
-            include: {
-              user: { select: { id: true, name: true, phone: true } },
-              product: { select: { id: true, name: true } },
-            },
+      if (requestedCartId) {
+        const cart = await prisma.abandonedCart.findUnique({
+          where: { id: requestedCartId },
+          include: {
+            user: { select: { id: true, name: true, phone: true } },
+            product: { select: { id: true, name: true } },
+          },
+        });
+
+        if (!cart) {
+          res.status(404).json({
+            error: 'Abandoned cart record not found.',
           });
+          return;
+        }
 
-      if (!cart) {
-        res.status(404).json({
-          error: 'No abandoned cart record found to trigger a call.',
+        const targetPhone = cart.user?.phone?.trim() || '';
+        if (!targetPhone) {
+          res.status(400).json({
+            error: `User "${cart.user?.name ?? 'User'}" has no saved phone number.`,
+          });
+          return;
+        }
+
+        const shortProductName = getShortProductName(
+          cart.product?.name || 'ShopVault Deal',
+          4,
+        );
+        const called = await triggerAbandonedCartCall(
+          targetPhone,
+          shortProductName,
+          {
+            abandonedCartId: cart.id,
+            productId: cart.productId,
+            userId: cart.userId,
+            productName: shortProductName,
+            isTestCall: false,
+          },
+        );
+
+        if (!called) {
+          res.status(502).json({
+            error: 'Failed to dispatch OmniDimension Hindi voice call.',
+          });
+          return;
+        }
+
+        await prisma.abandonedCart.update({
+          where: { id: cart.id },
+          data: { isCalled: true },
+        });
+
+        res.json({
+          ok: true,
+          id: cart.id,
+          userName: cart.user?.name ?? 'User',
+          phone: targetPhone,
+          productName: shortProductName,
         });
         return;
       }
 
-      const targetPhone = cart.user?.phone?.trim() || '';
-      if (!targetPhone) {
+      // Test AI Call: ring the Admin's own phone number immediately
+      const currentAdmin = req.user?.userId
+        ? await prisma.user.findUnique({
+            where: { id: req.user.userId },
+            select: { id: true, name: true, phone: true },
+          })
+        : null;
+
+      const fallbackAdmin =
+        !currentAdmin?.phone?.trim()
+          ? await prisma.user.findFirst({
+              where: {
+                role: { in: ['admin', 'ADMIN'] },
+                phone: { not: null },
+              },
+              select: { id: true, name: true, phone: true },
+            })
+          : null;
+
+      const adminUser = currentAdmin?.phone?.trim()
+        ? currentAdmin
+        : fallbackAdmin;
+      const adminPhone =
+        adminUser?.phone?.trim() || process.env.ADMIN_PHONE?.trim() || '';
+
+      if (!adminPhone) {
         res.status(400).json({
-          error: `User "${cart.user?.name ?? 'User'}" has no saved phone number.`,
+          error:
+            'Admin phone number not found. Save a phone number in your Admin profile first.',
         });
         return;
       }
+
+      const latestCart = await prisma.abandonedCart.findFirst({
+        orderBy: { createdAt: 'desc' },
+        include: { product: { select: { id: true, name: true } } },
+      });
 
       const shortProductName = getShortProductName(
-        cart.product?.name || 'ShopVault Deal',
+        latestCart?.product?.name || 'ShopVault Featured Deal',
+        4,
       );
+
       const called = await triggerAbandonedCartCall(
-        targetPhone,
+        adminPhone,
         shortProductName,
         {
-          abandonedCartId: cart.id,
-          productId: cart.productId,
-          userId: cart.userId,
+          adminUserId: adminUser?.id ?? req.user?.userId,
+          productId: latestCart?.productId,
           productName: shortProductName,
           isTestCall: true,
         },
@@ -123,16 +197,10 @@ router.post(
         return;
       }
 
-      await prisma.abandonedCart.update({
-        where: { id: cart.id },
-        data: { isCalled: true },
-      });
-
       res.json({
         ok: true,
-        id: cart.id,
-        userName: cart.user?.name ?? 'User',
-        phone: targetPhone,
+        userName: adminUser?.name ?? 'Admin',
+        phone: adminPhone,
         productName: shortProductName,
       });
     } catch (err) {

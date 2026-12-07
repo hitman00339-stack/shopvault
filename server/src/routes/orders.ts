@@ -578,6 +578,41 @@ router.post(
   },
 );
 
+router.post(
+  '/abandoned/convert',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const productId = String(
+        (req.body as { productId?: string })?.productId ?? '',
+      ).trim();
+      if (!productId) {
+        res.status(400).json({ error: 'productId is required.' });
+        return;
+      }
+
+      const result = await prisma.abandonedCart.updateMany({
+        where: {
+          userId: req.user.userId,
+          productId,
+          isConverted: false,
+        },
+        data: { isConverted: true },
+      });
+
+      res.json({ ok: true, updatedCount: result.count });
+    } catch (err) {
+      console.error('Convert abandoned cart error:', err);
+      res.status(500).json({ error: 'Failed to convert abandoned cart.' });
+    }
+  },
+);
+
 router.get(
   '/abandoned',
   authenticate,

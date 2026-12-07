@@ -65,10 +65,10 @@ type AdminTab =
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
   'Financials',
+  'Abandoned Carts',
   'Seller Ledger',
   'Brand View',
   'Mediator View',
-  'Abandoned Carts',
 ];
 
 type OrderCategoryFilter = 'ALL' | DealCategory;
@@ -231,7 +231,7 @@ export function DashboardPage() {
     try {
       await triggerTestAbandonedCall();
       setToastTone('success');
-      setToast('Test AI Call Triggered! Check your phone.');
+      setToast('Test AI call triggered! Check your phone.');
     } catch (err) {
       setToastTone('danger');
       setToast(
@@ -1250,12 +1250,12 @@ export function DashboardPage() {
     },
     {
       key: 'isCalled',
-      header: 'Status',
+      header: 'Call Status',
       align: 'left',
       render: (row) => (
         <div className="flex flex-wrap items-center gap-1.5">
           <Chip tone={row.isCalled ? 'success' : 'warning'}>
-            {row.isCalled ? 'Called' : 'Not Called'}
+            {row.isCalled ? 'Called' : 'Pending'}
           </Chip>
           {row.isConverted && <Chip tone="success">Converted</Chip>}
         </div>
@@ -2092,7 +2092,7 @@ export function DashboardPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Chip tone={row.isCalled ? 'success' : 'warning'}>
-                            {row.isCalled ? 'Called' : 'Not Called'}
+                            {row.isCalled ? 'Called' : 'Pending'}
                           </Chip>
                           {row.isConverted && <Chip tone="success">Converted</Chip>}
                         </div>

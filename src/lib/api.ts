@@ -726,6 +726,20 @@ export async function trackAbandonedCart(productId: string): Promise<void> {
   });
 }
 
+export async function markAbandonedCartConverted(
+  productId: string,
+): Promise<void> {
+  if (!getAuthToken() || !productId) return;
+  await apiClient<{ ok: boolean; updatedCount: number }>(
+    '/api/orders/abandoned/convert',
+    {
+      method: 'POST',
+      body: JSON.stringify({ productId }),
+    },
+  );
+  void queryClient.invalidateQueries({ queryKey: queryKeys.abandonedCarts });
+}
+
 export async function fetchAbandonedCarts(): Promise<AbandonedCartRecord[]> {
   if (!getAuthToken()) return [];
   return apiClient<AbandonedCartRecord[]>('/api/orders/abandoned');
@@ -733,14 +747,14 @@ export async function fetchAbandonedCarts(): Promise<AbandonedCartRecord[]> {
 
 export async function triggerTestAbandonedCall(cartId?: string): Promise<{
   ok: boolean;
-  id: string;
+  id?: string;
   userName: string;
   phone: string;
   productName: string;
 }> {
   const result = await apiClient<{
     ok: boolean;
-    id: string;
+    id?: string;
     userName: string;
     phone: string;
     productName: string;

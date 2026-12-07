@@ -237,29 +237,33 @@ export async function processAbandonedCarts(): Promise<{
     const targetPhone = cart.user?.phone?.trim() || '';
     const shortProductName = getShortProductName(
       cart.product?.name || 'ShopVault Deal',
+      4,
     );
 
-    await prisma.abandonedCart.update({
-      where: { id: cart.id },
-      data: { isCalled: true },
-    });
-
-    if (targetPhone) {
-      await triggerAbandonedCartCall(targetPhone, shortProductName, {
-        abandonedCartId: cart.id,
-        productId: cart.productId,
-        userId: cart.userId,
-        productName: shortProductName,
-      }).catch((err) => {
-        console.warn(`Abandoned cart AI call failed for ${cart.id}:`, err);
-      });
-    } else {
+    if (!targetPhone) {
       console.warn(
         `Abandoned cart AI call skipped for ${cart.id}: user ${cart.userId} has no phone number.`,
       );
+      continue;
     }
 
-    calledIds.push(cart.id);
+    const called = await triggerAbandonedCartCall(targetPhone, shortProductName, {
+      abandonedCartId: cart.id,
+      productId: cart.productId,
+      userId: cart.userId,
+      productName: shortProductName,
+    }).catch((err) => {
+      console.warn(`Abandoned cart AI call failed for ${cart.id}:`, err);
+      return false;
+    });
+
+    if (called) {
+      await prisma.abandonedCart.update({
+        where: { id: cart.id },
+        data: { isCalled: true },
+      });
+      calledIds.push(cart.id);
+    }
   }
 
   return {
