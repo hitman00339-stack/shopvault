@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
   Clock,
@@ -82,9 +82,9 @@ export function QueuePage() {
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
   const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
-  const [dealCategoryFilter, setDealCategoryFilter] = useState<
-    'All' | 'EXCHANGE' | 'EMPTY_BOX'
-  >('All');
+  const [selectedCategory, setSelectedCategory] = useState<
+    'ALL' | 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX'
+  >('ALL');
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingResult, setTrackingResult] =
@@ -119,14 +119,14 @@ export function QueuePage() {
     return products.filter((p) => {
       if (p.status === 'paused') return false;
       if (
-        dealCategoryFilter !== 'All' &&
-        (p.dealCategory ?? 'STANDARD') !== dealCategoryFilter
+        selectedCategory !== 'ALL' &&
+        (p.dealCategory ?? 'STANDARD') !== selectedCategory
       ) {
         return false;
       }
       return true;
     });
-  }, [products, dealCategoryFilter]);
+  }, [products, selectedCategory]);
 
   const assignedOrders = useMemo(() => {
     if (!currentMediator) return [];
@@ -579,17 +579,18 @@ export function QueuePage() {
           >
             {(
               [
-                { id: 'All', label: 'All' },
+                { id: 'ALL', label: 'All' },
+                { id: 'STANDARD', label: 'Standard' },
                 { id: 'EXCHANGE', label: 'Exchange Deals' },
                 { id: 'EMPTY_BOX', label: 'Empty Boxes' },
               ] as const
             ).map((pill) => {
-              const active = dealCategoryFilter === pill.id;
+              const active = selectedCategory === pill.id;
               return (
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => setDealCategoryFilter(pill.id)}
+                  onClick={() => setSelectedCategory(pill.id)}
                   aria-pressed={active}
                   className={`sv-category-pill ${
                     active ? 'sv-category-pill--active' : ''
@@ -603,26 +604,68 @@ export function QueuePage() {
 
           {discoverableProducts.length === 0 ? (
             <EmptyState
-              title="No matching drops"
-              description="No active deals match this category right now."
+              title={
+                selectedCategory === 'EXCHANGE'
+                  ? 'No exchange deals'
+                  : selectedCategory === 'EMPTY_BOX'
+                    ? 'No empty box deals'
+                    : selectedCategory === 'STANDARD'
+                      ? 'No standard deals'
+                      : 'No matching drops'
+              }
+              description={
+                selectedCategory === 'EXCHANGE'
+                  ? 'No exchange deals available right now. Check back later.'
+                  : selectedCategory === 'EMPTY_BOX'
+                    ? 'No empty box deals available right now. Check back later.'
+                    : selectedCategory === 'STANDARD'
+                      ? 'No standard deals available right now. Check back later.'
+                      : 'No active deals match this category right now.'
+              }
               action={{
                 label: 'Show All Drops',
-                onClick: () => setDealCategoryFilter('All'),
+                onClick: () => setSelectedCategory('ALL'),
               }}
             />
           ) : (
-            <div className="sv-product-grid">
-              {discoverableProducts.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  onBuyNow={(selected) => {
-                    setBuyProduct(selected);
-                    setOrderSheetOpen(true);
-                  }}
-                />
-              ))}
-            </div>
+            <motion.div
+              layout={!shouldReduceMotion}
+              className="sv-product-grid"
+            >
+              <AnimatePresence mode="popLayout">
+                {discoverableProducts.map((product) => (
+                  <motion.div
+                    key={product.id}
+                    layout={!shouldReduceMotion}
+                    initial={
+                      shouldReduceMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: 12, scale: 0.98 }
+                    }
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={
+                      shouldReduceMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.96 }
+                    }
+                    transition={{
+                      duration: 0.24,
+                      ease: [0.2, 0.8, 0.2, 1],
+                    }}
+                    className="flex"
+                  >
+                    <ProductCard
+                      product={product}
+                      onBuyNow={(selected) => {
+                        setBuyProduct(selected);
+                        setOrderSheetOpen(true);
+                      }}
+                      className="w-full"
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </motion.div>
           )}
         </section>
       </div>

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Bookmark,
   Clock,
@@ -52,10 +52,11 @@ const BuyNowSheet = lazy(() =>
   })),
 );
 
-type DealCategoryFilter = 'All' | 'EXCHANGE' | 'EMPTY_BOX';
+type DealCategoryFilter = 'ALL' | 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
 
 const DEAL_CATEGORY_PILLS: Array<{ id: DealCategoryFilter; label: string }> = [
-  { id: 'All', label: 'All' },
+  { id: 'ALL', label: 'All' },
+  { id: 'STANDARD', label: 'Standard' },
   { id: 'EXCHANGE', label: 'Exchange Deals' },
   { id: 'EMPTY_BOX', label: 'Empty Boxes' },
 ];
@@ -104,8 +105,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     loadRecentProductIds(),
   );
   const [query, setQuery] = useState('');
-  const [dealCategoryFilter, setDealCategoryFilter] =
-    useState<DealCategoryFilter>('All');
+  const [selectedCategory, setSelectedCategory] =
+    useState<DealCategoryFilter>('ALL');
   const [activeCategory, setActiveCategory] = useState<StoreCategory>('All');
   const [activeFilter, setActiveFilter] = useState<ShopFilter>('All');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
@@ -148,7 +149,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return visibleCatalog.filter((p) => {
-      if (dealCategoryFilter !== 'All' && (p.dealCategory ?? 'STANDARD') !== dealCategoryFilter) {
+      if (
+        selectedCategory !== 'ALL' &&
+        (p.dealCategory ?? 'STANDARD') !== selectedCategory
+      ) {
         return false;
       }
       if (!matchesStoreCategory(p, activeCategory)) return false;
@@ -182,7 +186,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         p.sourcePlatform.toLowerCase().includes(q)
       );
     });
-  }, [visibleCatalog, dealCategoryFilter, activeCategory, activeFilter, query]);
+  }, [visibleCatalog, selectedCategory, activeCategory, activeFilter, query]);
 
   const indexedRows = useMemo(
     () => filteredProducts.map((product, index) => ({ product, index: index + 1 })),
@@ -360,30 +364,6 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
           </p>
         </header>
 
-        {/* Top Deal Format Pills (All / Exchange Deals / Empty Boxes) */}
-        <div
-          role="group"
-          aria-label="Filter by deal format"
-          className="sv-category-strip"
-        >
-          {DEAL_CATEGORY_PILLS.map((pill) => {
-            const active = dealCategoryFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setDealCategoryFilter(pill.id)}
-                aria-pressed={active}
-                className={`sv-category-pill ${
-                  active ? 'sv-category-pill--active' : ''
-                }`.trim()}
-              >
-                <span>{pill.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Clean Toolbar: Location Pill + Search + Filter + View Mode Toggle */}
         <section
           aria-label="Location, search, filters, and view options"
@@ -516,7 +496,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                   )}
                 </div>
                 {(hasActiveFilter ||
-                  dealCategoryFilter !== 'All' ||
+                  selectedCategory !== 'ALL' ||
                   activeCategory !== 'All' ||
                   query.trim()) && (
                   <Button
@@ -524,7 +504,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                     size="sm"
                     onClick={() => {
                       setActiveFilter('All');
-                      setDealCategoryFilter('All');
+                      setSelectedCategory('ALL');
                       setActiveCategory('All');
                       setQuery('');
                     }}
@@ -534,45 +514,99 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 )}
               </div>
 
+              {/* Horizontal Snap-Scroll Auto-Categorize Deal Tabs */}
+              <div
+                role="group"
+                aria-label="Filter deals by category"
+                className="sv-category-strip"
+              >
+                {DEAL_CATEGORY_PILLS.map((pill) => {
+                  const active = selectedCategory === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setSelectedCategory(pill.id)}
+                      aria-pressed={active}
+                      className={`sv-category-pill ${
+                        active ? 'sv-category-pill--active' : ''
+                      }`.trim()}
+                    >
+                      <span>{pill.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {filteredProducts.length === 0 ? (
                 <EmptyState
-                  title="No matching products"
-                  description="No shop listings match your current category, search, or filter."
+                  title={
+                    selectedCategory === 'EXCHANGE'
+                      ? 'No exchange deals'
+                      : selectedCategory === 'EMPTY_BOX'
+                        ? 'No empty box deals'
+                        : selectedCategory === 'STANDARD'
+                          ? 'No standard deals'
+                          : 'No matching products'
+                  }
+                  description={
+                    selectedCategory === 'EXCHANGE'
+                      ? 'No exchange deals available right now. Check back later.'
+                      : selectedCategory === 'EMPTY_BOX'
+                        ? 'No empty box deals available right now. Check back later.'
+                        : selectedCategory === 'STANDARD'
+                          ? 'No standard deals available right now. Check back later.'
+                          : 'No shop listings match your current category, search, or filter.'
+                  }
                   action={{
                     label: 'Reset filters',
                     onClick: () => {
                       setActiveFilter('All');
+                      setSelectedCategory('ALL');
                       setActiveCategory('All');
                       setQuery('');
                     },
                   }}
                 />
               ) : viewMode === 'grid' ? (
-                <div className="sv-product-grid">
-                  {filteredProducts.map((product, idx) => (
-                    <motion.div
-                      key={product.id}
-                      initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 }}
-                      whileInView={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
-                      viewport={{ once: true, amount: 0.15 }}
-                      transition={{
-                        duration: 0.35,
-                        delay: Math.min(idx * 0.05, 0.3),
-                      }}
-                      whileHover={shouldReduceMotion ? undefined : { scale: 1.02 }}
-                      className="flex"
-                    >
-                      <ProductCard
-                        product={product}
-                        saved={savedIds.includes(product.id)}
-                        onToggleSave={handleToggleSave}
-                        onBuyNow={handleBuyNow}
-                        onInspect={handleInspect}
-                        className="w-full"
-                      />
-                    </motion.div>
-                  ))}
-                </div>
+                <motion.div
+                  layout={!shouldReduceMotion}
+                  className="sv-product-grid"
+                >
+                  <AnimatePresence mode="popLayout">
+                    {filteredProducts.map((product) => (
+                      <motion.div
+                        key={product.id}
+                        layout={!shouldReduceMotion}
+                        initial={
+                          shouldReduceMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, y: 12, scale: 0.98 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={
+                          shouldReduceMotion
+                            ? { opacity: 0 }
+                            : { opacity: 0, scale: 0.96 }
+                        }
+                        transition={{
+                          duration: 0.24,
+                          ease: [0.2, 0.8, 0.2, 1],
+                        }}
+                        className="flex"
+                      >
+                        <ProductCard
+                          product={product}
+                          saved={savedIds.includes(product.id)}
+                          onToggleSave={handleToggleSave}
+                          onBuyNow={handleBuyNow}
+                          onInspect={handleInspect}
+                          className="w-full"
+                        />
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </motion.div>
               ) : (
                 <>
                   <Table
