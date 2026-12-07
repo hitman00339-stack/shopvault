@@ -1,32 +1,55 @@
-import { Router, type Response } from 'express';
+import { Router, type Request, type Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { prisma } from '../prisma';
-import { authenticate, requireRole } from '../middleware/auth';
+import {
+  authenticate,
+  requireRole,
+  type AuthPayload,
+} from '../middleware/auth';
 
 const router = Router();
 
-function serializeProduct(p: {
-  id: string;
-  name: string;
-  imageUrl: string;
-  sourcePlatform: string;
-  sourceUrl: string;
-  available: number;
-  actualPrice: number;
-  offerPrice: number;
-  status: string;
-  brandId: string;
-  dealType: string;
-  reviewInstructions: string;
-  dealModel: string;
-  sellerCommission: number;
-  sellerDealAmount: number;
-  dealFee: number;
-  adminProfit: number;
-  adminEarningType: string;
-  createdAt: Date;
-  updatedAt: Date;
-}) {
-  return {
+function isAdminRequest(req: Request): boolean {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return false;
+  const token = header.slice(7).trim();
+  if (!token) return false;
+  try {
+    const secret = process.env.JWT_SECRET || 'shapvault-super-secret-key';
+    const decoded = jwt.verify(token, secret) as AuthPayload;
+    return decoded.role?.toLowerCase() === 'admin';
+  } catch {
+    return false;
+  }
+}
+
+function serializeProduct(
+  p: {
+    id: string;
+    name: string;
+    imageUrl: string;
+    sourcePlatform: string;
+    sourceUrl: string;
+    available: number;
+    actualPrice: number;
+    offerPrice: number;
+    status: string;
+    brandId: string;
+    dealType: string;
+    dealCategory: string;
+    reviewInstructions: string;
+    dealModel: string;
+    sellerCommission: number;
+    sellerDealAmount: number;
+    dealFee: number;
+    adminProfit: number;
+    adminEarningType: string;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+  isAdmin: boolean,
+) {
+  const base = {
     id: p.id,
     name: p.name,
     imageUrl: p.imageUrl,
@@ -38,27 +61,53 @@ function serializeProduct(p: {
     status: p.status,
     brandId: p.brandId,
     dealType: p.dealType,
+    dealCategory: p.dealCategory || 'STANDARD',
     reviewInstructions: p.reviewInstructions,
     dealModel: p.dealModel,
-    sellerCommission: p.sellerCommission,
-    sellerDealAmount: p.sellerDealAmount,
-    dealFee: p.dealFee,
-    adminProfit: p.adminProfit,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
+
+  if (!isAdmin) {
+    return base;
+  }
+
+  return {
+    ...base,
+    sellerCommission: p.sellerCommission,
+    sellerDealAmount: p.sellerDealAmount,
+    dealFee: p.dealFee,
+    adminProfit: p.adminProfit,
+  };
 }
 
-router.get('/', async (_req, res: Response): Promise<void> => {
+router.get('/', async (req, res: Response): Promise<void> => {
   try {
+    const isAdmin = isAdminRequest(req);
     const products = await prisma.product.findMany({
       orderBy: { createdAt: 'desc' },
     });
-    res.json(products.map(serializeProduct));
+    res.json(products.map((p) => serializeProduct(p, isAdmin)));
   } catch (err) {
     console.error('Get products error:', err);
     res.status(500).json({ error: 'Failed to load products.' });
+  }
+});
+
+router.get('/:id', async (req, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const isAdmin = isAdminRequest(req);
+    const product = await prisma.product.findUnique({ where: { id } });
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.json(serializeProduct(product, isAdmin));
+  } catch (err) {
+    console.error('Get product by id error:', err);
+    res.status(500).json({ error: 'Failed to load product.' });
   }
 });
 
@@ -80,6 +129,7 @@ router.post(
         status?: string;
         brandId?: string;
         dealType?: string;
+        dealCategory?: string;
         reviewInstructions?: string;
         dealModel?: string;
         sellerCommission?: number;
@@ -106,6 +156,10 @@ router.post(
         body.dealModel === 'COMMISSION' || body.adminEarningType === 'COMMISSION'
           ? 'COMMISSION'
           : 'MARGIN';
+      const dealCategory =
+        body.dealCategory === 'EXCHANGE' || body.dealCategory === 'EMPTY_BOX'
+          ? body.dealCategory
+          : 'STANDARD';
       const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
       const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
       const dealFee =
@@ -138,6 +192,7 @@ router.post(
             body.dealType === 'rating' || body.dealType === 'both'
               ? body.dealType
               : 'review',
+          dealCategory,
           reviewInstructions,
           dealModel,
           sellerCommission,
@@ -148,7 +203,7 @@ router.post(
         },
       });
 
-      res.status(201).json(serializeProduct(created));
+      res.status(201).json(serializeProduct(created, true));
     } catch (err) {
       console.error('Create product error:', err);
       res.status(500).json({ error: 'Failed to create product.' });
@@ -174,6 +229,7 @@ router.put(
         status?: string;
         brandId?: string;
         dealType?: string;
+        dealCategory?: string;
         reviewInstructions?: string;
         dealModel?: string;
         sellerCommission?: number;
@@ -199,6 +255,13 @@ router.put(
             ? body.adminEarningType
             : undefined;
 
+      const nextDealCategory =
+        body.dealCategory === 'STANDARD' ||
+        body.dealCategory === 'EXCHANGE' ||
+        body.dealCategory === 'EMPTY_BOX'
+          ? body.dealCategory
+          : undefined;
+
       const updated = await prisma.product.update({
         where: { id },
         data: {
@@ -212,6 +275,7 @@ router.put(
           status,
           brandId: body.brandId,
           dealType: body.dealType,
+          ...(nextDealCategory ? { dealCategory: nextDealCategory } : {}),
           reviewInstructions: body.reviewInstructions?.trim(),
           ...(nextDealModel
             ? { dealModel: nextDealModel, adminEarningType: nextDealModel }
@@ -233,7 +297,7 @@ router.put(
         },
       });
 
-      res.json(serializeProduct(updated));
+      res.json(serializeProduct(updated, true));
     } catch (err) {
       console.error('Update product error:', err);
       res.status(500).json({ error: 'Failed to update product.' });

@@ -9,6 +9,10 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { sendApprovalEmail } from '../utils/mailer';
+import {
+  isWithinEveningCallWindowIST,
+  notifyAdminForExchangeOrder,
+} from '../jobs/reminders';
 
 const router = Router();
 
@@ -73,6 +77,9 @@ type OrderRecordWithUser = {
   finalReviewScreenshotUrl: string | null;
   reviewSubmittedAt: Date | null;
   reviewApprovalStatus: string;
+  sentToSeller?: boolean;
+  adminNotifiedAt?: Date | null;
+  mediatorReminderSentAt?: Date | null;
   user?: {
     name: string;
     email: string;
@@ -82,7 +89,7 @@ type OrderRecordWithUser = {
   };
 };
 
-function serializeOrder(o: OrderRecordWithUser) {
+function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
   return {
     id: o.id,
     productId: o.productId,
@@ -110,7 +117,12 @@ function serializeOrder(o: OrderRecordWithUser) {
     },
     userReviewText: o.userReviewText,
     mediatorCommission: o.mediatorCommission,
-    dealFee: o.dealFee ?? 0,
+    ...(includeAdminFields
+      ? {
+          dealFee: o.dealFee ?? 0,
+          sentToSeller: Boolean(o.sentToSeller),
+        }
+      : {}),
     adminVerificationStatus: o.adminVerificationStatus as
       | 'PENDING'
       | 'VERIFIED'
@@ -188,8 +200,8 @@ router.post(
       const forUserName = (body.forUserName ?? '').trim();
       const forUserPhone = (body.forUserPhone ?? '').trim();
       const reviewerProfileName = (body.reviewerProfileName ?? '').trim();
-      const whatsappNumber =
-        (body.whatsappNumber ?? '').trim() || forUserPhone;
+      const rawWhatsapp = (body.whatsappNumber ?? '').trim() || forUserPhone;
+      const whatsappNumber = rawWhatsapp.replace(/\D/g, '');
       const orderDate = (body.orderDate ?? '').trim();
       const orderAmount = Number(body.orderAmount ?? 0);
       const dealType = body.dealType === 'rating' ? 'rating' : 'review';
@@ -200,6 +212,11 @@ router.post(
 
       if (!reviewerProfileName || reviewerProfileName.length < 2) {
         res.status(400).json({ error: 'Reviewer profile name is required.' });
+        return;
+      }
+
+      if (!/^\d{10}$/.test(whatsappNumber)) {
+        res.status(400).json({ error: 'Enter a valid 10-digit WhatsApp number.' });
         return;
       }
 
@@ -214,15 +231,8 @@ router.post(
         return;
       }
 
-      if (isMediatorOrder) {
-        if (!forUserPhone) {
-          res.status(400).json({
-            error: 'User Phone Number is required for mediator orders.',
-          });
-          return;
-        }
-      } else {
-        if (!rawOrderId || !userEmail || !whatsappNumber) {
+      if (!isMediatorOrder) {
+        if (!rawOrderId || !userEmail) {
           res.status(400).json({ error: 'All required order fields must be provided.' });
           return;
         }
@@ -276,7 +286,7 @@ router.post(
 
       const productMeta = await prisma.product.findUnique({
         where: { id: productId },
-        select: { dealModel: true, dealFee: true },
+        select: { dealModel: true, dealFee: true, dealCategory: true },
       });
       const bodyDealFeeRaw = Number(body.dealFee);
       const resolvedDealFee =
@@ -321,7 +331,7 @@ router.post(
               userReviewText,
             },
           });
-          res.status(200).json(serializeOrder(updated));
+          res.status(200).json(serializeOrder(updated, req.user.role === 'admin'));
           return;
         }
       }
@@ -356,7 +366,17 @@ router.post(
         },
       });
 
-      res.status(201).json(serializeOrder(created));
+      if (
+        (productMeta?.dealCategory === 'EXCHANGE' ||
+          productMeta?.dealCategory === 'EMPTY_BOX') &&
+        isWithinEveningCallWindowIST()
+      ) {
+        void notifyAdminForExchangeOrder(created.id).catch((err) => {
+          console.warn('Immediate exchange order alert warning:', err);
+        });
+      }
+
+      res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
     } catch (err) {
       console.error('Create order error:', err);
       res.status(500).json({ error: 'Failed to submit order.' });
@@ -382,7 +402,7 @@ router.get(
         },
         orderBy: { submittedAt: 'desc' },
       });
-      res.json(orders.map(serializeOrder));
+      res.json(orders.map((o) => serializeOrder(o, false)));
     } catch (err) {
       console.error('Get user orders error:', err);
       res.status(500).json({ error: 'Failed to fetch user orders.' });
@@ -416,7 +436,9 @@ router.get(
               },
         orderBy: { submittedAt: 'desc' },
       });
-      res.json(orders.map(serializeOrder));
+      res.json(
+        orders.map((o) => serializeOrder(o, req.user?.role === 'admin')),
+      );
     } catch (err) {
       console.error('Get mediator orders error:', err);
       res.status(500).json({ error: 'Failed to fetch mediator orders.' });
@@ -665,9 +687,24 @@ router.get(
         });
       }
 
+      const isAdminCaller = roleNormalized === 'admin';
+      const sanitizedProduct = found.product
+        ? isAdminCaller
+          ? found.product
+          : {
+              id: found.product.id,
+              name: found.product.name,
+              imageUrl: found.product.imageUrl,
+              sourcePlatform: found.product.sourcePlatform,
+              offerPrice: found.product.offerPrice,
+              actualPrice: found.product.actualPrice,
+              dealModel: found.product.dealModel,
+            }
+        : null;
+
       res.json({
-        order: serializeOrder(found),
-        product: found.product ?? null,
+        order: serializeOrder(found, isAdminCaller),
+        product: sanitizedProduct,
         trackingStatus,
         timeline,
       });
@@ -698,7 +735,7 @@ router.get(
         },
         orderBy: { submittedAt: 'desc' },
       });
-      res.json(orders.map(serializeOrder));
+      res.json(orders.map((o) => serializeOrder(o, true)));
     } catch (err) {
       console.error('Get all orders error:', err);
       res.status(500).json({ error: 'Failed to fetch orders.' });
@@ -1180,6 +1217,37 @@ router.patch(
     } catch (err) {
       console.error('Update payout status error:', err);
       res.status(500).json({ error: 'Failed to update payout status.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/sent-to-seller',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const { sentToSeller } = req.body as { sentToSeller?: boolean };
+      const updated = await prisma.order.update({
+        where: { id },
+        data: { sentToSeller: Boolean(sentToSeller ?? true) },
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
+      });
+      res.json(serializeOrder(updated, true));
+    } catch (err) {
+      console.error('Update sent-to-seller error:', err);
+      res.status(500).json({ error: 'Failed to update WhatsApp dispatch status.' });
     }
   },
 );

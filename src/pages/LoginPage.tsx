@@ -30,6 +30,16 @@ interface LoginLocationState {
   prefillEmail?: string;
 }
 
+const REMEMBER_EMAIL_KEY = 'sv_remember_email';
+
+function readRememberedEmail(): string {
+  try {
+    return window.localStorage.getItem(REMEMBER_EMAIL_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -39,11 +49,13 @@ export function LoginPage() {
   const shouldReduceMotion = useReducedMotion();
 
   const prefillState = location.state as LoginLocationState | null;
+  const rememberedEmail = readRememberedEmail();
   const initialEmail =
-    prefillState?.prefillEmail ?? searchParams.get('email') ?? '';
+    prefillState?.prefillEmail ?? searchParams.get('email') ?? rememberedEmail;
 
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(() => Boolean(rememberedEmail));
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
@@ -80,6 +92,15 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await loginWithPassword({ email: trimmed, password });
+      try {
+        if (rememberMe) {
+          window.localStorage.setItem(REMEMBER_EMAIL_KEY, trimmed);
+        } else {
+          window.localStorage.removeItem(REMEMBER_EMAIL_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
@@ -295,6 +316,16 @@ export function LoginPage() {
                     required
                   />
                 </div>
+
+                <label className="sv-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="sv-checkbox-input"
+                  />
+                  <span className="sv-label text-ink">Remember Me</span>
+                </label>
 
                 <AnimatePresence mode="wait">
                   {error && (

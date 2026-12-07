@@ -52,9 +52,10 @@ function normalizePhoneForVoice(phoneNumber: string): string {
   return `+${digits}`;
 }
 
-export async function sendVoiceOtp(
+async function dispatchVoiceCall(
   phoneNumber: string,
-  otp: string,
+  callContext: Record<string, unknown>,
+  label: string,
 ): Promise<void> {
   try {
     const client = await getOmniDimClient();
@@ -66,19 +67,44 @@ export async function sendVoiceOtp(
       throw new Error('OMNIDIM_AGENT_ID is not configured with a valid agent ID.');
     }
 
-    const spokenOtp = otp.split('').join(' ');
-
     await client.calls.dispatch({
       agent_id: agentId,
       to_number: formattedNumber,
-      call_context: {
-        otp,
-        spoken_otp: spokenOtp,
-        message: `Your ShopVault verification code is ${spokenOtp}`,
-      },
+      call_context: callContext,
     });
   } catch (error) {
-    console.error('Failed to dispatch OmniDimension Voice OTP:', error);
+    console.error(`Failed to dispatch OmniDimension ${label}:`, error);
     throw error;
   }
+}
+
+export async function sendVoiceOtp(
+  phoneNumber: string,
+  otp: string,
+): Promise<void> {
+  const spokenOtp = otp.split('').join(' ');
+  await dispatchVoiceCall(
+    phoneNumber,
+    {
+      otp,
+      spoken_otp: spokenOtp,
+      message: `Your ShopVault verification code is ${spokenOtp}`,
+    },
+    'Voice OTP',
+  );
+}
+
+export async function sendVoiceAlert(
+  phoneNumber: string,
+  message: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<void> {
+  await dispatchVoiceCall(
+    phoneNumber,
+    {
+      message,
+      ...extraContext,
+    },
+    'Voice Alert',
+  );
 }

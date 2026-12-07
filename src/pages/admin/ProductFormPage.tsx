@@ -7,6 +7,7 @@ import { Button, Card, Input } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
+  type DealCategory,
   type DealModel,
   type Product,
   type ProductDealType,
@@ -28,6 +29,12 @@ const DEAL_TYPES: { id: ProductDealType; label: string; caption: string }[] = [
   { id: 'both', label: 'Both', caption: 'Review or rating eligible' },
 ];
 
+const DEAL_CATEGORIES: { id: DealCategory; label: string }[] = [
+  { id: 'STANDARD', label: 'Standard' },
+  { id: 'EXCHANGE', label: 'Exchange' },
+  { id: 'EMPTY_BOX', label: 'Empty Box' },
+];
+
 export function ProductFormPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -44,6 +51,7 @@ export function ProductFormPage() {
   const [sourceUrl, setSourceUrl] = useState('');
   const [brandId, setBrandId] = useState('');
   const [dealType, setDealType] = useState<ProductDealType>('review');
+  const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
   const [reviewInstructions, setReviewInstructions] = useState('');
   const [available, setAvailable] = useState(10);
   const [actualPrice, setActualPrice] = useState('');
@@ -71,6 +79,11 @@ export function ProductFormPage() {
         setSourceUrl(found.sourceUrl);
         setBrandId(found.brandId);
         setDealType(found.dealType);
+        setDealCategory(
+          found.dealCategory === 'EXCHANGE' || found.dealCategory === 'EMPTY_BOX'
+            ? found.dealCategory
+            : 'STANDARD',
+        );
         setReviewInstructions(found.reviewInstructions);
         setAvailable(found.available);
         setActualPrice(String(found.actualPrice));
@@ -249,6 +262,7 @@ export function ProductFormPage() {
       status: resolvedStatus,
       brandId,
       dealType,
+      dealCategory,
       reviewInstructions: reviewInstructions.trim(),
       dealModel,
       sellerCommission:
@@ -292,6 +306,7 @@ export function ProductFormPage() {
     status: available <= 0 ? 'sold_out' : 'active',
     brandId: brandId || brands[0]?.id || '',
     dealType,
+    dealCategory,
     reviewInstructions:
       reviewInstructions.trim() || 'Submit verified feedback after delivery.',
     dealModel,
@@ -484,6 +499,43 @@ export function ProductFormPage() {
                           aria-hidden="true"
                         />
                       )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Deal Category Pill Selector (Standard / Exchange / Empty Box) */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Deal Category</span>
+              <div
+                role="group"
+                aria-label="Deal category"
+                className="sv-segmented-control"
+              >
+                <span
+                  aria-hidden="true"
+                  className="sv-segmented-slider"
+                  style={{
+                    width: 'calc((100% - var(--space-8)) / 3)',
+                    transform: `translateX(${
+                      DEAL_CATEGORIES.findIndex((c) => c.id === dealCategory) * 100
+                    }%)`,
+                  }}
+                />
+                {DEAL_CATEGORIES.map((cat) => {
+                  const selected = dealCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setDealCategory(cat.id)}
+                      aria-pressed={selected}
+                      className={`sv-segmented-option ${
+                        selected ? 'sv-segmented-option--active' : ''
+                      }`.trim()}
+                    >
+                      {cat.label}
                     </button>
                   );
                 })}

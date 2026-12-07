@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Plus, Tag } from 'lucide-react';
+import { Pencil, Phone, Plus, Tag } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
+  BottomSheet,
   Button,
   Card,
   Chip,
@@ -18,6 +19,7 @@ import {
   fetchBrands,
   fetchProducts,
   formatINR,
+  updateBrand,
 } from '../../lib/api';
 
 interface BrandRow {
@@ -32,7 +34,12 @@ export function BrandsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [newName, setNewName] = useState('');
+  const [newWhatsapp, setNewWhatsapp] = useState('');
   const [error, setError] = useState<string | undefined>();
+  const [editTarget, setEditTarget] = useState<Brand | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editWhatsapp, setEditWhatsapp] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,8 +79,13 @@ export function BrandsPage() {
   const handleAddBrand = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = newName.trim();
+    const cleanPhone = newWhatsapp.replace(/\D/g, '');
     if (trimmed.length < 2) {
       setError('Brand name must be at least 2 characters.');
+      return;
+    }
+    if (cleanPhone && cleanPhone.length < 10) {
+      setError('Seller WhatsApp number must have at least 10 digits.');
       return;
     }
     if (brands.some((b) => b.name.toLowerCase() === trimmed.toLowerCase())) {
@@ -82,12 +94,48 @@ export function BrandsPage() {
     }
     setError(undefined);
     try {
-      const created = await createBrand(trimmed);
+      const created = await createBrand(trimmed, cleanPhone || undefined);
       setBrands((prev) => [created, ...prev]);
       setNewName('');
+      setNewWhatsapp('');
       setToast(`Brand "${trimmed}" added.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add brand.');
+    }
+  };
+
+  const openEditModal = (brand: Brand) => {
+    setEditTarget(brand);
+    setEditName(brand.name);
+    setEditWhatsapp(brand.sellerWhatsappNumber ?? '');
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    const trimmed = editName.trim();
+    const cleanPhone = editWhatsapp.replace(/\D/g, '');
+    if (trimmed.length < 2) {
+      setToast('Brand name must be at least 2 characters.');
+      return;
+    }
+    if (cleanPhone && cleanPhone.length < 10) {
+      setToast('Seller WhatsApp number must have at least 10 digits.');
+      return;
+    }
+    setEditSaving(true);
+    try {
+      const updated = await updateBrand(editTarget.id, {
+        name: trimmed,
+        sellerWhatsappNumber: cleanPhone,
+      });
+      setBrands((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      setToast(`Updated "${updated.name}".`);
+      setEditTarget(null);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Failed to update brand.');
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -104,11 +152,13 @@ export function BrandsPage() {
       ),
     },
     {
-      key: 'id',
-      header: 'Brand ID',
+      key: 'whatsapp',
+      header: 'Seller WhatsApp',
       align: 'left',
       render: (r) => (
-        <span className="sv-micro text-ink-secondary">{r.brand.id}</span>
+        <span className="sv-label text-ink-secondary tabular-nums">
+          {r.brand.sellerWhatsappNumber || 'Not set'}
+        </span>
       ),
     },
     {
@@ -133,6 +183,21 @@ export function BrandsPage() {
         </span>
       ),
     },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (r) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+          onClick={() => openEditModal(r.brand)}
+        >
+          Edit
+        </Button>
+      ),
+    },
   ];
 
   return (
@@ -141,7 +206,7 @@ export function BrandsPage() {
         <header className="flex flex-col gap-2">
           <h1 className="sv-h1 text-ink">Brands</h1>
           <p className="sv-body text-ink-secondary m-0">
-            Internal brand directory for reporting and exports. Brand names remain hidden on customer product cards.
+            Internal brand directory and seller WhatsApp contacts for dispatch and settlement.
           </p>
         </header>
 
@@ -150,9 +215,9 @@ export function BrandsPage() {
           <form
             onSubmit={handleAddBrand}
             noValidate
-            className="flex flex-col sm:flex-row sm:items-start gap-3"
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start"
           >
-            <div className="flex-1 min-w-0">
+            <div className="md:col-span-5">
               <Input
                 label="Brand name"
                 value={newName}
@@ -162,10 +227,23 @@ export function BrandsPage() {
                 required
               />
             </div>
-            <div className="sm:pt-6 shrink-0">
+            <div className="md:col-span-5">
+              <Input
+                type="tel"
+                label="Seller WhatsApp Number"
+                leftIcon={<Phone className="w-4 h-4 text-ink-secondary" aria-hidden="true" />}
+                value={newWhatsapp}
+                onChange={(e) =>
+                  setNewWhatsapp(e.target.value.replace(/\D/g, '').slice(0, 15))
+                }
+                placeholder="e.g. 9876543210"
+              />
+            </div>
+            <div className="md:col-span-2 md:pt-6">
               <Button
                 type="submit"
                 variant="primary"
+                fullWidth
                 leftIcon={<Plus className="w-4 h-4" />}
               >
                 Add Brand
@@ -195,9 +273,19 @@ export function BrandsPage() {
                     <span className="sv-h2 text-ink">{r.brand.name}</span>
                     <Chip tone="neutral">{r.productCount} products</Chip>
                   </div>
+                  <div className="flex items-center justify-between gap-2 sv-label text-ink-secondary">
+                    <span>WhatsApp: {r.brand.sellerWhatsappNumber || 'Not set'}</span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => openEditModal(r.brand)}
+                    >
+                      Edit
+                    </Button>
+                  </div>
                   <div className="flex items-center justify-between gap-2 sv-label text-ink-secondary pt-2 border-t border-line">
                     <span>{r.orderCount} orders</span>
-                    <span className="font-semibold text-ink">
+                    <span className="font-semibold text-ink tabular-nums">
                       {formatINR(r.revenue)}
                     </span>
                   </div>
@@ -207,6 +295,44 @@ export function BrandsPage() {
           </>
         )}
       </div>
+
+      <BottomSheet
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={editTarget ? `Edit ${editTarget.name}` : 'Edit Brand'}
+      >
+        {editTarget && (
+          <form onSubmit={handleSaveEdit} className="flex flex-col gap-4">
+            <Input
+              label="Brand Name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+            <Input
+              type="tel"
+              label="Seller WhatsApp Number"
+              value={editWhatsapp}
+              onChange={(e) =>
+                setEditWhatsapp(e.target.value.replace(/\D/g, '').slice(0, 15))
+              }
+              placeholder="e.g. 9876543210"
+            />
+            <div className="flex gap-2 pt-2">
+              <Button type="submit" variant="primary" loading={editSaving}>
+                {editSaving ? 'Saving...' : 'Save Changes'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setEditTarget(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+      </BottomSheet>
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

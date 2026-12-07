@@ -52,6 +52,14 @@ const BuyNowSheet = lazy(() =>
   })),
 );
 
+type DealCategoryFilter = 'All' | 'EXCHANGE' | 'EMPTY_BOX';
+
+const DEAL_CATEGORY_PILLS: Array<{ id: DealCategoryFilter; label: string }> = [
+  { id: 'All', label: 'All' },
+  { id: 'EXCHANGE', label: 'Exchange Deals' },
+  { id: 'EMPTY_BOX', label: 'Empty Boxes' },
+];
+
 type ShopFilter =
   | 'All'
   | 'Amazon'
@@ -96,6 +104,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     loadRecentProductIds(),
   );
   const [query, setQuery] = useState('');
+  const [dealCategoryFilter, setDealCategoryFilter] =
+    useState<DealCategoryFilter>('All');
   const [activeCategory, setActiveCategory] = useState<StoreCategory>('All');
   const [activeFilter, setActiveFilter] = useState<ShopFilter>('All');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
@@ -138,6 +148,9 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return visibleCatalog.filter((p) => {
+      if (dealCategoryFilter !== 'All' && (p.dealCategory ?? 'STANDARD') !== dealCategoryFilter) {
+        return false;
+      }
       if (!matchesStoreCategory(p, activeCategory)) return false;
       if (activeFilter === 'Amazon' && p.sourcePlatform !== 'amazon')
         return false;
@@ -169,7 +182,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         p.sourcePlatform.toLowerCase().includes(q)
       );
     });
-  }, [visibleCatalog, activeCategory, activeFilter, query]);
+  }, [visibleCatalog, dealCategoryFilter, activeCategory, activeFilter, query]);
 
   const indexedRows = useMemo(
     () => filteredProducts.map((product, index) => ({ product, index: index + 1 })),
@@ -341,11 +354,35 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     <AppShell variant="user" title="Available Deals">
       <div className="sv-shop-container mx-auto flex flex-col gap-8">
         <header className="flex flex-col gap-1">
-          <h1 className="sv-h1 text-ink">Available Deals</h1>
+          <h1 className="sv-h1 text-ink">Unlock exclusive drops</h1>
           <p className="sv-body text-ink-secondary m-0">
-            Curated Amazon and Flipkart offers with verified ShopVault pricing.
+            Verified Amazon and Flipkart offers, settled cleanly.
           </p>
         </header>
+
+        {/* Top Deal Format Pills (All / Exchange Deals / Empty Boxes) */}
+        <div
+          role="group"
+          aria-label="Filter by deal format"
+          className="sv-category-strip"
+        >
+          {DEAL_CATEGORY_PILLS.map((pill) => {
+            const active = dealCategoryFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setDealCategoryFilter(pill.id)}
+                aria-pressed={active}
+                className={`sv-category-pill ${
+                  active ? 'sv-category-pill--active' : ''
+                }`.trim()}
+              >
+                <span>{pill.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
         {/* Clean Toolbar: Location Pill + Search + Filter + View Mode Toggle */}
         <section
@@ -478,12 +515,16 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                     <Chip tone="neutral">{activeCategory}</Chip>
                   )}
                 </div>
-                {(hasActiveFilter || activeCategory !== 'All' || query.trim()) && (
+                {(hasActiveFilter ||
+                  dealCategoryFilter !== 'All' ||
+                  activeCategory !== 'All' ||
+                  query.trim()) && (
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => {
                       setActiveFilter('All');
+                      setDealCategoryFilter('All');
                       setActiveCategory('All');
                       setQuery('');
                     }}

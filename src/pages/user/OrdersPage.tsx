@@ -252,11 +252,6 @@ export function OrdersPage() {
           product,
           order.mediatorCommission ?? 0,
         ).userPayout;
-        const effectiveDealFee =
-          order.dealFee ??
-          ((product?.dealModel ?? product?.adminEarningType) === 'COMMISSION'
-            ? (product?.dealFee ?? 0)
-            : 0);
         const isPaid =
           order.userPayoutStatus === 'PAID' ||
           order.payoutStatus === 'PAID_TO_USER';
@@ -268,11 +263,6 @@ export function OrdersPage() {
             <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
               Your Payout: {formatINR(payoutAmount)}
             </span>
-            {effectiveDealFee > 0 && (
-              <span className="sv-micro text-warning tabular-nums whitespace-nowrap">
-                Deal Fee: {formatINR(effectiveDealFee)}
-              </span>
-            )}
             <Chip tone={isPaid ? 'success' : 'warning'}>
               {isPaid ? 'Payout Paid' : 'Payout Pending'}
             </Chip>
@@ -426,22 +416,6 @@ export function OrdersPage() {
                         <span className="sv-label text-ink-secondary tabular-nums">
                           Order Amount: {formatINR(order.orderAmount)}
                         </span>
-                        {(order.dealFee ??
-                          ((product?.dealModel ?? product?.adminEarningType) ===
-                          'COMMISSION'
-                            ? (product?.dealFee ?? 0)
-                            : 0)) > 0 && (
-                          <span className="sv-micro text-warning tabular-nums">
-                            Deal Fee:{' '}
-                            {formatINR(
-                              order.dealFee ??
-                                ((product?.dealModel ??
-                                  product?.adminEarningType) === 'COMMISSION'
-                                  ? (product?.dealFee ?? 0)
-                                  : 0),
-                            )}
-                          </span>
-                        )}
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="sv-h2 font-semibold text-ink tabular-nums">
                             Your Payout:{' '}

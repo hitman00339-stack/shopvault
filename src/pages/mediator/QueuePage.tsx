@@ -9,6 +9,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { ProductCard } from '../../components/shop/ProductCard';
 import {
   BottomSheet,
   Button,
@@ -79,6 +80,10 @@ export function QueuePage() {
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
   const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
+  const [dealCategoryFilter, setDealCategoryFilter] = useState<
+    'All' | 'EXCHANGE' | 'EMPTY_BOX'
+  >('All');
+  const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingResult, setTrackingResult] =
     useState<OrderTrackingResponse | null>(null);
@@ -106,6 +111,19 @@ export function QueuePage() {
       return acc;
     }, {});
   }, [products]);
+
+  const discoverableProducts = useMemo(() => {
+    return products.filter((p) => {
+      if (p.status === 'paused') return false;
+      if (
+        dealCategoryFilter !== 'All' &&
+        (p.dealCategory ?? 'STANDARD') !== dealCategoryFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [products, dealCategoryFilter]);
 
   const assignedOrders = useMemo(() => {
     if (!currentMediator) return [];
@@ -525,6 +543,71 @@ export function QueuePage() {
             </>
           )}
         </motion.section>
+
+        {/* Mediator Drop Discovery Grid */}
+        <section aria-label="Unlock exclusive drops" className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="sv-h2 text-ink">Unlock exclusive drops</h2>
+              <p className="sv-label text-ink-secondary m-0">
+                Browse active Standard, Exchange, and Empty Box deals to place orders cleanly.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Filter deals by category"
+            className="sv-category-strip"
+          >
+            {(
+              [
+                { id: 'All', label: 'All' },
+                { id: 'EXCHANGE', label: 'Exchange Deals' },
+                { id: 'EMPTY_BOX', label: 'Empty Boxes' },
+              ] as const
+            ).map((pill) => {
+              const active = dealCategoryFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setDealCategoryFilter(pill.id)}
+                  aria-pressed={active}
+                  className={`sv-category-pill ${
+                    active ? 'sv-category-pill--active' : ''
+                  }`.trim()}
+                >
+                  <span>{pill.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {discoverableProducts.length === 0 ? (
+            <EmptyState
+              title="No matching drops"
+              description="No active deals match this category right now."
+              action={{
+                label: 'Show All Drops',
+                onClick: () => setDealCategoryFilter('All'),
+              }}
+            />
+          ) : (
+            <div className="sv-product-grid">
+              {discoverableProducts.map((product) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  onBuyNow={(selected) => {
+                    setBuyProduct(selected);
+                    setOrderSheetOpen(true);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </section>
       </div>
 
       {/* Floating Place Order for User CTA (Mobile + Desktop) */}
@@ -603,11 +686,15 @@ export function QueuePage() {
         <Suspense fallback={null}>
           <BuyNowSheet
             open={orderSheetOpen}
-            product={null}
+            product={buyProduct}
             products={products}
-            onClose={() => setOrderSheetOpen(false)}
+            onClose={() => {
+              setOrderSheetOpen(false);
+              setBuyProduct(null);
+            }}
             onSubmitted={(created, msg) => {
               setOrders((prev) => [created, ...prev]);
+              setBuyProduct(null);
               setToast(msg);
             }}
           />

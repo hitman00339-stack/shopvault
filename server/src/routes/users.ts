@@ -53,17 +53,26 @@ router.put(
         return;
       }
 
-      const { bankName, accountNumber, ifscCode, upiId } = req.body as {
+      const { bankName, accountNumber, ifscCode, upiId, phone } = req.body as {
         bankName?: string;
         accountNumber?: string;
         ifscCode?: string;
         upiId?: string;
+        phone?: string;
       };
 
       const cleanBank = (bankName ?? '').trim();
       const cleanAcc = (accountNumber ?? '').trim();
       const cleanIfsc = (ifscCode ?? '').trim().toUpperCase();
       const cleanUpi = (upiId ?? '').trim();
+      const cleanWhatsappDigits = (phone ?? '').replace(/\D/g, '');
+
+      if (!/^\d{10}$/.test(cleanWhatsappDigits)) {
+        res.status(400).json({
+          error: 'Enter a valid 10-digit WhatsApp number.',
+        });
+        return;
+      }
 
       const hasAllBank = Boolean(cleanBank && cleanAcc && cleanIfsc);
       const hasAnyBank = Boolean(cleanBank || cleanAcc || cleanIfsc);
@@ -89,6 +98,7 @@ router.put(
           accountNumber: cleanAcc || null,
           ifscCode: cleanIfsc || null,
           upiId: cleanUpi || null,
+          phone: cleanWhatsappDigits,
         },
       });
 

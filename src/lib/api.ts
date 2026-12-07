@@ -360,6 +360,7 @@ export async function updateBankDetails(input: {
   accountNumber?: string;
   ifscCode?: string;
   upiId?: string;
+  phone?: string;
 }): Promise<AuthSession> {
   const data = await apiClient<{ user: AuthSession }>('/api/users/bank', {
     method: 'PUT',
@@ -427,10 +428,33 @@ export async function fetchBrands(): Promise<Brand[]> {
   return apiClient<Brand[]>('/api/brands');
 }
 
-export async function createBrand(name: string): Promise<Brand> {
+export async function createBrand(
+  name: string,
+  sellerWhatsappNumber?: string,
+): Promise<Brand> {
   return apiClient<Brand>('/api/brands', {
     method: 'POST',
-    body: JSON.stringify({ name: name.trim() }),
+    body: JSON.stringify({
+      name: name.trim(),
+      sellerWhatsappNumber: sellerWhatsappNumber?.trim() || undefined,
+    }),
+  });
+}
+
+export async function updateBrand(
+  id: string,
+  payload: { name?: string; sellerWhatsappNumber?: string },
+): Promise<Brand> {
+  return apiClient<Brand>(`/api/brands/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function addBrandFunds(id: string, amount: number): Promise<Brand> {
+  return apiClient<Brand>(`/api/brands/${id}/funds`, {
+    method: 'POST',
+    body: JSON.stringify({ amount }),
   });
 }
 
@@ -717,6 +741,20 @@ export async function updateOrderTriplePayoutStatus(
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export async function markOrderSentToSeller(
+  orderId: string,
+  sentToSeller: boolean,
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/sent-to-seller`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ sentToSeller }),
     },
   );
   return normalizeOrder(updated);

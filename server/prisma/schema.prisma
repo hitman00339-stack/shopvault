@@ -34,10 +34,12 @@ model User {
 }
 
 model Brand {
-  id        String    @id @default(cuid())
-  name      String    @unique
-  createdAt DateTime  @default(now())
-  products  Product[]
+  id                   String    @id @default(cuid())
+  name                 String    @unique
+  sellerWhatsappNumber String?
+  amountReceived       Float     @default(0.0)
+  createdAt            DateTime  @default(now())
+  products             Product[]
 }
 
 model Product {
@@ -53,6 +55,7 @@ model Product {
   brandId            String
   brand              Brand    @relation(fields: [brandId], references: [id])
   dealType            String   @default("review")
+  dealCategory        String   @default("STANDARD")
   reviewInstructions  String
   dealModel           String   @default("MARGIN")
   sellerCommission    Float    @default(0.0)
@@ -104,6 +107,9 @@ model Order {
   finalReviewScreenshotUrl String?
   reviewSubmittedAt        DateTime?
   reviewApprovalStatus     String    @default("NONE")
+  sentToSeller             Boolean   @default(false)
+  adminNotifiedAt          DateTime?
+  mediatorReminderSentAt   DateTime?
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 }

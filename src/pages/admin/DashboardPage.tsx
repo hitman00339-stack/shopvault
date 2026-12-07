@@ -3,16 +3,20 @@ import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   Download,
   IndianRupee,
+  MessageCircle,
+  Plus,
   TrendingUp,
   Users,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   Avatar,
+  BottomSheet,
   Button,
   Card,
   Chip,
   EmptyState,
+  Input,
   Table,
   Toast,
   type TableColumn,
@@ -20,17 +24,20 @@ import {
 import type { MediatorProfile } from '../../data/mediator';
 import type {
   Brand,
+  DealCategory,
   OrderSubmission,
   Product,
   TriplePayoutStatus,
 } from '../../data/products';
 import {
+  addBrandFunds,
   deriveEscrowOrderState,
   fetchAllOrders,
   fetchAllUsers,
   fetchBrands,
   fetchMediators,
   fetchProducts,
+  markOrderSentToSeller,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
   type AdminDirectoryUser,
@@ -43,20 +50,36 @@ const ExportSheet = lazy(() =>
   })),
 );
 
-type AdminTab = 'Overview' | 'Financials' | 'Brand View' | 'Mediator View';
+type AdminTab =
+  | 'Overview'
+  | 'Financials'
+  | 'Seller Ledger'
+  | 'Brand View'
+  | 'Mediator View';
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
   'Financials',
+  'Seller Ledger',
   'Brand View',
   'Mediator View',
+];
+
+const ORDER_CATEGORY_TABS: Array<{ id: DealCategory; label: string }> = [
+  { id: 'STANDARD', label: 'Standard Orders' },
+  { id: 'EXCHANGE', label: 'Exchange Orders' },
+  { id: 'EMPTY_BOX', label: 'Empty Box Orders' },
 ];
 
 interface BrandAggregate {
   id: string;
   name: string;
+  sellerWhatsappNumber?: string;
   totalOrders: number;
   totalRevenue: number;
+  totalEarned: number;
+  amountReceived: number;
+  pendingAmount: number;
   orderIds: string[];
 }
 
@@ -73,6 +96,8 @@ export function DashboardPage() {
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
   const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
+  const [orderCategoryTab, setOrderCategoryTab] =
+    useState<DealCategory>('STANDARD');
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -84,6 +109,14 @@ export function DashboardPage() {
   const [commissionDrafts, setCommissionDrafts] = useState<Record<string, string>>(
     {},
   );
+  const [fundsBrand, setFundsBrand] = useState<BrandAggregate | null>(null);
+  const [fundsAmount, setFundsAmount] = useState('');
+  const [fundsSaving, setFundsSaving] = useState(false);
+
+  const [whatsappOrder, setWhatsappOrder] = useState<OrderSubmission | null>(null);
+  const [whatsappMessage, setWhatsappMessage] = useState('');
+  const [whatsappPhoneOverride, setWhatsappPhoneOverride] = useState('');
+  const [whatsappSending, setWhatsappSending] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -205,18 +238,117 @@ export function DashboardPage() {
     }
   };
 
-  const recentOrders = useMemo(() => orders.slice(0, 12), [orders]);
+  const recentOrders = useMemo(() => {
+    return orders
+      .filter((o) => {
+        const prod = productById.get(o.productId);
+        return (prod?.dealCategory ?? 'STANDARD') === orderCategoryTab;
+      })
+      .slice(0, 20);
+  }, [orders, productById, orderCategoryTab]);
+
+  const brandById = useMemo(
+    () => new Map(brands.map((b) => [b.id, b])),
+    [brands],
+  );
+
+  const openWhatsappModal = (order: OrderSubmission) => {
+    const prod = productById.get(order.productId);
+    const brand = prod ? brandById.get(prod.brandId) : undefined;
+    const catLabel =
+      prod?.dealCategory === 'EMPTY_BOX'
+        ? 'Empty Box'
+        : prod?.dealCategory === 'EXCHANGE'
+          ? 'Exchange'
+          : 'Standard';
+    const orderRef = order.orderId || order.id.slice(-6);
+    setWhatsappOrder(order);
+    setWhatsappPhoneOverride(brand?.sellerWhatsappNumber ?? '');
+    setWhatsappMessage(
+      `Hello${brand?.name ? ` ${brand.name}` : ''},\nNew ${catLabel} Order Details:\nOrder ID: #${orderRef}\nProduct: ${prod?.name ?? 'Shop Product'}\nOrder Amount: ₹${order.orderAmount}\nReviewer: ${order.reviewerProfileName}\nOrder Date: ${order.orderDate}`,
+    );
+  };
+
+  const handleSendWhatsapp = async () => {
+    if (!whatsappOrder) return;
+    const rawDigits = whatsappPhoneOverride.replace(/\D/g, '');
+    if (rawDigits.length < 10) {
+      setToast('Enter a valid 10+ digit Seller WhatsApp number.');
+      return;
+    }
+    const targetNumber =
+      rawDigits.length === 10 ? `91${rawDigits}` : rawDigits;
+    const url = `https://wa.me/${targetNumber}?text=${encodeURIComponent(whatsappMessage)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+
+    setWhatsappSending(true);
+    try {
+      const updated = await markOrderSentToSeller(whatsappOrder.id, true);
+      replaceOrderInState(updated);
+      setToast(
+        `Dispatched #${whatsappOrder.orderId || whatsappOrder.id.slice(-6)} via WhatsApp.`,
+      );
+      setWhatsappOrder(null);
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to update dispatch state.',
+      );
+    } finally {
+      setWhatsappSending(false);
+    }
+  };
+
+  const handleAddBrandFunds = async () => {
+    if (!fundsBrand) return;
+    const num = Number(fundsAmount);
+    if (!Number.isFinite(num) || num <= 0) {
+      setToast('Enter a valid amount greater than ₹0.');
+      return;
+    }
+    setFundsSaving(true);
+    try {
+      const updated = await addBrandFunds(fundsBrand.id, num);
+      setBrands((prev) =>
+        prev.map((b) => (b.id === updated.id ? updated : b)),
+      );
+      setToast(
+        `Added ${formatINR(num)} received for ${fundsBrand.name}.`,
+      );
+      setFundsBrand(null);
+      setFundsAmount('');
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to record funds.',
+      );
+    } finally {
+      setFundsSaving(false);
+    }
+  };
 
   const brandRows: BrandAggregate[] = useMemo(() => {
     return brands.map((brand) => {
       const matching = orders.filter(
         (o) => productById.get(o.productId)?.brandId === brand.id,
       );
+      const totalEarned = matching.reduce((sum, o) => {
+        const prod = productById.get(o.productId);
+        return (
+          sum +
+          calculateOrderFinances(o, prod, o.mediatorCommission ?? 0)
+            .sellerPaysAdmin
+        );
+      }, 0);
+      const amountReceived = brand.amountReceived ?? 0;
+      const pendingAmount = Math.max(0, totalEarned - amountReceived);
       return {
         id: brand.id,
         name: brand.name,
+        sellerWhatsappNumber: brand.sellerWhatsappNumber,
         totalOrders: matching.length,
         totalRevenue: matching.reduce((sum, o) => sum + o.orderAmount, 0),
+        totalEarned,
+        amountReceived,
+        pendingAmount,
         orderIds: matching.map((o) => o.orderId || o.id.slice(-6)),
       };
     });
@@ -338,6 +470,31 @@ export function DashboardPage() {
           </span>
         </label>
       ),
+    },
+    {
+      key: 'sellerDispatch',
+      header: 'Seller Dispatch',
+      align: 'left',
+      render: (row) => {
+        const prod = productById.get(row.productId);
+        const cat = prod?.dealCategory ?? 'STANDARD';
+        if (cat !== 'EXCHANGE' && cat !== 'EMPTY_BOX') {
+          return <span className="sv-micro text-ink-tertiary">Standard</span>;
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => openWhatsappModal(row)}
+            className={`sv-payout-toggle ${
+              row.sentToSeller
+                ? 'sv-payout-toggle--paid'
+                : 'sv-payout-toggle--unpaid'
+            }`}
+          >
+            <span>{row.sentToSeller ? 'Sent ✓' : 'Send Details to Seller'}</span>
+          </button>
+        );
+      },
     },
     {
       key: 'actions',
@@ -639,6 +796,74 @@ export function DashboardPage() {
     },
   ];
 
+  const sellerLedgerColumns: TableColumn<BrandAggregate>[] = [
+    {
+      key: 'brand',
+      header: 'Brand / Seller',
+      align: 'left',
+      render: (row) => (
+        <div className="flex flex-col">
+          <span className="sv-body font-semibold text-ink">{row.name}</span>
+          <span className="sv-micro text-ink-secondary tabular-nums">
+            {row.sellerWhatsappNumber || 'No WhatsApp set'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'earned',
+      header: 'Total Earned',
+      align: 'right',
+      render: (row) => (
+        <span className="sv-body font-medium text-ink tabular-nums">
+          {formatINR(row.totalEarned)}
+        </span>
+      ),
+    },
+    {
+      key: 'received',
+      header: 'Amount Received',
+      align: 'right',
+      render: (row) => (
+        <span className="sv-body font-medium text-success tabular-nums">
+          {formatINR(row.amountReceived)}
+        </span>
+      ),
+    },
+    {
+      key: 'pending',
+      header: 'Pending Amount',
+      align: 'right',
+      render: (row) => (
+        <span
+          className={`sv-body font-semibold tabular-nums ${
+            row.pendingAmount > 0 ? 'text-warning' : 'text-success'
+          }`}
+        >
+          {formatINR(row.pendingAmount)}
+        </span>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      align: 'right',
+      render: (row) => (
+        <Button
+          variant="primary"
+          size="sm"
+          leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+          onClick={() => {
+            setFundsBrand(row);
+            setFundsAmount('');
+          }}
+        >
+          Add Funds
+        </Button>
+      ),
+    },
+  ];
+
   const mediatorColumns: TableColumn<MediatorAggregate>[] = [
     {
       key: 'mediator',
@@ -775,15 +1000,39 @@ export function DashboardPage() {
               aria-label="Recent Orders"
               className="flex flex-col gap-4"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="sv-h2 text-ink">Recent Orders</h2>
-                <Chip tone="neutral">{recentOrders.length} orders</Chip>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="sv-h2 text-ink">Recent Orders</h2>
+                  <Chip tone="neutral">{recentOrders.length} orders</Chip>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Filter orders by deal category"
+                  className="sv-category-strip"
+                >
+                  {ORDER_CATEGORY_TABS.map((cat) => {
+                    const selected = orderCategoryTab === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setOrderCategoryTab(cat.id)}
+                        aria-pressed={selected}
+                        className={`sv-category-pill ${
+                          selected ? 'sv-category-pill--active' : ''
+                        }`.trim()}
+                      >
+                        <span>{cat.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {recentOrders.length === 0 ? (
                 <EmptyState
-                  title="No orders yet"
-                  description="Submitted user and mediator orders will appear here for seller payment tracking and admin verification."
+                  title={`No ${ORDER_CATEGORY_TABS.find((t) => t.id === orderCategoryTab)?.label.toLowerCase() ?? 'orders'} yet`}
+                  description="Submitted user and mediator orders in this category will appear here."
                 />
               ) : (
                 <>
@@ -827,6 +1076,24 @@ export function DashboardPage() {
                               </span>
                             </label>
                           </div>
+                          {(prod?.dealCategory === 'EXCHANGE' ||
+                            prod?.dealCategory === 'EMPTY_BOX') && (
+                            <button
+                              type="button"
+                              onClick={() => openWhatsappModal(row)}
+                              className={`sv-payout-toggle ${
+                                row.sentToSeller
+                                  ? 'sv-payout-toggle--paid'
+                                  : 'sv-payout-toggle--unpaid'
+                              }`}
+                            >
+                              <span>
+                                {row.sentToSeller
+                                  ? 'Sent Details to Seller ✓'
+                                  : 'Send Details to Seller'}
+                              </span>
+                            </button>
+                          )}
                           {(row.adminVerificationStatus ?? 'PENDING') ===
                             'PENDING' && (
                             <div className="flex items-center gap-2 pt-2 border-t border-line">
@@ -1147,6 +1414,81 @@ export function DashboardPage() {
           </section>
         )}
 
+        {activeTab === 'Seller Ledger' && (
+          <section
+            aria-label="Seller financial ledger"
+            className="sv-tab-panel flex flex-col gap-4"
+          >
+            {brandRows.length === 0 ? (
+              <EmptyState
+                title="No sellers configured"
+                description="Create Brands in the Admin sidebar to track seller settlements and received funds."
+              />
+            ) : (
+              <>
+                <Table
+                  ariaLabel="Seller ledger table"
+                  columns={sellerLedgerColumns}
+                  rows={brandRows}
+                  keyExtractor={(r) => r.id}
+                />
+                <div className="sv-mobile-cards">
+                  {brandRows.map((row) => (
+                    <Card key={row.id} className="flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-col min-w-0">
+                          <span className="sv-h2 text-ink truncate">
+                            {row.name}
+                          </span>
+                          <span className="sv-micro text-ink-secondary tabular-nums">
+                            {row.sellerWhatsappNumber || 'No WhatsApp set'}
+                          </span>
+                        </div>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setFundsBrand(row);
+                            setFundsAmount('');
+                          }}
+                        >
+                          Add Funds
+                        </Button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
+                        <div className="flex flex-col">
+                          <span className="sv-micro text-ink-secondary">
+                            Earned
+                          </span>
+                          <span className="sv-label font-semibold text-ink tabular-nums">
+                            {formatINR(row.totalEarned)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="sv-micro text-ink-secondary">
+                            Received
+                          </span>
+                          <span className="sv-label font-semibold text-success tabular-nums">
+                            {formatINR(row.amountReceived)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-end">
+                          <span className="sv-micro text-ink-secondary">
+                            Pending
+                          </span>
+                          <span className="sv-label font-semibold text-warning tabular-nums">
+                            {formatINR(row.pendingAmount)}
+                          </span>
+                        </div>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
         {activeTab === 'Brand View' && (
           <section aria-label="Brand analytics" className="sv-tab-panel flex flex-col gap-4">
             {brandRows.length === 0 ? (
@@ -1243,6 +1585,115 @@ export function DashboardPage() {
           />
         </Suspense>
       )}
+
+      {/* Add Funds to Seller Ledger BottomSheet */}
+      <BottomSheet
+        open={Boolean(fundsBrand)}
+        onClose={() => setFundsBrand(null)}
+        title={fundsBrand ? `Add Funds — ${fundsBrand.name}` : 'Add Funds'}
+      >
+        {fundsBrand && (
+          <div className="flex flex-col gap-4">
+            <p className="sv-label text-ink-secondary m-0">
+              Current pending amount from {fundsBrand.name}:{' '}
+              <strong className="text-ink tabular-nums">
+                {formatINR(fundsBrand.pendingAmount)}
+              </strong>
+            </p>
+            <Input
+              type="number"
+              min={1}
+              label="Amount Received from Seller (₹)"
+              leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+              value={fundsAmount}
+              onChange={(e) => setFundsAmount(e.target.value)}
+              placeholder="e.g. 5000"
+            />
+            <div className="flex gap-2 pt-2">
+              <Button
+                type="button"
+                variant="primary"
+                loading={fundsSaving}
+                onClick={handleAddBrandFunds}
+              >
+                {fundsSaving ? 'Recording...' : 'Record Payment'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setFundsBrand(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Send Order Details to Seller via WhatsApp Modal */}
+      <BottomSheet
+        open={Boolean(whatsappOrder)}
+        onClose={() => setWhatsappOrder(null)}
+        title={
+          whatsappOrder
+            ? `Send Order #${whatsappOrder.orderId || whatsappOrder.id.slice(-6)} to Seller`
+            : 'Send Details to Seller'
+        }
+      >
+        {whatsappOrder && (
+          <div className="flex flex-col gap-4">
+            <img
+              src={whatsappOrder.screenshotUrl}
+              alt={`Order ${whatsappOrder.orderId || whatsappOrder.id} screenshot`}
+              className="sv-sample-img"
+            />
+
+            <Input
+              type="tel"
+              label="Seller WhatsApp Number *"
+              value={whatsappPhoneOverride}
+              onChange={(e) =>
+                setWhatsappPhoneOverride(
+                  e.target.value.replace(/\D/g, '').slice(0, 15),
+                )
+              }
+              placeholder="e.g. 9876543210"
+            />
+
+            <div className="flex flex-col gap-2">
+              <label htmlFor="sv-wa-msg" className="sv-label text-ink">
+                Custom WhatsApp Message
+              </label>
+              <textarea
+                id="sv-wa-msg"
+                value={whatsappMessage}
+                onChange={(e) => setWhatsappMessage(e.target.value)}
+                rows={5}
+                className="sv-textarea"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-2">
+              <Button
+                type="button"
+                variant="primary"
+                loading={whatsappSending}
+                leftIcon={<MessageCircle className="w-4 h-4" aria-hidden="true" />}
+                onClick={handleSendWhatsapp}
+              >
+                Send via WhatsApp
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setWhatsappOrder(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

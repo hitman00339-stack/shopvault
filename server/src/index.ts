@@ -14,6 +14,7 @@ import supportRouter from './routes/support';
 import notificationsRouter from './routes/notifications';
 import commissionsRouter from './routes/commissions';
 import { ensureAdminExists } from './seed';
+import { startReminderScheduler } from './jobs/reminders';
 
 dotenv.config();
 
@@ -61,6 +62,7 @@ app.use((req, res) => {
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`ShopVault API listening on port ${PORT}`);
+  startReminderScheduler();
   ensureAdminExists().catch((err) => {
     console.error('Startup admin check error:', err);
   });

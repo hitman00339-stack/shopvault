@@ -31,6 +31,9 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
   const [accountNumber, setAccountNumber] = useState(session?.accountNumber ?? '');
   const [ifscCode, setIfscCode] = useState(session?.ifscCode ?? '');
   const [upiId, setUpiId] = useState(session?.upiId ?? '');
+  const [whatsappNumber, setWhatsappNumber] = useState(
+    session?.phone ? session.phone.replace(/\D/g, '').slice(-10) : '',
+  );
   const [savingBank, setSavingBank] = useState(false);
   const [applyingMediator, setApplyingMediator] = useState(false);
   const [bankError, setBankError] = useState<string | undefined>();
@@ -46,6 +49,9 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
       setAccountNumber(fresh.accountNumber ?? '');
       setIfscCode(fresh.ifscCode ?? '');
       setUpiId(fresh.upiId ?? '');
+      setWhatsappNumber(
+        fresh.phone ? fresh.phone.replace(/\D/g, '').slice(-10) : '',
+      );
     });
 
     const loadOrderCount =
@@ -67,9 +73,14 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
     const cleanAcc = accountNumber.trim();
     const cleanIfsc = ifscCode.trim().toUpperCase();
     const cleanUpi = upiId.trim();
+    const cleanWhatsapp = whatsappNumber.replace(/\D/g, '');
     const hasAllBank = Boolean(cleanBank && cleanAcc && cleanIfsc);
     const hasAnyBank = Boolean(cleanBank || cleanAcc || cleanIfsc);
 
+    if (!/^\d{10}$/.test(cleanWhatsapp)) {
+      setBankError('Enter a valid 10-digit WhatsApp number.');
+      return;
+    }
     if (hasAnyBank && !hasAllBank) {
       setBankError('Bank name, account number, and IFSC code are all required when adding bank details.');
       return;
@@ -87,6 +98,7 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
         accountNumber: cleanAcc,
         ifscCode: cleanIfsc,
         upiId: cleanUpi,
+        phone: cleanWhatsapp,
       });
       setSession(updated);
       setUser(updated);
@@ -232,13 +244,27 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
           </div>
 
           <form onSubmit={handleSaveBank} noValidate className="flex flex-col gap-4">
-            <Input
-              size="lg"
-              label="UPI ID"
-              value={upiId}
-              onChange={(e) => setUpiId(e.target.value)}
-              placeholder="yourname@upi"
-            />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Input
+                size="lg"
+                type="tel"
+                label="WhatsApp Number *"
+                value={whatsappNumber}
+                onChange={(e) =>
+                  setWhatsappNumber(e.target.value.replace(/\D/g, '').slice(0, 10))
+                }
+                placeholder="10-digit WhatsApp number"
+                maxLength={10}
+                required
+              />
+              <Input
+                size="lg"
+                label="UPI ID"
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                placeholder="yourname@upi"
+              />
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <Input
