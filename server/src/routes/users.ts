@@ -27,6 +27,12 @@ router.get(
           isVerified: true,
           joinedAt: true,
           orders: {
+            where: {
+              status: { notIn: ['rejected', 'REJECTED'] },
+              verificationStatus: { notIn: ['rejected', 'REJECTED'] },
+              adminVerificationStatus: { notIn: ['rejected', 'REJECTED'] },
+              reviewApprovalStatus: { notIn: ['rejected', 'REJECTED'] },
+            },
             select: { orderAmount: true },
           },
         },
