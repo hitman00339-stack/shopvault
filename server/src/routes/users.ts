@@ -51,6 +51,63 @@ router.get(
   },
 );
 
+router.get(
+  '/mediators',
+  authenticate,
+  requireRole('admin'),
+  async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const mediators = await prisma.user.findMany({
+        where: {
+          OR: [
+            { role: { in: ['mediator', 'MEDIATOR'] } },
+            {
+              mediatorStatus: {
+                in: [
+                  'pending',
+                  'PENDING',
+                  'approved',
+                  'APPROVED',
+                  'rejected',
+                  'REJECTED',
+                ],
+              },
+            },
+          ],
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          mediatorStatus: true,
+          joinedAt: true,
+          trustScore: true,
+        },
+        orderBy: { joinedAt: 'desc' },
+      });
+
+      res.json(
+        mediators.map((m) => ({
+          id: m.id,
+          name: m.name,
+          email: m.email,
+          status: ((m.mediatorStatus ?? 'pending').toLowerCase() === 'none'
+            ? 'pending'
+            : (m.mediatorStatus ?? 'pending').toLowerCase()) as
+            | 'pending'
+            | 'approved'
+            | 'rejected',
+          joinedAt: m.joinedAt.toISOString(),
+          trustScore: m.trustScore,
+        })),
+      );
+    } catch (err) {
+      console.error('Get users/mediators error:', err);
+      res.status(500).json({ error: 'Failed to load mediators.' });
+    }
+  },
+);
+
 router.put(
   '/bank',
   authenticate,

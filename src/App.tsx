@@ -8,6 +8,7 @@ import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
+import { SharedLedgerPage } from './pages/public/SharedLedgerPage';
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -41,6 +42,7 @@ export function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/shared/ledger/:id" element={<SharedLedgerPage />} />
 
           {/* User Portal (Protected for Member role) */}
           <Route

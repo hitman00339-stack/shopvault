@@ -1159,6 +1159,14 @@
   min-height: calc(100dvh - var(--topbar-height) - var(--space-48));
 }
 
+.sv-ledger-filterbar {
+  background-color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+  padding: var(--space-12) var(--space-16);
+}
+
 .sv-ledger-shell {
   display: flex;
   flex-direction: column;
@@ -1169,6 +1177,35 @@
   border-radius: var(--r-md);
   box-shadow: var(--elev-1);
   overflow: hidden;
+}
+
+.sv-ledger-shell .sv-table-wrap {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sv-ledger-shell .sv-table thead th {
+  padding: var(--space-12) var(--space-16);
+  background-color: var(--canvas);
+}
+
+.sv-ledger-shell .sv-table tbody td {
+  padding: var(--space-16);
+}
+
+.sv-ledger-shell .sv-table tbody tr {
+  transition: background-color 140ms var(--ease-press);
+}
+
+@media (hover: hover) {
+  .sv-ledger-shell .sv-table tbody tr:hover {
+    background-color: var(--accent-soft);
+  }
+
+  [data-theme="dark"] .sv-ledger-shell .sv-table tbody tr:hover {
+    background-color: var(--surface-elevated);
+  }
 }
 
 .sv-ledger-head {

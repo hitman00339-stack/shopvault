@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -6,7 +6,9 @@ import {
   Eye,
   IndianRupee,
   Layers,
+  RotateCcw,
   Search,
+  Share2,
   ShieldAlert,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -18,20 +20,26 @@ import {
   EmptyState,
   Input,
   Skeleton,
+  Table,
   Toast,
+  type TableColumn,
 } from '../../components/ui';
 import type { DealStatus } from '../../data/deals';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  type Brand,
   type OrderSubmission,
+  type Product,
   type TriplePayoutStatus,
 } from '../../data/products';
 import {
   approveOrderReview,
+  createSharedLedgerLink,
   deriveEscrowOrderState,
   fetchAllOrders,
   fetchBrands,
   fetchProducts,
+  fetchUserMediators,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
 } from '../../lib/api';
@@ -100,11 +108,31 @@ function getReadableStateLabel(
   }
 }
 
+interface EnrichedLedgerEntry {
+  order: OrderSubmission;
+  product: Product | undefined;
+  brand: Brand | undefined;
+  brandName: string;
+  reference: string;
+  customerName: string;
+  roleLabel: 'Mediator' | 'User';
+  dealStatus: DealStatus;
+  escrow: ReturnType<typeof deriveEscrowOrderState>;
+  stateLabel: string;
+  reviewCountdown: ReturnType<typeof getReviewCountdownInfo>;
+  daysLeft: number;
+  finances: ReturnType<typeof calculateOrderFinances>;
+}
+
 export function AdminDealsPage() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
+  const [selectedBrandId, setSelectedBrandId] = useState('');
+  const [selectedMediatorId, setSelectedMediatorId] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [query, setQuery] = useState('');
-  const debouncedQuery = useDebounce(query, 300);
+  const debouncedQuery = useDebounce(query, 250);
 
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
     queryKey: queryKeys.adminOrders,
@@ -121,10 +149,17 @@ export function AdminDealsPage() {
     queryFn: fetchBrands,
   });
 
-  const loading = ordersLoading || productsLoading || brandsLoading;
+  const { data: mediators = [], isLoading: mediatorsLoading } = useQuery({
+    queryKey: ['users', 'mediators'] as const,
+    queryFn: fetchUserMediators,
+  });
+
+  const loading =
+    ordersLoading || productsLoading || brandsLoading || mediatorsLoading;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
@@ -136,6 +171,11 @@ export function AdminDealsPage() {
   const brandById = useMemo(
     () => new Map(brands.map((b) => [b.id, b])),
     [brands],
+  );
+
+  const selectedMediator = useMemo(
+    () => mediators.find((m) => m.id === selectedMediatorId) ?? null,
+    [mediators, selectedMediatorId],
   );
 
   const replaceOrderInCache = (updated: OrderSubmission) => {
@@ -173,7 +213,7 @@ export function AdminDealsPage() {
     [orders, selectedOrderId],
   );
 
-  const enrichedOrders = useMemo(() => {
+  const enrichedOrders = useMemo<EnrichedLedgerEntry[]>(() => {
     return orders.map((order) => {
       const product = productById.get(order.productId);
       const brand = product ? brandById.get(product.brandId) : undefined;
@@ -192,7 +232,7 @@ export function AdminDealsPage() {
         order.reviewerProfileName ||
         order.userEmail ||
         'Member';
-      const roleLabel =
+      const roleLabel: 'Mediator' | 'User' =
         order.createdByRole === 'mediator' ? 'Mediator' : 'User';
       const brandName =
         brand?.name ??
@@ -219,10 +259,37 @@ export function AdminDealsPage() {
 
   const filteredRows = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
+    const targetMedName = selectedMediator?.name.trim().toLowerCase() ?? '';
+
     return enrichedOrders.filter((entry) => {
       if (statusFilter !== 'All' && entry.dealStatus !== statusFilter) {
         return false;
       }
+      if (selectedBrandId && entry.product?.brandId !== selectedBrandId) {
+        return false;
+      }
+      if (selectedMediatorId) {
+        const orderMedName = (entry.order.mediatorName || '')
+          .trim()
+          .toLowerCase();
+        const matchesMediatorId = entry.order.userId === selectedMediatorId;
+        const matchesMediatorName =
+          Boolean(targetMedName) && orderMedName === targetMedName;
+        if (!matchesMediatorId && !matchesMediatorName) {
+          return false;
+        }
+      }
+
+      const rawDate = (
+        entry.order.orderDate || entry.order.submittedAt.slice(0, 10)
+      ).slice(0, 10);
+      if (startDate && rawDate < startDate) {
+        return false;
+      }
+      if (endDate && rawDate > endDate) {
+        return false;
+      }
+
       if (!q) return true;
       const prodName = entry.product?.name ?? '';
       return (
@@ -233,7 +300,34 @@ export function AdminDealsPage() {
         (entry.order.mediatorName || '').toLowerCase().includes(q)
       );
     });
-  }, [enrichedOrders, statusFilter, debouncedQuery]);
+  }, [
+    enrichedOrders,
+    statusFilter,
+    selectedBrandId,
+    selectedMediatorId,
+    selectedMediator,
+    startDate,
+    endDate,
+    debouncedQuery,
+  ]);
+
+  const hasAnyActiveFilter = Boolean(
+    statusFilter !== 'All' ||
+      selectedBrandId ||
+      selectedMediatorId ||
+      startDate ||
+      endDate ||
+      query.trim(),
+  );
+
+  const resetAllFilters = () => {
+    setStatusFilter('All');
+    setSelectedBrandId('');
+    setSelectedMediatorId('');
+    setStartDate('');
+    setEndDate('');
+    setQuery('');
+  };
 
   const summary = useMemo(() => {
     let pendingVerify = 0;
@@ -451,73 +545,223 @@ export function AdminDealsPage() {
     payoutMutation.mutate({ order, payload });
   };
 
-  const handleRowKeyDown = (
-    e: KeyboardEvent<HTMLDivElement>,
-    orderId: string,
-  ) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      setSelectedOrderId(orderId);
+  const handleShareView = async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const created = await createSharedLedgerLink({
+        brandId: selectedBrandId,
+        mediatorId: selectedMediatorId,
+        mediatorName: selectedMediator?.name ?? '',
+        startDate,
+        endDate,
+        statusFilter,
+        query: query.trim(),
+      });
+
+      const isLocalHost =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const origin = isLocalHost
+        ? window.location.origin
+        : 'https://shopvault-two.vercel.app';
+      const shareUrl = `${origin}/shared/ledger/${created.id}`;
+
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setToastTone('success');
+        setToast('Shareable read-only ledger link copied to clipboard.');
+      } else {
+        setToastTone('success');
+        setToast(`Share link ready: ${shareUrl}`);
+      }
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to generate shareable ledger link.',
+      );
+    } finally {
+      setSharing(false);
     }
   };
+
+  const columns: TableColumn<EnrichedLedgerEntry>[] = [
+    {
+      key: 'product',
+      header: 'Product',
+      align: 'left',
+      render: ({ product, brandName }) => (
+        <div className="flex items-center gap-3 min-w-0 max-w-xs">
+          <div className="sv-ledger-thumb">
+            <img
+              src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
+              alt={product?.name ?? 'Product'}
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+          <div className="flex flex-col min-w-0">
+            <span
+              className="sv-body font-semibold text-ink truncate"
+              title={product?.name}
+            >
+              {product?.name ?? 'Shop Product'}
+            </span>
+            <span className="sv-micro text-ink-secondary truncate">
+              {brandName}
+            </span>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'orderId',
+      header: 'Order ID',
+      align: 'left',
+      render: ({ reference }) => (
+        <span className="sv-label font-semibold text-ink tabular-nums">
+          #{reference}
+        </span>
+      ),
+    },
+    {
+      key: 'orderDate',
+      header: 'Order Date',
+      align: 'left',
+      render: ({ order }) => (
+        <span className="sv-label text-ink-secondary tabular-nums whitespace-nowrap">
+          {order.orderDate}
+        </span>
+      ),
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'right',
+      render: ({ order, finances }) => {
+        const profitPositive = finances.adminProfit >= 0;
+        const formattedProfit = profitPositive
+          ? `+ ${formatINR(finances.adminProfit)}`
+          : formatINR(finances.adminProfit);
+        return (
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="sv-body font-semibold text-ink tabular-nums">
+              {formatINR(order.orderAmount)}
+            </span>
+            <span
+              className={`sv-micro font-semibold tabular-nums ${
+                profitPositive ? 'text-success' : 'text-danger'
+              }`}
+            >
+              {formattedProfit}
+            </span>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'parties',
+      header: 'Parties',
+      align: 'left',
+      render: ({ customerName, roleLabel, order }) => (
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <span className="sv-label font-medium text-ink truncate">
+            {customerName}
+          </span>
+          <Chip tone="neutral">{roleLabel}</Chip>
+          <ArrowRight
+            className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
+            aria-hidden="true"
+          />
+          <span className="sv-label text-ink-secondary truncate">
+            {order.mediatorName || 'Direct'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'state',
+      header: 'Timeline / State',
+      align: 'left',
+      render: ({ order, escrow, stateLabel, reviewCountdown }) => (
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <Chip tone={escrow.tone}>{stateLabel}</Chip>
+          {!order.finalReviewScreenshotUrl &&
+            order.adminVerificationStatus !== 'REJECTED' &&
+            order.refundStatus !== 'APPROVED' && (
+              <Chip tone={reviewCountdown.tone}>{reviewCountdown.label}</Chip>
+            )}
+        </div>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      align: 'right',
+      render: ({ order }) => (
+        <div
+          className="inline-flex justify-end"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            leftIcon={<Eye className="w-3.5 h-3.5" />}
+            onClick={() => setSelectedOrderId(order.id)}
+          >
+            View Details
+          </Button>
+        </div>
+      ),
+    },
+  ];
 
   return (
     <AppShell variant="admin" title="Deals Ledger">
       <div className="sv-ledger-page flex flex-col gap-3">
-        {/* Compact Command Center Header + Right-Aligned Filter & Search Toolbar */}
-        <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {/* Top Command Header */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="sv-h2 text-ink truncate">Deals Ledger</h1>
             <Chip tone="neutral">{summary.totalDeals} deals</Chip>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-2 w-full lg:w-auto">
-            <div className="w-full sm:w-60">
-              <Input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search order, product, party"
-                aria-label="Filter deals ledger"
-                leftIcon={<Search className="w-4 h-4" />}
-              />
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Ledger status filter"
-              className="sv-tablist sm:justify-end"
+          <div className="flex flex-wrap items-center gap-2">
+            {hasAnyActiveFilter && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                leftIcon={<RotateCcw className="w-4 h-4" />}
+                onClick={resetAllFilters}
+              >
+                Reset
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              loading={sharing}
+              leftIcon={<Share2 className="w-4 h-4" />}
+              onClick={() => void handleShareView()}
+              className="sv-btn-lift"
             >
-              {STATUS_TABS.map((tab) => {
-                const active = tab === statusFilter;
-                return (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setStatusFilter(tab)}
-                    className={`sv-tab-btn ${
-                      active ? 'sv-tab-btn--active' : ''
-                    }`.trim()}
-                  >
-                    <span>{tab}</span>
-                    {active && (
-                      <span className="sv-tab-indicator" aria-hidden="true" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+              Share View
+            </Button>
           </div>
         </header>
 
-        {/* Compact 4-Metric Command Center Strip */}
+        {/* Blinkit/FamPay Summary Cards */}
         <section
           aria-label="Deals command summary"
           className="grid grid-cols-2 lg:grid-cols-4 gap-3"
         >
-          <Card className="sv-kpi-card p-3 flex items-center justify-between gap-2">
+          <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
                 Total Deals
@@ -531,7 +775,7 @@ export function AdminDealsPage() {
             </span>
           </Card>
 
-          <Card className="sv-kpi-card p-3 flex items-center justify-between gap-2">
+          <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
                 Pending Verify
@@ -545,7 +789,7 @@ export function AdminDealsPage() {
             </span>
           </Card>
 
-          <Card className="sv-kpi-card p-3 flex items-center justify-between gap-2">
+          <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
                 Awaiting Review
@@ -559,7 +803,7 @@ export function AdminDealsPage() {
             </span>
           </Card>
 
-          <Card className="sv-kpi-card p-3 flex items-center justify-between gap-2">
+          <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
                 Net Profit
@@ -580,25 +824,117 @@ export function AdminDealsPage() {
           </Card>
         </section>
 
-        {/* Custom Flex/Grid High-Density Ledger */}
+        {/* Multi-Filter Bar: Brand + Mediator + Date Range + Search + Status Tabs */}
+        <section
+          aria-label="Ledger filters"
+          className="sv-ledger-filterbar flex flex-col gap-3"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="ledger-brand-filter"
+                className="sv-micro text-ink-secondary"
+              >
+                Brand
+              </label>
+              <select
+                id="ledger-brand-filter"
+                value={selectedBrandId}
+                onChange={(e) => setSelectedBrandId(e.target.value)}
+                className="sv-select w-full"
+              >
+                <option value="">All Brands</option>
+                {brands.map((brand) => (
+                  <option key={brand.id} value={brand.id}>
+                    {brand.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="ledger-mediator-filter"
+                className="sv-micro text-ink-secondary"
+              >
+                Mediator
+              </label>
+              <select
+                id="ledger-mediator-filter"
+                value={selectedMediatorId}
+                onChange={(e) => setSelectedMediatorId(e.target.value)}
+                className="sv-select w-full"
+              >
+                <option value="">All Mediators</option>
+                {mediators.map((med) => (
+                  <option key={med.id} value={med.id}>
+                    {med.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <Input
+              type="date"
+              label="Start Date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              aria-label="Filter start date"
+            />
+
+            <Input
+              type="date"
+              label="End Date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              aria-label="Filter end date"
+            />
+
+            <Input
+              type="search"
+              label="Search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onClear={() => setQuery('')}
+              placeholder="Order, product, party..."
+              aria-label="Search ledger entries"
+              leftIcon={<Search className="w-4 h-4" />}
+            />
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Ledger status filter"
+            className="sv-tablist"
+          >
+            {STATUS_TABS.map((tab) => {
+              const active = tab === statusFilter;
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setStatusFilter(tab)}
+                  className={`sv-tab-btn ${
+                    active ? 'sv-tab-btn--active' : ''
+                  }`.trim()}
+                >
+                  <span>{tab}</span>
+                  {active && (
+                    <span className="sv-tab-indicator" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* High-Density Separate-Column Ledger (Desktop Table + Mobile Cards) */}
         <section
           aria-label="Deals command center list"
           className="sv-ledger-shell"
         >
-          <div className="sv-ledger-head" aria-hidden="true">
-            <span className="sv-micro text-ink-secondary">Product</span>
-            <span className="sv-micro text-ink-secondary">Parties</span>
-            <span className="sv-micro text-ink-secondary text-right">
-              Amount &amp; Profit
-            </span>
-            <span className="sv-micro text-ink-secondary">
-              Timeline &amp; State
-            </span>
-            <span className="sv-micro text-ink-secondary text-right">
-              Action
-            </span>
-          </div>
-
           {loading ? (
             <div className="sv-ledger-list p-4 gap-3" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
@@ -621,130 +957,131 @@ export function AdminDealsPage() {
             <div className="sv-ledger-list items-center justify-center p-6">
               <EmptyState
                 title="No matching deals"
-                description="No orders match the current status filter and search query."
+                description="No orders match the selected Brand, Mediator, Date Range, and Status filters."
                 action={{
                   label: 'Reset filters',
-                  onClick: () => {
-                    setStatusFilter('All');
-                    setQuery('');
-                  },
+                  onClick: resetAllFilters,
                 }}
               />
             </div>
           ) : (
-            <div className="sv-ledger-list" role="list">
-              {filteredRows.map((item) => {
-                const {
-                  order,
-                  product,
-                  brandName,
-                  reference,
-                  customerName,
-                  roleLabel,
-                  escrow,
-                  stateLabel,
-                  reviewCountdown,
-                  finances,
-                } = item;
+            <>
+              <Table
+                ariaLabel="Admin Deals Ledger"
+                columns={columns}
+                rows={filteredRows}
+                keyExtractor={(entry) => entry.order.id}
+                onRowClick={(entry) => setSelectedOrderId(entry.order.id)}
+              />
 
-                const profitPositive = finances.adminProfit >= 0;
-                const formattedProfit = profitPositive
-                  ? `+ ${formatINR(finances.adminProfit)}`
-                  : formatINR(finances.adminProfit);
+              <div className="sv-mobile-cards p-3">
+                {filteredRows.map((item) => {
+                  const {
+                    order,
+                    product,
+                    brandName,
+                    reference,
+                    customerName,
+                    roleLabel,
+                    escrow,
+                    stateLabel,
+                    reviewCountdown,
+                    finances,
+                  } = item;
 
-                return (
-                  <div
-                    key={order.id}
-                    role="listitem"
-                    tabIndex={0}
-                    onClick={() => setSelectedOrderId(order.id)}
-                    onKeyDown={(e) => handleRowKeyDown(e, order.id)}
-                    aria-label={`Inspect order ${reference} for ${product?.name ?? 'Shop Product'}`}
-                    className="sv-ledger-row"
-                  >
-                    {/* 1. Product: 40x40 rounded thumbnail, bold product name, brand name */}
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="sv-ledger-thumb">
-                        <img
-                          src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                          alt={product?.name ?? 'Product'}
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      </div>
-                      <div className="flex flex-col min-w-0">
-                        <span className="sv-body font-semibold text-ink truncate">
-                          {product?.name ?? 'Shop Product'}
-                        </span>
-                        <span className="sv-micro text-ink-secondary truncate">
-                          {brandName} · #{reference} · {order.orderDate}
-                        </span>
-                      </div>
-                    </div>
+                  const profitPositive = finances.adminProfit >= 0;
+                  const formattedProfit = profitPositive
+                    ? `+ ${formatINR(finances.adminProfit)}`
+                    : formatINR(finances.adminProfit);
 
-                    {/* 2. Parties: User Name (with role chip) -> Mediator Name */}
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span className="sv-label font-medium text-ink truncate">
-                        {customerName}
-                      </span>
-                      <Chip tone="neutral">{roleLabel}</Chip>
-                      <ArrowRight
-                        className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="sv-label text-ink-secondary truncate">
-                        {order.mediatorName || 'Direct'}
-                      </span>
-                    </div>
-
-                    {/* 3. Amount: Total Order Amount + Net Profit in green */}
-                    <div className="flex flex-row lg:flex-col items-baseline lg:items-end justify-between gap-2 lg:gap-0.5">
-                      <span className="sv-body font-semibold text-ink tabular-nums">
-                        {formatINR(order.orderAmount)}
-                      </span>
-                      <span
-                        className={`sv-label font-semibold tabular-nums ${
-                          profitPositive ? 'text-success' : 'text-danger'
-                        }`}
-                      >
-                        {formattedProfit}
-                      </span>
-                    </div>
-
-                    {/* 4. Timeline / State + X Days Left / Review Overdue */}
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <Chip tone={escrow.tone}>{stateLabel}</Chip>
-                      {!order.finalReviewScreenshotUrl &&
-                        order.adminVerificationStatus !== 'REJECTED' &&
-                        order.refundStatus !== 'APPROVED' && (
-                          <Chip tone={reviewCountdown.tone}>
-                            {reviewCountdown.label}
-                          </Chip>
-                        )}
-                    </div>
-
-                    {/* 5. Actions: Quick View button */}
-                    <div
-                      className="flex items-center justify-end"
-                      onClick={(e) => e.stopPropagation()}
+                  return (
+                    <Card
+                      key={order.id}
+                      tappable
+                      onClick={() => setSelectedOrderId(order.id)}
+                      className="flex flex-col gap-3 p-3"
                     >
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        leftIcon={<Eye className="w-3.5 h-3.5" />}
-                        onClick={() => setSelectedOrderId(order.id)}
-                      >
-                        View
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="sv-ledger-thumb">
+                            <img
+                              src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
+                              alt={product?.name ?? 'Product'}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          </div>
+                          <div className="flex flex-col min-w-0">
+                            <span className="sv-body font-semibold text-ink truncate">
+                              {product?.name ?? 'Shop Product'}
+                            </span>
+                            <span className="sv-micro text-ink-secondary truncate">
+                              {brandName} · #{reference} · {order.orderDate}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end shrink-0">
+                          <span className="sv-body font-semibold text-ink tabular-nums">
+                            {formatINR(order.orderAmount)}
+                          </span>
+                          <span
+                            className={`sv-micro font-semibold tabular-nums ${
+                              profitPositive ? 'text-success' : 'text-danger'
+                            }`}
+                          >
+                            {formattedProfit}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="sv-label font-medium text-ink truncate">
+                          {customerName}
+                        </span>
+                        <Chip tone="neutral">{roleLabel}</Chip>
+                        <ArrowRight
+                          className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="sv-label text-ink-secondary truncate">
+                          {order.mediatorName || 'Direct'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                          {!order.finalReviewScreenshotUrl &&
+                            order.adminVerificationStatus !== 'REJECTED' &&
+                            order.refundStatus !== 'APPROVED' && (
+                              <Chip tone={reviewCountdown.tone}>
+                                {reviewCountdown.label}
+                              </Chip>
+                            )}
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          leftIcon={<Eye className="w-3.5 h-3.5" />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedOrderId(order.id);
+                          }}
+                        >
+                          View Details
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
 
-          {/* Anchored Footer Eliminating Blank White Space */}
+          {/* Anchored Footer */}
           <footer className="sv-ledger-footer">
             <span className="sv-label text-ink-secondary">
               Showing <strong className="text-ink">{filteredRows.length}</strong>{' '}

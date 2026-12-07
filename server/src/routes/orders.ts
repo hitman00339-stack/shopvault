@@ -614,6 +614,256 @@ router.get(
   },
 );
 
+interface SharedLedgerFilters {
+  brandId?: string;
+  mediatorId?: string;
+  mediatorName?: string;
+  startDate?: string;
+  endDate?: string;
+  statusFilter?: string;
+  query?: string;
+}
+
+function derivePublicDealStatus(order: {
+  refundStatus: string;
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  payoutStatus: string;
+}): 'Active' | 'Pending' | 'Completed' | 'Disputed' {
+  if (
+    order.refundStatus === 'REQUESTED' ||
+    order.adminVerificationStatus === 'REJECTED'
+  ) {
+    return 'Disputed';
+  }
+  if (
+    order.reviewApprovalStatus === 'APPROVED' ||
+    order.payoutStatus === 'PAID_TO_USER'
+  ) {
+    return 'Completed';
+  }
+  if (order.adminVerificationStatus === 'VERIFIED') {
+    return 'Active';
+  }
+  return 'Pending';
+}
+
+router.post(
+  '/share-ledger',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as SharedLedgerFilters;
+      const filters: SharedLedgerFilters = {
+        brandId: String(body.brandId ?? '').trim(),
+        mediatorId: String(body.mediatorId ?? '').trim(),
+        mediatorName: String(body.mediatorName ?? '').trim(),
+        startDate: String(body.startDate ?? '').trim(),
+        endDate: String(body.endDate ?? '').trim(),
+        statusFilter: String(body.statusFilter ?? 'All').trim() || 'All',
+        query: String(body.query ?? '').trim(),
+      };
+
+      const created = await prisma.sharedLedger.create({
+        data: { filters: filters as object },
+        select: { id: true, filters: true, createdAt: true },
+      });
+
+      res.status(201).json({
+        id: created.id,
+        filters: created.filters,
+        createdAt: created.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('Create shared ledger error:', err);
+      res.status(500).json({ error: 'Failed to generate shareable ledger link.' });
+    }
+  },
+);
+
+router.get('/shared/:id', async (req, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id ?? '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Share ID is required.' });
+      return;
+    }
+
+    const shared = await prisma.sharedLedger.findUnique({
+      where: { id },
+      select: { id: true, filters: true, createdAt: true },
+    });
+    if (!shared) {
+      res.status(404).json({ error: 'Shared ledger link not found.' });
+      return;
+    }
+
+    const rawFilters =
+      shared.filters && typeof shared.filters === 'object'
+        ? (shared.filters as SharedLedgerFilters)
+        : {};
+    const brandId = String(rawFilters.brandId ?? '').trim();
+    const mediatorId = String(rawFilters.mediatorId ?? '').trim();
+    const rawMediatorName = String(rawFilters.mediatorName ?? '').trim();
+    const startDate = String(rawFilters.startDate ?? '').trim();
+    const endDate = String(rawFilters.endDate ?? '').trim();
+    const statusFilter = String(rawFilters.statusFilter ?? 'All').trim() || 'All';
+    const searchQuery = String(rawFilters.query ?? '').trim().toLowerCase();
+
+    let resolvedBrandName = '';
+    if (brandId) {
+      const brand = await prisma.brand.findUnique({
+        where: { id: brandId },
+        select: { name: true },
+      });
+      resolvedBrandName = brand?.name ?? '';
+    }
+
+    let resolvedMediatorName = rawMediatorName;
+    if (mediatorId && !resolvedMediatorName) {
+      const med = await prisma.user.findUnique({
+        where: { id: mediatorId },
+        select: { name: true },
+      });
+      resolvedMediatorName = med?.name ?? '';
+    }
+
+    const candidates = await prisma.order.findMany({
+      where: {
+        ...(brandId ? { product: { brandId } } : {}),
+        ...(mediatorId || resolvedMediatorName
+          ? {
+              OR: [
+                ...(mediatorId ? [{ userId: mediatorId }] : []),
+                ...(resolvedMediatorName
+                  ? [
+                      {
+                        mediatorName: {
+                          equals: resolvedMediatorName,
+                          mode: 'insensitive' as const,
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : {}),
+      },
+      select: {
+        ...ORDER_LIST_SELECT,
+        user: { select: { name: true } },
+        product: {
+          select: {
+            id: true,
+            name: true,
+            sourcePlatform: true,
+            dealCategory: true,
+            dealModel: true,
+            updatedAt: true,
+            brand: { select: { id: true, name: true } },
+          },
+        },
+      },
+      orderBy: { submittedAt: 'desc' },
+      take: 500,
+    });
+
+    const filtered = candidates.filter((o) => {
+      const rawDate = (o.orderDate || o.submittedAt.toISOString().slice(0, 10)).slice(
+        0,
+        10,
+      );
+      if (startDate && rawDate < startDate) return false;
+      if (endDate && rawDate > endDate) return false;
+      if (statusFilter !== 'All' && derivePublicDealStatus(o) !== statusFilter) {
+        return false;
+      }
+      if (searchQuery) {
+        const prodName = (o.product?.name ?? '').toLowerCase();
+        const bName = (o.product?.brand?.name ?? '').toLowerCase();
+        const ref = (o.orderId || o.id.slice(-6)).toLowerCase();
+        const cust = (
+          o.forUserName ||
+          o.reviewerProfileName ||
+          o.user?.name ||
+          ''
+        ).toLowerCase();
+        const med = (o.mediatorName || '').toLowerCase();
+        if (
+          !prodName.includes(searchQuery) &&
+          !bName.includes(searchQuery) &&
+          !ref.includes(searchQuery) &&
+          !cust.includes(searchQuery) &&
+          !med.includes(searchQuery)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    res.json({
+      id: shared.id,
+      createdAt: shared.createdAt.toISOString(),
+      filters: {
+        brandId,
+        mediatorId,
+        mediatorName: resolvedMediatorName,
+        startDate,
+        endDate,
+        statusFilter,
+        query: rawFilters.query ?? '',
+      },
+      filterSummary: {
+        brandName: resolvedBrandName || undefined,
+        mediatorName: resolvedMediatorName || undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        statusFilter: statusFilter !== 'All' ? statusFilter : undefined,
+        query: String(rawFilters.query ?? '').trim() || undefined,
+      },
+      orders: filtered.map((o) => ({
+        id: o.id,
+        orderId: o.orderId || o.id.slice(-6),
+        orderDate: o.orderDate,
+        orderAmount: o.orderAmount,
+        submittedAt: o.submittedAt.toISOString(),
+        dealType: o.dealType,
+        productId: o.productId,
+        productName: o.product?.name ?? 'Shop Product',
+        productImageUrl: `/api/products/${o.productId}/image?v=${
+          o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
+        }`,
+        sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
+        brandName:
+          o.product?.brand?.name ??
+          (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
+        customerName:
+          o.forUserName ||
+          o.reviewerProfileName ||
+          o.user?.name ||
+          'Member',
+        createdByRole: o.createdByRole || 'user',
+        mediatorName: o.mediatorName || 'Direct',
+        screenshotUrl: o.screenshotUrl,
+        finalReviewScreenshotUrl: o.finalReviewScreenshotUrl ?? undefined,
+        reviewLink: o.reviewLink ?? undefined,
+        status: o.status,
+        verificationStatus: o.verificationStatus,
+        verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : undefined,
+        adminVerificationStatus: o.adminVerificationStatus,
+        reviewApprovalStatus: o.reviewApprovalStatus,
+        payoutStatus: o.payoutStatus,
+        refundStatus: o.refundStatus,
+      })),
+    });
+  } catch (err) {
+    console.error('Get shared ledger error:', err);
+    res.status(500).json({ error: 'Failed to load shared ledger view.' });
+  }
+});
+
 router.get(
   '/user',
   authenticate,

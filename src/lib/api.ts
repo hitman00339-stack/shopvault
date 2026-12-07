@@ -441,6 +441,11 @@ export async function fetchMediators(): Promise<MediatorProfile[]> {
   return apiClient<MediatorProfile[]>('/api/auth/mediators');
 }
 
+export async function fetchUserMediators(): Promise<MediatorProfile[]> {
+  if (!getAuthToken()) return [];
+  return apiClient<MediatorProfile[]>('/api/users/mediators');
+}
+
 export async function updateMediatorStatus(
   id: string,
   status: MediatorStatus,
@@ -603,6 +608,86 @@ export async function trackAbandonedCart(productId: string): Promise<void> {
 export async function fetchAbandonedCarts(): Promise<AbandonedCartRecord[]> {
   if (!getAuthToken()) return [];
   return apiClient<AbandonedCartRecord[]>('/api/orders/abandoned');
+}
+
+export interface SharedLedgerFilterPayload {
+  brandId?: string;
+  mediatorId?: string;
+  mediatorName?: string;
+  startDate?: string;
+  endDate?: string;
+  statusFilter?: string;
+  query?: string;
+}
+
+export interface SharedLedgerOrderRow {
+  id: string;
+  orderId: string;
+  orderDate: string;
+  orderAmount: number;
+  submittedAt: string;
+  dealType: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  sourcePlatform: string;
+  brandName: string;
+  customerName: string;
+  createdByRole: string;
+  mediatorName: string;
+  screenshotUrl: string;
+  finalReviewScreenshotUrl?: string;
+  reviewLink?: string;
+  status: string;
+  verificationStatus: string;
+  verifiedAt?: string;
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  payoutStatus: string;
+  refundStatus: string;
+}
+
+export interface SharedLedgerResponse {
+  id: string;
+  createdAt: string;
+  filters: SharedLedgerFilterPayload;
+  filterSummary: {
+    brandName?: string;
+    mediatorName?: string;
+    startDate?: string;
+    endDate?: string;
+    statusFilter?: string;
+    query?: string;
+  };
+  orders: SharedLedgerOrderRow[];
+}
+
+export async function createSharedLedgerLink(
+  filters: SharedLedgerFilterPayload,
+): Promise<{ id: string; createdAt: string }> {
+  return apiClient<{ id: string; createdAt: string }>('/api/orders/share-ledger', {
+    method: 'POST',
+    body: JSON.stringify(filters),
+  });
+}
+
+export async function fetchSharedLedger(
+  id: string,
+): Promise<SharedLedgerResponse> {
+  const data = await apiClient<SharedLedgerResponse>(
+    `/api/orders/shared/${encodeURIComponent(id)}`,
+  );
+  return {
+    ...data,
+    orders: data.orders.map((row) => ({
+      ...row,
+      productImageUrl: resolveAssetUrl(row.productImageUrl),
+      screenshotUrl: resolveAssetUrl(row.screenshotUrl),
+      finalReviewScreenshotUrl: row.finalReviewScreenshotUrl
+        ? resolveAssetUrl(row.finalReviewScreenshotUrl)
+        : undefined,
+    })),
+  };
 }
 
 export async function submitOrder(formData: FormData): Promise<OrderSubmission> {

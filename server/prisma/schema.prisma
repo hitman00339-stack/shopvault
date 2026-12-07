@@ -184,3 +184,9 @@ model AbandonedCart {
   @@index([productId])
   @@index([isCalled, isConverted, createdAt])
 }
+
+model SharedLedger {
+  id        String   @id @default(uuid())
+  filters   Json
+  createdAt DateTime @default(now())
+}
