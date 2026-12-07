@@ -16,6 +16,7 @@ import {
   Lock,
   Mail,
   Moon,
+  PhoneCall,
   ShieldCheck,
   Sun,
   Zap,
@@ -31,6 +32,11 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIGNUP_ROLES: Array<{ id: 'USER' | 'MEDIATOR'; label: string }> = [
   { id: 'USER', label: 'Member' },
   { id: 'MEDIATOR', label: 'Mediator' },
+];
+
+const SIGNUP_OTP_METHODS: Array<{ id: 'email' | 'voice'; label: string }> = [
+  { id: 'email', label: 'Email OTP' },
+  { id: 'voice', label: 'Voice Call OTP' },
 ];
 
 interface SignupLocationState {
@@ -59,6 +65,7 @@ export function SignupPage() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [otp, setOtp] = useState('');
+  const [otpMethod, setOtpMethod] = useState<'email' | 'voice'>('email');
   const [resendSeconds, setResendSeconds] = useState(0);
 
   const [submitted, setSubmitted] = useState(false);
@@ -101,7 +108,9 @@ export function SignupPage() {
 
   const otpError =
     otpSubmitted && otp.trim().length !== 6
-      ? 'Enter the 6-digit verification code sent to your email.'
+      ? otpMethod === 'voice'
+        ? 'Enter the 6-digit verification code from your voice call.'
+        : 'Enter the 6-digit verification code sent to your email.'
       : undefined;
 
   const applyCaughtError = (err: unknown, fallback: string) => {
@@ -138,7 +147,7 @@ export function SignupPage() {
         phone: cleanPhoneDigits,
         name: name.trim(),
         role: role === 'MEDIATOR' ? 'mediator' : 'user',
-        method: 'email',
+        method: otpMethod,
         type: 'signup',
       });
       setToastMessage(res.message);
@@ -209,6 +218,7 @@ export function SignupPage() {
   };
 
   const roleIndex = SIGNUP_ROLES.findIndex((r) => r.id === role);
+  const otpMethodIndex = SIGNUP_OTP_METHODS.findIndex((m) => m.id === otpMethod);
 
   const cardMotion = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
@@ -392,8 +402,8 @@ export function SignupPage() {
                 <header className="flex flex-col gap-1">
                   <span className="sv-micro text-accent">Step 1 of 2</span>
                   <h2 className="sv-h1 font-bold text-ink">Create account</h2>
-                  <p className="sv-label text-ink-secondary m-0">
-                    Choose your role and enter your details to receive an email OTP.
+                <p className="sv-label text-ink-secondary m-0">
+                    Choose your role and details to receive your verification OTP.
                   </p>
                 </header>
 
@@ -476,6 +486,41 @@ export function SignupPage() {
                     required
                   />
 
+                  {/* OTP Delivery Method Pill Segmented Toggle: Email OTP | Voice Call OTP */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="sv-label text-ink">Verification Method</span>
+                    <div
+                      role="group"
+                      aria-label="OTP verification method"
+                      className="sv-segmented-control"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="sv-segmented-slider"
+                        style={{
+                          width: 'calc((100% - var(--space-8)) / 2)',
+                          transform: `translateX(${otpMethodIndex * 100}%)`,
+                        }}
+                      />
+                      {SIGNUP_OTP_METHODS.map((item) => {
+                        const selected = otpMethod === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setOtpMethod(item.id)}
+                            aria-pressed={selected}
+                            className={`sv-segmented-option ${
+                              selected ? 'sv-segmented-option--active' : ''
+                            }`.trim()}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <Input
                     size="lg"
                     type={showPassword ? 'text' : 'password'}
@@ -552,15 +597,39 @@ export function SignupPage() {
                       <span>Edit details</span>
                     </button>
                   </div>
-                  <h2 className="sv-h1 font-bold text-ink">Verify your email</h2>
+                  <h2 className="sv-h1 font-bold text-ink">
+                    {otpMethod === 'voice'
+                      ? 'Answer your voice call'
+                      : 'Verify your email'}
+                  </h2>
                   <p className="sv-label text-ink-secondary m-0">
-                    Enter the 6-digit verification code sent to{' '}
-                    <strong className="text-ink">{email.trim()}</strong>.
+                    {otpMethod === 'voice' ? (
+                      <>
+                        You will receive an automated call on{' '}
+                        <strong className="text-ink">{phone.trim()}</strong>{' '}
+                        with your code.
+                      </>
+                    ) : (
+                      <>
+                        We sent a 6-digit code to{' '}
+                        <strong className="text-ink">{email.trim()}</strong>.
+                      </>
+                    )}
                   </p>
                 </header>
 
                 <div className="bg-canvas p-3 rounded-sm border border-line flex items-center gap-2.5">
-                  <Mail className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                  {otpMethod === 'voice' ? (
+                    <PhoneCall
+                      className="w-4 h-4 text-accent shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Mail
+                      className="w-4 h-4 text-accent shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span className="sv-label text-ink-secondary truncate">
                     {role === 'MEDIATOR'
                       ? 'Mediator account (Admin approval required after verification)'
