@@ -36,38 +36,51 @@ export function CommissionsPage() {
   const [bulkAmount, setBulkAmount] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const fetchMatrixData = async (isActive?: () => boolean) => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [prodList, medList, commList] = await Promise.all([
+        fetchProducts(),
+        fetchMediators(),
+        fetchAllProductMediatorCommissions(),
+      ]);
+      if (isActive && !isActive()) return;
+      setProducts(prodList);
+      const registeredMediators = medList
+        .filter((m) => m.status !== 'rejected')
+        .sort((a, b) => {
+          if (a.status === 'approved' && b.status !== 'approved') return -1;
+          if (a.status !== 'approved' && b.status === 'approved') return 1;
+          return a.name.localeCompare(b.name);
+        });
+      setMediators(registeredMediators);
+      setCommissions(commList);
+      if (prodList.length > 0) {
+        setSelectedProductId((prev) =>
+          prev && prodList.some((p) => p.id === prev) ? prev : prodList[0].id,
+        );
+      }
+    } catch {
+      if (isActive && !isActive()) return;
+      const errMsg = 'Failed to load products. Server might be waking up.';
+      setLoadError(errMsg);
+      setToastTone('danger');
+      setToast(errMsg);
+    } finally {
+      if (!isActive || isActive()) {
+        setLoading(false);
+      }
+    }
+  };
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    Promise.all([
-      fetchProducts().catch(() => []),
-      fetchMediators().catch(() => []),
-      fetchAllProductMediatorCommissions().catch(() => []),
-    ])
-      .then(([prodList, medList, commList]) => {
-        if (!active) return;
-        setProducts(prodList);
-        const registeredMediators = medList
-          .filter((m) => m.status !== 'rejected')
-          .sort((a, b) => {
-            if (a.status === 'approved' && b.status !== 'approved') return -1;
-            if (a.status !== 'approved' && b.status === 'approved') return 1;
-            return a.name.localeCompare(b.name);
-          });
-        setMediators(registeredMediators);
-        setCommissions(commList);
-        if (prodList.length > 0) {
-          setSelectedProductId((prev) =>
-            prev && prodList.some((p) => p.id === prev) ? prev : prodList[0].id,
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
+    void fetchMatrixData(() => active);
     return () => {
       active = false;
     };
@@ -116,6 +129,7 @@ export function CommissionsPage() {
     const raw = bulkAmount.trim();
     const parsed = Number(raw);
     if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
+      setToastTone('danger');
       setToast('Enter a valid non-negative amount (e.g., 50) to bulk apply.');
       return;
     }
@@ -125,6 +139,7 @@ export function CommissionsPage() {
       nextDrafts[med.id] = String(parsed);
     }
     setDrafts(nextDrafts);
+    setToastTone('success');
     setToast(
       `Applied ${formatINR(parsed)} to all ${mediators.length} mediator${
         mediators.length === 1 ? '' : 's'
@@ -150,6 +165,7 @@ export function CommissionsPage() {
       const raw = (drafts[med.id] ?? '').trim();
       const parsed = raw === '' ? 0 : Number(raw);
       if (!Number.isFinite(parsed) || parsed < 0) {
+        setToastTone('danger');
         setToast(`Invalid commission amount for ${med.name}.`);
         return;
       }
@@ -172,12 +188,14 @@ export function CommissionsPage() {
         );
         return [...remaining, ...updatedRows];
       });
+      setToastTone('success');
       setToast(
         `Saved commissions for ${selectedProduct.name} (${payload.length} mediator${
           payload.length === 1 ? '' : 's'
         }).`,
       );
     } catch (err) {
+      setToastTone('danger');
       setToast(
         err instanceof Error
           ? err.message
@@ -316,9 +334,18 @@ export function CommissionsPage() {
             <Skeleton variant="text" />
             <Skeleton variant="text" />
           </Card>
+        ) : loadError ? (
+          <EmptyState
+            title="Unable to load commissions"
+            description={loadError}
+            action={{
+              label: 'Retry',
+              onClick: () => void fetchMatrixData(),
+            }}
+          />
         ) : products.length === 0 ? (
           <EmptyState
-            title="No products found"
+            title="No products available"
             description="Create a product first so you can assign mediator commissions."
           />
         ) : mediators.length === 0 ? (
@@ -454,7 +481,11 @@ export function CommissionsPage() {
         )}
       </div>
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

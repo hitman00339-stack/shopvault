@@ -16,7 +16,15 @@ router.get(
     try {
       const users = await prisma.user.findMany({
         orderBy: { joinedAt: 'desc' },
-        include: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          mediatorStatus: true,
+          trustScore: true,
+          isVerified: true,
+          joinedAt: true,
           orders: {
             select: { orderAmount: true },
           },

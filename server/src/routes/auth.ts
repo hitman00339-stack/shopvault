@@ -494,6 +494,14 @@ router.get('/mediators', async (_req, res: Response): Promise<void> => {
           },
         ],
       },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        mediatorStatus: true,
+        joinedAt: true,
+        trustScore: true,
+      },
       orderBy: { joinedAt: 'desc' },
     });
     res.json(

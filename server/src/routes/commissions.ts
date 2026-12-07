@@ -15,6 +15,12 @@ router.get(
   async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const records = await prisma.productMediatorCommission.findMany({
+        select: {
+          id: true,
+          productId: true,
+          mediatorId: true,
+          commissionAmount: true,
+        },
         orderBy: { updatedAt: 'desc' },
       });
       res.json(records);

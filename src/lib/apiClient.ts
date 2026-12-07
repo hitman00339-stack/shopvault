@@ -73,47 +73,58 @@ export async function apiClient<T>(
 
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
 
-  let response: Response;
   try {
-    response = await fetch(url, {
-      ...options,
-      headers,
-      signal: controller.signal,
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (
+        (err instanceof Error && err.name === 'AbortError') ||
+        (err instanceof DOMException &&
+          (err.name === 'AbortError' || err.name === 'TimeoutError'))
+      ) {
+        throw new Error('Server is taking too long to respond. Please refresh.');
+      }
+      if (err instanceof TypeError) {
+        throw new ServerWakeUpError();
+      }
+      throw err;
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    const payload = contentType.includes('application/json')
+      ? await response.json()
+      : await response.text();
+
+    if (!response.ok) {
+      const message =
+        typeof payload === 'object' && payload !== null && 'error' in payload
+          ? String((payload as { error: unknown }).error)
+          : `Request failed with status ${response.status}`;
+      throw new ApiHttpError(response.status, message);
+    }
+
+    return payload as T;
   } catch (err) {
     if (
       (err instanceof Error && err.name === 'AbortError') ||
       (err instanceof DOMException &&
         (err.name === 'AbortError' || err.name === 'TimeoutError'))
     ) {
-      throw new Error('Server took too long to respond. Please try again.');
-    }
-    if (err instanceof TypeError) {
-      throw new ServerWakeUpError();
+      throw new Error('Server is taking too long to respond. Please refresh.');
     }
     throw err;
   } finally {
     window.clearTimeout(timeoutId);
   }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  const contentType = response.headers.get('content-type') || '';
-  const payload = contentType.includes('application/json')
-    ? await response.json()
-    : await response.text();
-
-  if (!response.ok) {
-    const message =
-      typeof payload === 'object' && payload !== null && 'error' in payload
-        ? String((payload as { error: unknown }).error)
-        : `Request failed with status ${response.status}`;
-    throw new ApiHttpError(response.status, message);
-  }
-
-  return payload as T;
 }
