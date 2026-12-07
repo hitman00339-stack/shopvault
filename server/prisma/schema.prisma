@@ -57,6 +57,7 @@ model Product {
   dealModel           String   @default("MARGIN")
   sellerCommission    Float    @default(0.0)
   sellerDealAmount    Float    @default(0.0)
+  dealFee             Float    @default(0.0)
   adminProfit         Float    @default(0.0)
   adminEarningType    String   @default("MARGIN")
   createdAt           DateTime @default(now())
@@ -91,6 +92,7 @@ model Order {
   verificationNote         String?
   userReviewText           String    @default("")
   mediatorCommission       Float     @default(0)
+  dealFee                  Float     @default(0.0)
   adminVerificationStatus  String    @default("PENDING")
   payoutStatus             String    @default("PENDING")
   userPayoutStatus         String    @default("UNPAID")

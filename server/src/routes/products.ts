@@ -20,6 +20,7 @@ function serializeProduct(p: {
   dealModel: string;
   sellerCommission: number;
   sellerDealAmount: number;
+  dealFee: number;
   adminProfit: number;
   adminEarningType: string;
   createdAt: Date;
@@ -41,6 +42,7 @@ function serializeProduct(p: {
     dealModel: p.dealModel,
     sellerCommission: p.sellerCommission,
     sellerDealAmount: p.sellerDealAmount,
+    dealFee: p.dealFee,
     adminProfit: p.adminProfit,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
@@ -82,6 +84,7 @@ router.post(
         dealModel?: string;
         sellerCommission?: number;
         sellerDealAmount?: number;
+        dealFee?: number;
         adminProfit?: number;
         adminEarningType?: string;
       };
@@ -105,6 +108,10 @@ router.post(
           : 'MARGIN';
       const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
       const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
+      const dealFee =
+        dealModel === 'COMMISSION'
+          ? Math.max(0, Number(body.dealFee ?? 0) || 0)
+          : 0;
       const adminProfit = Math.max(0, Number(body.adminProfit ?? 0) || 0);
       const adminEarningType = dealModel;
       const status =
@@ -135,6 +142,7 @@ router.post(
           dealModel,
           sellerCommission,
           sellerDealAmount,
+          dealFee,
           adminProfit,
           adminEarningType,
         },
@@ -170,6 +178,7 @@ router.put(
         dealModel?: string;
         sellerCommission?: number;
         sellerDealAmount?: number;
+        dealFee?: number;
         adminProfit?: number;
         adminEarningType?: string;
       };
@@ -213,6 +222,11 @@ router.put(
           ...(body.sellerDealAmount !== undefined
             ? { sellerDealAmount: Math.max(0, Number(body.sellerDealAmount) || 0) }
             : {}),
+          ...(nextDealModel === 'MARGIN'
+            ? { dealFee: 0 }
+            : body.dealFee !== undefined
+              ? { dealFee: Math.max(0, Number(body.dealFee) || 0) }
+              : {}),
           ...(body.adminProfit !== undefined
             ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
             : {}),

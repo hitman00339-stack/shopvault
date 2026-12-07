@@ -61,6 +61,7 @@ type OrderRecordWithUser = {
   verificationNote: string | null;
   userReviewText: string;
   mediatorCommission: number;
+  dealFee: number;
   adminVerificationStatus: string;
   payoutStatus: string;
   userPayoutStatus: string;
@@ -109,6 +110,7 @@ function serializeOrder(o: OrderRecordWithUser) {
     },
     userReviewText: o.userReviewText,
     mediatorCommission: o.mediatorCommission,
+    dealFee: o.dealFee ?? 0,
     adminVerificationStatus: o.adminVerificationStatus as
       | 'PENDING'
       | 'VERIFIED'
@@ -174,6 +176,7 @@ router.post(
         mediatorId?: string;
         mediatorName?: string;
         mediatorCommission?: string | number;
+        dealFee?: string | number;
         userReviewText?: string;
         replacingOrderId?: string;
       };
@@ -271,6 +274,21 @@ router.post(
         }
       }
 
+      const productMeta = await prisma.product.findUnique({
+        where: { id: productId },
+        select: { dealModel: true, dealFee: true },
+      });
+      const bodyDealFeeRaw = Number(body.dealFee);
+      const resolvedDealFee =
+        productMeta?.dealModel === 'COMMISSION'
+          ? Math.max(
+              0,
+              body.dealFee !== undefined && Number.isFinite(bodyDealFeeRaw)
+                ? bodyDealFeeRaw
+                : productMeta.dealFee ?? 0,
+            )
+          : 0;
+
       if (body.replacingOrderId) {
         const existing = await prisma.order.findUnique({
           where: { id: body.replacingOrderId },
@@ -294,6 +312,7 @@ router.post(
               dealType,
               mediatorName,
               mediatorCommission: resolvedMediatorCommission,
+              dealFee: resolvedDealFee,
               screenshotUrl,
               status: 'pending',
               verificationStatus: 'pending',
@@ -325,6 +344,7 @@ router.post(
           dealType,
           mediatorName,
           mediatorCommission: resolvedMediatorCommission,
+          dealFee: resolvedDealFee,
           screenshotUrl,
           status: 'pending',
           verificationStatus: 'pending',
@@ -480,6 +500,7 @@ router.get(
               dealModel: true,
               sellerCommission: true,
               sellerDealAmount: true,
+              dealFee: true,
             },
           },
         },

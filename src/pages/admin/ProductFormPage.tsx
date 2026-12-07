@@ -51,6 +51,7 @@ export function ProductFormPage() {
   const [dealModel, setDealModel] = useState<DealModel>('MARGIN');
   const [sellerCommission, setSellerCommission] = useState('');
   const [sellerDealAmount, setSellerDealAmount] = useState('');
+  const [dealFee, setDealFee] = useState('');
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
@@ -81,6 +82,7 @@ export function ProductFormPage() {
         setDealModel(resolvedModel);
         setSellerCommission(String(found.sellerCommission ?? 0));
         setSellerDealAmount(String(found.sellerDealAmount ?? 0));
+        setDealFee(String(found.dealFee ?? 0));
       } else if (brandList.length > 0) {
         setBrandId((prev) => prev || brandList[0].id);
       }
@@ -94,6 +96,7 @@ export function ProductFormPage() {
   const offerNum = Number(offerPrice || 0);
   const sellerCommissionNum = Number(sellerCommission || 0);
   const sellerDealAmountNum = Number(sellerDealAmount || 0);
+  const dealFeeNum = Number(dealFee || 0);
 
   const nameError =
     submitted && name.trim().length === 0
@@ -170,6 +173,14 @@ export function ProductFormPage() {
       ? 'Enter a valid seller deal amount (₹0 or greater).'
       : undefined;
 
+  const dealFeeError =
+    dealModel === 'COMMISSION' &&
+    submitted &&
+    dealFee.trim().length > 0 &&
+    (!Number.isFinite(dealFeeNum) || dealFeeNum < 0)
+      ? 'Deal fee cannot be negative.'
+      : undefined;
+
   const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -218,6 +229,7 @@ export function ProductFormPage() {
       !hasBrand ||
       !hasInstructions ||
       !hasModelFinance ||
+      Boolean(dealFeeError) ||
       Boolean(imageError)
     ) {
       return;
@@ -243,6 +255,7 @@ export function ProductFormPage() {
         dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
       sellerDealAmount:
         dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
+      dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
       adminEarningType: dealModel,
     };
 
@@ -286,6 +299,7 @@ export function ProductFormPage() {
       dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
     sellerDealAmount:
       dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
+    dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
     adminEarningType: dealModel,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -633,18 +647,31 @@ export function ProductFormPage() {
                   />
                 </>
               ) : (
-                <Input
-                  size="lg"
-                  type="number"
-                  min={0}
-                  label="Seller Commission (₹)"
-                  leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                  value={sellerCommission}
-                  onChange={(e) => setSellerCommission(e.target.value)}
-                  placeholder="100"
-                  error={sellerCommissionError}
-                  required
-                />
+                <>
+                  <Input
+                    size="lg"
+                    type="number"
+                    min={0}
+                    label="Seller Commission (₹)"
+                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                    value={sellerCommission}
+                    onChange={(e) => setSellerCommission(e.target.value)}
+                    placeholder="100"
+                    error={sellerCommissionError}
+                    required
+                  />
+                  <Input
+                    size="lg"
+                    type="number"
+                    min={0}
+                    label="Deal Fee (₹)"
+                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                    value={dealFee}
+                    onChange={(e) => setDealFee(e.target.value)}
+                    placeholder="e.g., 200"
+                    error={dealFeeError}
+                  />
+                </>
               )}
             </div>
 

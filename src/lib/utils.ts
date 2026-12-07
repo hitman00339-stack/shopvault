@@ -8,48 +8,62 @@ export const formatINR = (amount: number): string => {
 
 export interface OrderFinances {
   sellerPaysAdmin: number;
+  dealFee: number;
   userPayout: number;
   mediatorPayout: number;
+  totalInflow: number;
+  totalOutflow: number;
   adminProfit: number;
 }
 
 /**
- * Computes exact per-order financial breakdown across Margin and Commission deals.
+ * Computes exact per-order financial breakdown across Margin and Commission deals,
+ * including optional Deal Fee inflow on Commission deals.
  */
 export function calculateOrderFinances(
-  order: { orderAmount: number },
+  order: { orderAmount: number; dealFee?: number },
   product?: {
     dealModel?: string;
     adminEarningType?: string;
     offerPrice?: number;
     sellerCommission?: number;
     sellerDealAmount?: number;
+    dealFee?: number;
   },
   mediatorCommission = 0,
 ): OrderFinances {
   const isCommission =
     (product?.dealModel ?? product?.adminEarningType) === 'COMMISSION';
 
+  const dealFee = isCommission
+    ? Math.max(0, order.dealFee ?? product?.dealFee ?? 0)
+    : 0;
+
   // What the seller pays the Admin
   const sellerPaysAdmin = isCommission
     ? order.orderAmount + (product?.sellerCommission ?? 0)
     : (product?.sellerDealAmount ?? 0);
 
-  // What the Admin pays the User
+  // What the Admin pays the User (full refund on Commission deals; fee handled separately)
   const userPayout = isCommission
     ? order.orderAmount
     : order.orderAmount - (product?.offerPrice ?? 0);
 
   // What the Admin pays the Mediator
-  const mediatorPayout = isCommission ? mediatorCommission : mediatorCommission;
+  const mediatorPayout = mediatorCommission;
 
-  // Admin's Net Profit
-  const adminProfit = sellerPaysAdmin - (userPayout + mediatorPayout);
+  // Admin Profit Calculation
+  const totalInflow = sellerPaysAdmin + dealFee;
+  const totalOutflow = userPayout + mediatorPayout;
+  const adminProfit = totalInflow - totalOutflow;
 
   return {
     sellerPaysAdmin,
+    dealFee,
     userPayout,
     mediatorPayout,
+    totalInflow,
+    totalOutflow,
     adminProfit,
   };
 }
@@ -64,6 +78,7 @@ export function calculateAdminOrderProfit(
     offerPrice?: number;
     sellerCommission?: number;
     sellerDealAmount?: number;
+    dealFee?: number;
   },
 ): number {
   return calculateOrderFinances({ orderAmount }, product, mediatorCommission)

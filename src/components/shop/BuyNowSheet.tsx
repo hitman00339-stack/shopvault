@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Clock,
@@ -346,6 +347,11 @@ export function BuyNowSheet({
   const platformLabel =
     activeProduct?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon';
 
+  const activeDealFee =
+    (activeProduct?.dealModel ?? activeProduct?.adminEarningType) === 'COMMISSION'
+      ? Math.max(0, activeProduct?.dealFee ?? 0)
+      : 0;
+
   const cleanPhoneDigits = whatsappNumber.replace(/\D/g, '');
   const cleanForUserPhoneDigits = forUserPhone.replace(/\D/g, '');
   const parsedAmount = Number(orderAmount);
@@ -509,6 +515,7 @@ export function BuyNowSheet({
         formData.append('mediatorId', matchedMediator.id);
       }
       formData.append('mediatorCommission', String(finalCommission));
+      formData.append('dealFee', String(activeDealFee));
 
       const record = await submitOrder(formData);
       setSubmittedOrder(record);
@@ -630,6 +637,16 @@ export function BuyNowSheet({
                 </div>
               </div>
             </div>
+
+            {/* Deal Fee Notice (shown only when > 0) */}
+            {activeDealFee > 0 && (
+              <div className="sv-banner-warning" role="note">
+                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="sv-label font-medium">
+                  A Deal Fee of ₹{activeDealFee.toLocaleString('en-IN')} applies to this order. This will be deducted from your final payout or paid separately.
+                </span>
+              </div>
+            )}
 
             {/* Review / Rating Instructions Callout */}
             {activeProduct.reviewInstructions && (

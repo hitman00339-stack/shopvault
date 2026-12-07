@@ -429,15 +429,22 @@ export function DashboardPage() {
       align: 'right',
       render: (row) => {
         const prod = productById.get(row.productId);
-        const { sellerPaysAdmin } = calculateOrderFinances(
+        const { sellerPaysAdmin, dealFee } = calculateOrderFinances(
           row,
           prod,
           row.mediatorCommission ?? 0,
         );
         return (
-          <span className="sv-body font-medium text-ink tabular-nums">
-            {formatINR(sellerPaysAdmin)}
-          </span>
+          <div className="flex flex-col items-end">
+            <span className="sv-body font-medium text-ink tabular-nums">
+              {formatINR(sellerPaysAdmin)}
+            </span>
+            {dealFee > 0 && (
+              <span className="sv-micro text-success tabular-nums">
+                + {formatINR(dealFee)} Deal Fee
+              </span>
+            )}
+          </div>
         );
       },
     },
@@ -966,6 +973,7 @@ export function DashboardPage() {
                     const val = commissionDrafts[row.id] ?? String(medComm);
                     const {
                       sellerPaysAdmin,
+                      dealFee,
                       userPayout,
                       mediatorPayout,
                       adminProfit,
@@ -1009,6 +1017,11 @@ export function DashboardPage() {
                             <span className="sv-label font-semibold text-ink tabular-nums">
                               {formatINR(sellerPaysAdmin)}
                             </span>
+                            {dealFee > 0 && (
+                              <span className="sv-micro text-success tabular-nums">
+                                + {formatINR(dealFee)} Deal Fee
+                              </span>
+                            )}
                           </div>
                           <div className="flex flex-col items-end">
                             <span className="sv-micro text-ink-secondary">

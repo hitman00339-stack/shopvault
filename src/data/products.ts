@@ -32,6 +32,7 @@ export interface Product {
   dealModel?: DealModel;
   sellerCommission?: number;
   sellerDealAmount?: number;
+  dealFee?: number;
   adminProfit?: number;
   adminEarningType?: AdminEarningType;
   createdAt: string;
@@ -84,6 +85,7 @@ export interface OrderSubmission {
   mediatorVerification: MediatorVerification;
   userReviewText: string;
   mediatorCommission?: number;
+  dealFee?: number;
   adminVerificationStatus?: AdminVerificationStatus;
   payoutStatus?: PayoutStatus;
   userPayoutStatus?: TriplePayoutStatus;
