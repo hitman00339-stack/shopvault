@@ -4,7 +4,6 @@ import { SourceBadge } from './SourceBadge';
 import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
-import { getCommissionRefundDisplay } from '../../lib/utils';
 
 export interface PublicProductCardProps {
   product: Product;
@@ -20,6 +19,11 @@ export function PublicProductCard({
   const isLoggedIn = Boolean(getAuthToken());
   const isSoldOut = product.status === 'sold_out' || product.available === 0;
   const stockText = isSoldOut ? 'Sold out' : `${product.available} left`;
+  const isCommission =
+    (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
+  const displayPrice = isCommission
+    ? Math.max(0, product.dealFee ?? 0)
+    : product.offerPrice;
 
   return (
     <Card
@@ -73,37 +77,12 @@ export function PublicProductCard({
           }`.trim()}
           aria-hidden={!isLoggedIn || undefined}
         >
-          {(product.dealModel ?? product.adminEarningType) === 'COMMISSION' ? (
-            (() => {
-              const refund = getCommissionRefundDisplay(product);
-              return (
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="sv-h2 font-semibold text-accent tabular-nums">
-                      {refund.headline}
-                    </span>
-                    <span className="sv-micro text-ink-secondary tabular-nums">
-                      Order {formatINR(product.actualPrice)}
-                    </span>
-                  </div>
-                  {refund.dealFee > 0 && (
-                    <span className="sv-micro text-ink-secondary tabular-nums">
-                      ({formatINR(refund.dealFee)} fee deducted)
-                    </span>
-                  )}
-                </div>
-              );
-            })()
-          ) : (
-            <>
-              <span className="sv-h2 font-semibold text-ink tabular-nums">
-                {formatINR(product.offerPrice)}
-              </span>
-              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                {formatINR(product.actualPrice)}
-              </span>
-            </>
-          )}
+          <span className="sv-h2 font-semibold text-ink tabular-nums">
+            {formatINR(displayPrice)}
+          </span>
+          <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+            {formatINR(product.actualPrice)}
+          </span>
         </div>
 
         <div className="mt-auto pt-2">
