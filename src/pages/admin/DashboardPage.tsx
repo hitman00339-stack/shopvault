@@ -5,6 +5,7 @@ import {
   Download,
   IndianRupee,
   MessageCircle,
+  PhoneCall,
   Plus,
   TrendingUp,
   Users,
@@ -39,6 +40,7 @@ import {
   fetchMediators,
   fetchProducts,
   markOrderSentToSeller,
+  triggerTestAbandonedCall,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
   type AbandonedCartRecord,
@@ -95,6 +97,19 @@ interface MediatorAggregate {
   verifiedCount: number;
   pendingCount: number;
   revenue: number;
+}
+
+function formatRelativeTimeAgo(iso: string): string {
+  const timestamp = new Date(iso).getTime();
+  if (!Number.isFinite(timestamp)) return 'Just now';
+  const diffSeconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSeconds < 60) return 'Just now';
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays}d ago`;
 }
 
 export function DashboardPage() {
@@ -207,6 +222,47 @@ export function DashboardPage() {
   const [whatsappMessage, setWhatsappMessage] = useState('');
   const [whatsappPhoneOverride, setWhatsappPhoneOverride] = useState('');
   const [whatsappSending, setWhatsappSending] = useState(false);
+  const [testingAiCall, setTestingAiCall] = useState(false);
+  const [callingCartId, setCallingCartId] = useState<string | null>(null);
+
+  const handleTestAiCall = async () => {
+    if (testingAiCall) return;
+    setTestingAiCall(true);
+    try {
+      await triggerTestAbandonedCall();
+      setToastTone('success');
+      setToast('Test AI Call Triggered! Check your phone.');
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to trigger Test AI Call.',
+      );
+    } finally {
+      setTestingAiCall(false);
+    }
+  };
+
+  const handleCallSpecificCart = async (row: AbandonedCartRecord) => {
+    if (callingCartId) return;
+    setCallingCartId(row.id);
+    try {
+      const res = await triggerTestAbandonedCall(row.id);
+      queryClient.setQueryData<AbandonedCartRecord[]>(
+        queryKeys.abandonedCarts,
+        (prev = []) =>
+          prev.map((c) => (c.id === row.id ? { ...c, isCalled: true } : c)),
+      );
+      setToastTone('success');
+      setToast(`AI Call triggered for ${res.userName} (${res.phone}).`);
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to place AI call.',
+      );
+    } finally {
+      setCallingCartId(null);
+    }
+  };
 
   const productById = useMemo(
     () => new Map(products.map((p) => [p.id, p])),
@@ -1147,31 +1203,26 @@ export function DashboardPage() {
 
   const abandonedColumns: TableColumn<AbandonedCartRecord>[] = [
     {
-      key: 'userName',
-      header: 'User Name',
+      key: 'user',
+      header: 'User',
       align: 'left',
       render: (row) => (
         <div className="flex items-center gap-2.5 min-w-0">
           <Avatar name={row.userName} size="sm" />
-          <span className="sv-body font-medium text-ink truncate">
-            {row.userName}
-          </span>
+          <div className="flex flex-col min-w-0">
+            <span className="sv-body font-medium text-ink truncate">
+              {row.userName}
+            </span>
+            <span className="sv-micro text-ink-secondary tabular-nums">
+              {row.userPhone}
+            </span>
+          </div>
         </div>
       ),
     },
     {
-      key: 'phone',
-      header: 'Phone',
-      align: 'left',
-      render: (row) => (
-        <span className="sv-label text-ink-secondary tabular-nums">
-          {row.userPhone}
-        </span>
-      ),
-    },
-    {
       key: 'productName',
-      header: 'Product Name',
+      header: 'Product',
       align: 'left',
       render: (row) => (
         <span
@@ -1189,34 +1240,44 @@ export function DashboardPage() {
       header: 'Time Viewed',
       align: 'left',
       render: (row) => (
-        <span className="sv-label text-ink-secondary tabular-nums">
-          {new Date(row.createdAt).toLocaleString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
+        <span
+          className="sv-label text-ink-secondary tabular-nums whitespace-nowrap"
+          title={new Date(row.createdAt).toLocaleString('en-IN')}
+        >
+          {formatRelativeTimeAgo(row.createdAt)}
         </span>
       ),
     },
     {
       key: 'isCalled',
-      header: 'Call Status',
+      header: 'Status',
       align: 'left',
       render: (row) => (
-        <Chip tone={row.isCalled ? 'success' : 'warning'}>
-          {row.isCalled ? 'Called' : 'Not Called'}
-        </Chip>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Chip tone={row.isCalled ? 'success' : 'warning'}>
+            {row.isCalled ? 'Called' : 'Not Called'}
+          </Chip>
+          {row.isConverted && <Chip tone="success">Converted</Chip>}
+        </div>
       ),
     },
     {
-      key: 'isConverted',
-      header: 'Converted',
+      key: 'action',
+      header: 'Action',
       align: 'right',
       render: (row) => (
-        <Chip tone={row.isConverted ? 'success' : 'neutral'}>
-          {row.isConverted ? 'Yes' : 'No'}
-        </Chip>
+        <div className="inline-flex justify-end">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            loading={callingCartId === row.id}
+            leftIcon={<PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => void handleCallSpecificCart(row)}
+          >
+            Call Now
+          </Button>
+        </div>
       ),
     },
   ];
@@ -1946,6 +2007,30 @@ export function DashboardPage() {
             aria-label="Abandoned carts tracking"
             className="sv-tab-panel flex flex-col gap-4"
           >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="sv-h2 text-ink truncate">Abandoned Carts</h2>
+                  <Chip tone="neutral">{abandonedCarts.length} tracked</Chip>
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Automatic OmniDimension Hindi calls dispatch 10 minutes after drop-off.
+                </span>
+              </div>
+
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                loading={testingAiCall}
+                leftIcon={<PhoneCall className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => void handleTestAiCall()}
+                className="sv-btn-lift shrink-0"
+              >
+                Test AI Call
+              </Button>
+            </div>
+
             {abandonedLoading ? (
               <Card className="p-4 flex flex-col gap-3" aria-busy="true">
                 <Skeleton variant="heading" />
@@ -1980,7 +2065,7 @@ export function DashboardPage() {
                 />
                 <div className="sv-mobile-cards">
                   {abandonedCarts.map((row) => (
-                    <Card key={row.id} className="flex flex-col gap-3">
+                    <Card key={row.id} className="flex flex-col gap-3 p-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <Avatar name={row.userName} size="sm" />
@@ -1994,12 +2079,7 @@ export function DashboardPage() {
                           </div>
                         </div>
                         <span className="sv-micro text-ink-secondary tabular-nums shrink-0">
-                          {new Date(row.createdAt).toLocaleString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {formatRelativeTimeAgo(row.createdAt)}
                         </span>
                       </div>
 
@@ -2010,12 +2090,25 @@ export function DashboardPage() {
                       </span>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                        <Chip tone={row.isCalled ? 'success' : 'warning'}>
-                          {row.isCalled ? 'Called' : 'Not Called'}
-                        </Chip>
-                        <Chip tone={row.isConverted ? 'success' : 'neutral'}>
-                          Converted: {row.isConverted ? 'Yes' : 'No'}
-                        </Chip>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Chip tone={row.isCalled ? 'success' : 'warning'}>
+                            {row.isCalled ? 'Called' : 'Not Called'}
+                          </Chip>
+                          {row.isConverted && <Chip tone="success">Converted</Chip>}
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={callingCartId === row.id}
+                          leftIcon={
+                            <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
+                          }
+                          onClick={() => void handleCallSpecificCart(row)}
+                        >
+                          Call Now
+                        </Button>
                       </div>
                     </Card>
                   ))}

@@ -610,6 +610,27 @@ export async function fetchAbandonedCarts(): Promise<AbandonedCartRecord[]> {
   return apiClient<AbandonedCartRecord[]>('/api/orders/abandoned');
 }
 
+export async function triggerTestAbandonedCall(cartId?: string): Promise<{
+  ok: boolean;
+  id: string;
+  userName: string;
+  phone: string;
+  productName: string;
+}> {
+  const result = await apiClient<{
+    ok: boolean;
+    id: string;
+    userName: string;
+    phone: string;
+    productName: string;
+  }>('/api/cron/test-abandoned-call', {
+    method: 'POST',
+    body: JSON.stringify(cartId ? { cartId } : {}),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.abandonedCarts });
+  return result;
+}
+
 export interface SharedLedgerFilterPayload {
   brandId?: string;
   mediatorId?: string;
