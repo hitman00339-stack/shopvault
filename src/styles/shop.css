@@ -21,21 +21,50 @@
   background: transparent;
 }
 
-/* Dashboard Top Row Cards */
+/* Dashboard Top Row Cards (--r-lg, zero raw hex) */
 .sv-earnings-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: var(--space-24);
-  padding: var(--space-24);
+  gap: var(--space-16);
+  padding: var(--space-20);
   border-radius: var(--r-lg);
+  border: var(--hairline) solid var(--line);
   background: linear-gradient(
     135deg,
-    var(--accent),
-    color-mix(in srgb, var(--accent), black 20%)
+    color-mix(in srgb, var(--ink) 78%, var(--info)) 0%,
+    color-mix(in srgb, var(--info) 85%, var(--accent)) 100%
   );
   color: var(--on-accent);
   box-shadow: var(--elev-2);
+}
+
+[data-theme="dark"] .sv-earnings-card {
+  background: linear-gradient(
+    135deg,
+    var(--surface) 0%,
+    color-mix(in srgb, var(--info) 42%, var(--canvas)) 100%
+  );
+}
+
+.sv-btn.sv-btn-dark-pill {
+  background-color: var(--ink);
+  color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-full);
+}
+
+@media (hover: hover) {
+  .sv-btn.sv-btn-dark-pill:hover:not(:disabled) {
+    background-color: var(--ink);
+    opacity: 0.9;
+  }
+}
+
+[data-theme="dark"] .sv-btn.sv-btn-dark-pill {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
 }
 
 .sv-earnings-icon {
@@ -65,7 +94,9 @@
 
 .sv-dashboard-card {
   border-radius: var(--r-lg);
-  padding: var(--space-24);
+  border: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-1);
+  padding: var(--space-20);
 }
 
 .sv-progress-track {
@@ -97,13 +128,14 @@
 }
 
 /* 4-Column Tasks Overview Soft Pastel Cards */
+/* 4-Column Tasks Overview Soft Pastel Cards (Green, Pink, Blue, Yellow) */
 .sv-task-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--space-16);
-  padding: var(--space-20);
+  gap: var(--space-12);
+  padding: var(--space-16);
   border-radius: var(--r-lg);
   border: var(--hairline) solid var(--line);
   box-shadow: var(--elev-1);
@@ -112,15 +144,12 @@
   cursor: pointer;
   width: 100%;
   min-height: var(--tap-mobile);
-  transition:
-    transform 180ms var(--ease-press),
-    box-shadow 220ms var(--ease-press);
+  transition: box-shadow 220ms var(--ease-press);
 }
 
 @media (hover: hover) {
   .sv-task-card:hover {
     box-shadow: var(--elev-2);
-    transform: translateY(calc(var(--hairline) * -1));
   }
 }
 
@@ -133,15 +162,15 @@
 }
 
 .sv-task-card--refund {
-  background-color: var(--warning-soft);
-}
-
-.sv-task-card--deals {
   background-color: var(--danger-soft);
 }
 
-.sv-task-card--rewards {
+.sv-task-card--deals {
   background-color: var(--info-soft);
+}
+
+.sv-task-card--rewards {
+  background-color: var(--warning-soft);
 }
 
 .sv-task-icon {
@@ -161,15 +190,15 @@
 }
 
 .sv-task-icon--refund {
-  color: var(--warning);
-}
-
-.sv-task-icon--deals {
   color: var(--danger);
 }
 
+.sv-task-icon--deals {
+  color: var(--info);
+}
+
 .sv-task-icon--rewards {
-  color: var(--ink);
+  color: var(--warning);
 }
 
 /* Responsive Product Grid: 2 cols mobile, 3 cols tablet, 4 cols desktop */
@@ -187,7 +216,7 @@
 
 @media (min-width: 640px) {
   .sv-product-grid {
-    gap: var(--space-24);
+    gap: var(--space-16);
   }
 }
 

@@ -207,12 +207,12 @@ export function LoginPage() {
         </Link>
 
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
-          <span className="sv-micro opacity-85">VERIFIED DEALS MARKETPLACE</span>
+          <span className="sv-micro opacity-85">VERIFIED DEALS</span>
           <h1 className="sv-display">
-            Welcome back to the quiet place for loud deals.
+            Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Claim curated Amazon and Flipkart offers, track your 10-day verification window, and settle payouts cleanly.
+            Claim Amazon and Flipkart offers, track your 10-day window, and settle payouts cleanly.
           </p>
         </div>
 
@@ -433,7 +433,7 @@ export function LoginPage() {
                       }}
                       className="sv-label text-ink-secondary bg-transparent border-0 p-0 cursor-pointer hover:text-accent underline underline-offset-4"
                     >
-                      Sign in with OTP instead
+                      Sign in with OTP
                     </button>
                   </div>
                 </motion.div>

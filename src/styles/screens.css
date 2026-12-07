@@ -914,7 +914,12 @@
   justify-content: space-between;
   padding: var(--space-48);
   color: var(--on-accent);
-  background: linear-gradient(135deg, var(--ink) 0%, var(--accent) 100%);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 68%, var(--ink)) 0%,
+    var(--accent) 65%,
+    color-mix(in srgb, var(--accent) 82%, var(--surface)) 100%
+  );
   overflow: hidden;
 }
 

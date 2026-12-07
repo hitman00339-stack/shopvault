@@ -394,21 +394,31 @@ export function AppShell({ variant, children }: AppShellProps) {
           className="flex flex-col gap-1 flex-1"
           aria-label={`${variant} portal navigation`}
         >
-          {navItems.map((item) => (
-            <NavLink
+          {navItems.map((item, idx) => (
+            <motion.div
               key={item.to}
-              to={item.to}
-              end={item.end}
-              title={railCollapsed ? item.label : undefined}
-              className={({ isActive }) =>
-                `sv-sidebar-item ${isActive ? 'sv-sidebar-item--active' : ''} ${
-                  railCollapsed ? 'justify-center px-0' : ''
-                }`.trim()
-              }
+              initial={shouldReduceMotion ? false : { opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{
+                duration: 0.22,
+                delay: idx * 0.03,
+                ease: [0.2, 0.8, 0.2, 1],
+              }}
             >
-              {item.icon}
-              {!railCollapsed && <span className="truncate">{item.label}</span>}
-            </NavLink>
+              <NavLink
+                to={item.to}
+                end={item.end}
+                title={railCollapsed ? item.label : undefined}
+                className={({ isActive }) =>
+                  `sv-sidebar-item ${isActive ? 'sv-sidebar-item--active' : ''} ${
+                    railCollapsed ? 'justify-center px-0' : ''
+                  }`.trim()
+                }
+              >
+                {item.icon}
+                {!railCollapsed && <span className="truncate">{item.label}</span>}
+              </NavLink>
+            </motion.div>
           ))}
         </nav>
 

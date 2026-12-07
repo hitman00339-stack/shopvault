@@ -1,5 +1,7 @@
 import { Link } from 'react-router-dom';
-import { Button, Card } from '../ui';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Lock } from 'lucide-react';
+import { Button, Card, Chip } from '../ui';
 import { SourceBadge } from './SourceBadge';
 import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
@@ -16,6 +18,7 @@ export function PublicProductCard({
   onBuyNow,
   className = '',
 }: PublicProductCardProps) {
+  const shouldReduceMotion = useReducedMotion();
   const isLoggedIn = Boolean(getAuthToken());
   const isSoldOut = product.status === 'sold_out' || product.available === 0;
   const stockText = isSoldOut ? 'Sold out' : `${product.available} left`;
@@ -26,87 +29,98 @@ export function PublicProductCard({
     : Math.max(0, product.actualPrice - product.offerPrice);
 
   return (
-    <Card
-      className={`sv-product-card ${className}`.trim()}
-      media={
-        <div className="sv-product-media">
-          <img
-            src={product.imageUrl}
-            alt={product.name}
-            loading="lazy"
-            decoding="async"
-          />
+    <motion.div
+      whileHover={
+        shouldReduceMotion || isSoldOut ? undefined : { scale: 1.02, y: -2 }
+      }
+      transition={{ duration: 0.16, ease: 'easeOut' }}
+      className="h-full"
+    >
+      <Card
+        className={`sv-product-card ${className}`.trim()}
+        media={
+          <div className="sv-product-media">
+            <img
+              src={product.imageUrl}
+              alt={product.name}
+              loading="lazy"
+              decoding="async"
+            />
 
-          <SourceBadge
-            platform={product.sourcePlatform}
-            overImage
-            className="sv-source-float"
-          />
+            <SourceBadge
+              platform={product.sourcePlatform}
+              overImage
+              className="sv-source-float"
+            />
 
-          <div className="sv-stock-float">
-            <span
-              className={`sv-public-badge ${
-                isSoldOut ? 'sv-public-badge--soldout' : 'sv-public-badge--stock'
-              }`}
-            >
-              {stockText}
+            <div className="sv-stock-float">
+              <span
+                className={`sv-public-badge ${
+                  isSoldOut ? 'sv-public-badge--soldout' : 'sv-public-badge--stock'
+                }`}
+              >
+                {stockText}
+              </span>
+            </div>
+
+            {!isLoggedIn && (
+              <div className="sv-public-lock-overlay flex-col gap-2">
+                <Chip tone="neutral" className="sv-glass font-semibold">
+                  <Lock className="w-3 h-3" aria-hidden="true" />
+                  <span>Protected</span>
+                </Chip>
+                <Link
+                  to="/signup"
+                  className="sv-public-unlock-pill"
+                  aria-label={`Register to unlock ${product.name}`}
+                >
+                  <span>Register to Unlock</span>
+                </Link>
+              </div>
+            )}
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-2 flex-1">
+          <h3 className="sv-product-title text-ink">{product.name}</h3>
+
+          <div
+            className={`flex flex-wrap items-baseline gap-2 pt-1 ${
+              !isLoggedIn ? 'sv-price-blurred' : ''
+            }`.trim()}
+            aria-hidden={!isLoggedIn || undefined}
+          >
+            <span className="sv-h2 font-semibold text-accent tabular-nums">
+              {formatINR(netCost)}
+            </span>
+            <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+              {formatINR(product.actualPrice)}
             </span>
           </div>
 
-          {!isLoggedIn && (
-            <div className="sv-public-lock-overlay">
-              <Link
-                to="/signup"
-                className="sv-public-unlock-pill"
-                aria-label={`Register to unlock ${product.name}`}
-              >
-                <span aria-hidden="true">🔒</span>
-                <span>Register to Unlock</span>
+          <div className="mt-auto pt-2">
+            {!isLoggedIn ? (
+              <Link to="/signup" className="no-underline block w-full">
+                <Button variant="primary" fullWidth>
+                  Register to Claim
+                </Button>
               </Link>
-            </div>
-          )}
-        </div>
-      }
-    >
-      <div className="flex flex-col gap-2 flex-1">
-        <h3 className="sv-product-title text-ink">{product.name}</h3>
-
-        <div
-          className={`flex flex-wrap items-baseline gap-2 pt-1 ${
-            !isLoggedIn ? 'sv-price-blurred' : ''
-          }`.trim()}
-          aria-hidden={!isLoggedIn || undefined}
-        >
-          <span className="sv-h2 font-semibold text-accent tabular-nums">
-            {formatINR(netCost)}
-          </span>
-          <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-            {formatINR(product.actualPrice)}
-          </span>
-        </div>
-
-        <div className="mt-auto pt-2">
-          {!isLoggedIn ? (
-            <Link to="/signup" className="no-underline block w-full">
-              <Button variant="primary" fullWidth>
-                Register to Claim
+            ) : isSoldOut ? (
+              <Button variant="secondary" fullWidth disabled>
+                Sold out
               </Button>
-            </Link>
-          ) : isSoldOut ? (
-            <Button variant="secondary" fullWidth disabled>
-              Sold out
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              fullWidth
-              onClick={() => onBuyNow?.(product)}
-            >
-              Buy Now
-            </Button>
-          )}
+            ) : (
+              <Button
+                variant="primary"
+                fullWidth
+                onClick={() => onBuyNow?.(product)}
+              >
+                Buy Now
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
-    </Card>
+      </Card>
+    </motion.div>
   );
 }

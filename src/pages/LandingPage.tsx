@@ -255,7 +255,6 @@ export function LandingPage() {
                         : { opacity: 0, scale: 0.96 }
                     }
                     transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
-                    whileHover={shouldReduceMotion ? undefined : { scale: 1.02 }}
                     className="flex"
                   >
                     <PublicProductCard

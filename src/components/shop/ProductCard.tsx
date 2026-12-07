@@ -66,7 +66,9 @@ export function ProductCard({
 
   return (
     <motion.div
-      whileHover={shouldReduceMotion || isSoldOut ? undefined : { scale: 1.02 }}
+      whileHover={
+        shouldReduceMotion || isSoldOut ? undefined : { scale: 1.02, y: -2 }
+      }
       transition={{ duration: 0.16, ease: 'easeOut' }}
       className="h-full"
     >
