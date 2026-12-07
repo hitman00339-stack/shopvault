@@ -22,7 +22,7 @@ export function isWithinEveningCallWindowIST(date = new Date()): boolean {
     hour12: false,
   }).format(date);
   const istHour = Number(istHourStr) % 24;
-  return istHour >= 18 && istHour < 22;
+  return istHour >= 18 && istHour <= 23;
 }
 
 export async function notifyAdminForExchangeOrder(orderId: string): Promise<void> {
@@ -64,7 +64,7 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
 
   const tasks: Array<Promise<unknown>> = [];
   if (!isWithinEveningCallWindowIST()) {
-    console.log('Outside 6 PM - 10 PM IST window, skipping call.');
+    console.log('Outside 6 PM - 12 AM IST window, skipping call.');
   } else if (adminPhone) {
     tasks.push(
       triggerAdminExchangeAlertCall(adminPhone, {
