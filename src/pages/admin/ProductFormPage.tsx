@@ -165,7 +165,7 @@ export function ProductFormPage() {
     dealModel === 'MARGIN' &&
     (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
     (!Number.isFinite(offerNum) || offerNum < 0 || (mrpNum > 0 && offerNum >= mrpNum))
-      ? 'Offer price must be ₹0 or more and strictly less than MRP.'
+      ? 'User cashback must be ₹0 or more and strictly less than MRP.'
       : undefined;
 
   const sellerCommissionError =
@@ -300,9 +300,11 @@ export function ProductFormPage() {
     offerPrice:
       dealModel === 'COMMISSION'
         ? 0
-        : offerNum > 0 && offerNum < (mrpNum || 9999)
+        : offerNum > 0 && offerNum < (mrpNum > 0 ? mrpNum : 9999)
           ? offerNum
-          : 6999,
+          : mrpNum > 0
+            ? 0
+            : 6999,
     status: available <= 0 ? 'sold_out' : 'active',
     brandId: brandId || brands[0]?.id || '',
     dealType,
@@ -677,11 +679,11 @@ export function ProductFormPage() {
                     size="lg"
                     type="number"
                     min={0}
-                    label="Offer Price (User Cashback)"
+                    label="User Cashback (₹)"
                     leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
                     value={offerPrice}
                     onChange={(e) => setOfferPrice(e.target.value)}
-                    placeholder="200"
+                    placeholder="800"
                     error={offerError}
                     required
                   />

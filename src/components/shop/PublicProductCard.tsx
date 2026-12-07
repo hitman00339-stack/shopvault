@@ -21,9 +21,9 @@ export function PublicProductCard({
   const stockText = isSoldOut ? 'Sold out' : `${product.available} left`;
   const isCommission =
     (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
-  const displayPrice = isCommission
-    ? Math.max(0, product.dealFee ?? 0)
-    : product.offerPrice;
+  const netCost = isCommission
+    ? Math.max(0, product.dealFee || 0)
+    : Math.max(0, product.actualPrice - product.offerPrice);
 
   return (
     <Card
@@ -77,8 +77,8 @@ export function PublicProductCard({
           }`.trim()}
           aria-hidden={!isLoggedIn || undefined}
         >
-          <span className="sv-h2 font-semibold text-ink tabular-nums">
-            {formatINR(displayPrice)}
+          <span className="sv-h2 font-semibold text-accent tabular-nums">
+            {formatINR(netCost)}
           </span>
           <span className="sv-micro text-ink-tertiary line-through tabular-nums">
             {formatINR(product.actualPrice)}

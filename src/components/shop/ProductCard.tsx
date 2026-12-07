@@ -38,9 +38,9 @@ export function ProductCard({
   const isLowStock = !isSoldOut && product.available <= 5;
   const isCommission =
     (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
-  const displayPrice = isCommission
-    ? Math.max(0, product.dealFee ?? 0)
-    : product.offerPrice;
+  const netCost = isCommission
+    ? Math.max(0, product.dealFee || 0)
+    : Math.max(0, product.actualPrice - product.offerPrice);
   const [secondsLeft, setSecondsLeft] = useState(FIVE_HOURS_MINUS_ONE_SEC);
 
   useEffect(() => {
@@ -151,8 +151,8 @@ export function ProductCard({
 
           {/* Price */}
           <div className="flex flex-wrap items-baseline gap-2 pt-1">
-            <span className="sv-h2 font-semibold text-ink tabular-nums">
-              {formatINR(displayPrice)}
+            <span className="sv-h2 font-semibold text-accent tabular-nums">
+              {formatINR(netCost)}
             </span>
             <span className="sv-micro text-ink-tertiary line-through tabular-nums">
               {formatINR(product.actualPrice)}
