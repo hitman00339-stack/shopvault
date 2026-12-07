@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, IndianRupee, RotateCcw } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
@@ -25,83 +26,100 @@ import {
   saveProductMediatorCommissions,
 } from '../../lib/api';
 import { formatINR } from '../../lib/utils';
+import { queryKeys } from '../../lib/queryClient';
+
+const EMPTY_PRODUCTS: Product[] = [];
+const EMPTY_MEDIATORS: MediatorProfile[] = [];
+const EMPTY_COMMISSIONS: ProductMediatorCommission[] = [];
 
 export function CommissionsPage() {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [mediators, setMediators] = useState<MediatorProfile[]>([]);
-  const [commissions, setCommissions] = useState<ProductMediatorCommission[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
 
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const [bulkAmount, setBulkAmount] = useState('');
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const {
+    data: products = EMPTY_PRODUCTS,
+    isLoading: productsLoading,
+    isError: productsError,
+    error: productsErrorObj,
+  } = useQuery({
+    queryKey: queryKeys.products,
+    queryFn: fetchProducts,
+  });
 
-  const fetchMatrixData = async (isActive?: () => boolean) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [prodList, medList, commList] = await Promise.all([
-        fetchProducts(),
-        fetchMediators(),
-        fetchAllProductMediatorCommissions(),
-      ]);
-      if (isActive && !isActive()) return;
-      setProducts(prodList);
-      const registeredMediators = medList
+  const {
+    data: rawMediators = EMPTY_MEDIATORS,
+    isLoading: mediatorsLoading,
+    isError: mediatorsError,
+    error: mediatorsErrorObj,
+  } = useQuery({
+    queryKey: queryKeys.mediators,
+    queryFn: fetchMediators,
+  });
+
+  const {
+    data: commissions = EMPTY_COMMISSIONS,
+    isLoading: commissionsLoading,
+    isError: commissionsError,
+    error: commissionsErrorObj,
+  } = useQuery({
+    queryKey: queryKeys.commissions,
+    queryFn: fetchAllProductMediatorCommissions,
+  });
+
+  const mediators = useMemo(
+    () =>
+      rawMediators
         .filter((m) => m.status !== 'rejected')
         .sort((a, b) => {
           if (a.status === 'approved' && b.status !== 'approved') return -1;
           if (a.status !== 'approved' && b.status === 'approved') return 1;
           return a.name.localeCompare(b.name);
-        });
-      setMediators(registeredMediators);
-      setCommissions(commList);
-      if (prodList.length > 0) {
-        setSelectedProductId((prev) =>
-          prev && prodList.some((p) => p.id === prev) ? prev : prodList[0].id,
-        );
-      }
-    } catch (err) {
-      if (isActive && !isActive()) return;
-      const errMsg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to load products. Server might be waking up.';
-      setLoadError(errMsg);
-      setToastTone('danger');
-      setToast(errMsg);
-    } finally {
-      setLoading(false);
-    }
+        }),
+    [rawMediators],
+  );
+
+  const loading = productsLoading || mediatorsLoading || commissionsLoading;
+  const hasLoadError = productsError || mediatorsError || commissionsError;
+  const loadError = hasLoadError
+    ? ([productsErrorObj, mediatorsErrorObj, commissionsErrorObj]
+        .find((err): err is Error => err instanceof Error && Boolean(err.message))
+        ?.message ?? 'Failed to load products. Server might be waking up.')
+    : null;
+
+  const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [bulkAmount, setBulkAmount] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const handleRetryLoad = () => {
+    void queryClient.refetchQueries({ queryKey: queryKeys.products });
+    void queryClient.refetchQueries({ queryKey: queryKeys.mediators });
+    void queryClient.refetchQueries({ queryKey: queryKeys.commissions });
   };
 
-  useEffect(() => {
-    let active = true;
-    void fetchMatrixData(() => active);
-    return () => {
-      active = false;
-    };
-  }, []);
+  const activeProductId = useMemo(() => {
+    if (selectedProductId && products.some((p) => p.id === selectedProductId)) {
+      return selectedProductId;
+    }
+    return products[0]?.id ?? '';
+  }, [products, selectedProductId]);
 
   const selectedProduct = useMemo(
-    () => products.find((p) => p.id === selectedProductId) ?? null,
-    [products, selectedProductId],
+    () => products.find((p) => p.id === activeProductId) ?? null,
+    [products, activeProductId],
   );
 
   const savedForSelectedProduct = useMemo(() => {
     const map = new Map<string, number>();
-    if (!selectedProductId) return map;
+    if (!activeProductId) return map;
     for (const entry of commissions) {
-      if (entry.productId === selectedProductId) {
+      if (entry.productId === activeProductId) {
         map.set(entry.mediatorId, entry.commissionAmount);
       }
     }
     return map;
-  }, [commissions, selectedProductId]);
+  }, [commissions, activeProductId]);
 
   useEffect(() => {
     const nextDrafts: Record<string, string> = {};
@@ -183,12 +201,15 @@ export function CommissionsPage() {
         payload,
       );
 
-      setCommissions((prev) => {
-        const remaining = prev.filter(
-          (row) => row.productId !== selectedProduct.id,
-        );
-        return [...remaining, ...updatedRows];
-      });
+      queryClient.setQueryData<ProductMediatorCommission[]>(
+        queryKeys.commissions,
+        (prev = EMPTY_COMMISSIONS) => {
+          const remaining = prev.filter(
+            (row) => row.productId !== selectedProduct.id,
+          );
+          return [...remaining, ...updatedRows];
+        },
+      );
       setToastTone('success');
       setToast(
         `Saved commissions for ${selectedProduct.name} (${payload.length} mediator${
@@ -305,7 +326,7 @@ export function CommissionsPage() {
           </label>
           <select
             id="commission-product-select"
-            value={selectedProductId}
+            value={activeProductId}
             onChange={(e) => {
               setSelectedProductId(e.target.value);
               setBulkAmount('');
@@ -341,7 +362,7 @@ export function CommissionsPage() {
             description={loadError}
             action={{
               label: 'Retry',
-              onClick: () => void fetchMatrixData(),
+              onClick: handleRetryLoad,
             }}
           />
         ) : products.length === 0 ? (

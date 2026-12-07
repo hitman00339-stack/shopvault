@@ -3,10 +3,10 @@ import { QueryClient } from '@tanstack/react-query';
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000,
-      gcTime: 10 * 60 * 1000,
+      staleTime: 10 * 60 * 1000,
+      gcTime: 15 * 60 * 1000,
       refetchOnWindowFocus: false,
-      retry: 0,
+      retry: 1,
     },
   },
 });
@@ -19,4 +19,5 @@ export const queryKeys = {
   adminOrders: ['orders', 'admin'] as const,
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,
+  commissions: ['commissions'] as const,
 };

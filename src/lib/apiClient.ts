@@ -71,9 +71,14 @@ export async function apiClient<T>(
     headers.set('Content-Type', 'application/json');
   }
 
+  const method = (options.method ?? 'GET').toUpperCase();
+  const useMutationTimeout = method !== 'GET' && method !== 'HEAD';
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+  const controller = useMutationTimeout ? new AbortController() : null;
+  const timeoutId =
+    controller !== null
+      ? window.setTimeout(() => controller.abort(), 10000)
+      : undefined;
 
   try {
     let response: Response;
@@ -81,7 +86,7 @@ export async function apiClient<T>(
       response = await fetch(url, {
         ...options,
         headers,
-        signal: controller.signal,
+        signal: options.signal ?? controller?.signal,
       });
     } catch (err) {
       if (
@@ -125,6 +130,8 @@ export async function apiClient<T>(
     }
     throw err;
   } finally {
-    window.clearTimeout(timeoutId);
+    if (timeoutId !== undefined) {
+      window.clearTimeout(timeoutId);
+    }
   }
 }

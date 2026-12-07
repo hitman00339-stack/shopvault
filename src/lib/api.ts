@@ -19,6 +19,7 @@ import {
 } from './apiClient';
 
 import { formatINR } from './utils';
+import { queryClient, queryKeys } from './queryClient';
 export { formatINR };
 
 export type AuthRole = 'user' | 'mediator' | 'admin';
@@ -410,20 +411,22 @@ export async function updateMediatorStatus(
   id: string,
   status: MediatorStatus,
 ): Promise<MediatorProfile> {
-  if (status === 'approved') {
-    return apiClient<MediatorProfile>(`/api/users/${id}/approve-mediator`, {
-      method: 'PATCH',
-    });
-  }
-  if (status === 'rejected') {
-    return apiClient<MediatorProfile>(`/api/users/${id}/reject-mediator`, {
-      method: 'PATCH',
-    });
-  }
-  return apiClient<MediatorProfile>(`/api/auth/mediators/${id}/status`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status }),
-  });
+  const updated =
+    status === 'approved'
+      ? await apiClient<MediatorProfile>(`/api/users/${id}/approve-mediator`, {
+          method: 'PATCH',
+        })
+      : status === 'rejected'
+        ? await apiClient<MediatorProfile>(`/api/users/${id}/reject-mediator`, {
+            method: 'PATCH',
+          })
+        : await apiClient<MediatorProfile>(`/api/auth/mediators/${id}/status`, {
+            method: 'PATCH',
+            body: JSON.stringify({ status }),
+          });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediators });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers });
+  return updated;
 }
 
 export async function fetchBrands(): Promise<Brand[]> {
@@ -473,10 +476,13 @@ export async function toggleProductVisibility(
   id: string,
   isVisible: boolean,
 ): Promise<Product> {
-  return apiClient<Product>(`/api/products/${id}/visibility`, {
+  const updated = await apiClient<Product>(`/api/products/${id}/visibility`, {
     method: 'PATCH',
     body: JSON.stringify({ isVisible }),
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return updated;
 }
 
 export async function fetchProductCheckoutFee(
@@ -498,26 +504,34 @@ export async function fetchProductCheckoutFee(
 export async function createProduct(
   product: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
 ): Promise<Product> {
-  return apiClient<Product>('/api/products', {
+  const created = await apiClient<Product>('/api/products', {
     method: 'POST',
     body: JSON.stringify(product),
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return created;
 }
 
 export async function updateProduct(
   id: string,
   product: Partial<Product>,
 ): Promise<Product> {
-  return apiClient<Product>(`/api/products/${id}`, {
+  const updated = await apiClient<Product>(`/api/products/${id}`, {
     method: 'PUT',
     body: JSON.stringify(product),
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return updated;
 }
 
 export async function deleteProduct(id: string): Promise<void> {
   await apiClient<void>(`/api/products/${id}`, {
     method: 'DELETE',
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
 }
 
 export async function submitOrder(formData: FormData): Promise<OrderSubmission> {
@@ -856,10 +870,13 @@ export async function saveProductMediatorCommissions(
   productId: string,
   commissions: Array<{ mediatorId: string; commissionAmount: number }>,
 ): Promise<ProductMediatorCommission[]> {
-  return apiClient<ProductMediatorCommission[]>('/api/commissions', {
+  const saved = await apiClient<ProductMediatorCommission[]>('/api/commissions', {
     method: 'POST',
     body: JSON.stringify({ productId, commissions }),
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.commissions });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return saved;
 }
 
 export async function applyBulkMediatorCommissions(payload: {
@@ -867,11 +884,14 @@ export async function applyBulkMediatorCommissions(payload: {
   mediatorIds: string[];
   commissionAmount: number;
 }): Promise<{ count: number; records: ProductMediatorCommission[] }> {
-  return apiClient<{ count: number; records: ProductMediatorCommission[] }>(
+  const result = await apiClient<{ count: number; records: ProductMediatorCommission[] }>(
     '/api/commissions/bulk',
     {
       method: 'POST',
       body: JSON.stringify(payload),
     },
   );
+  void queryClient.invalidateQueries({ queryKey: queryKeys.commissions });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return result;
 }
