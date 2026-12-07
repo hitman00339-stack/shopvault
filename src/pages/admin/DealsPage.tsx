@@ -70,7 +70,7 @@ export function AdminDealsPage() {
             buyer: o.forUserName || o.reviewerProfileName || o.userEmail || 'Member',
             seller: o.mediatorName || 'Direct',
             amount: formatINR(o.orderAmount),
-            fee: formatINR(o.mediatorCommission ?? prod?.mediatorCommission ?? 0),
+            fee: formatINR(o.mediatorCommission ?? 0),
             status,
             updatedAt: new Date(o.submittedAt).toLocaleDateString('en-IN', {
               day: '2-digit',

@@ -17,7 +17,9 @@ function serializeProduct(p: {
   brandId: string;
   dealType: string;
   reviewInstructions: string;
-  mediatorCommission: number;
+  dealModel: string;
+  sellerCommission: number;
+  sellerDealAmount: number;
   adminProfit: number;
   adminEarningType: string;
   createdAt: Date;
@@ -36,7 +38,9 @@ function serializeProduct(p: {
     brandId: p.brandId,
     dealType: p.dealType,
     reviewInstructions: p.reviewInstructions,
-    mediatorCommission: p.mediatorCommission,
+    dealModel: p.dealModel,
+    sellerCommission: p.sellerCommission,
+    sellerDealAmount: p.sellerDealAmount,
     adminProfit: p.adminProfit,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
@@ -75,7 +79,9 @@ router.post(
         brandId?: string;
         dealType?: string;
         reviewInstructions?: string;
-        mediatorCommission?: number;
+        dealModel?: string;
+        sellerCommission?: number;
+        sellerDealAmount?: number;
         adminProfit?: number;
         adminEarningType?: string;
       };
@@ -93,10 +99,14 @@ router.post(
       const available = Number(body.available ?? 0);
       const actualPrice = Number(body.actualPrice ?? 0);
       const offerPrice = Number(body.offerPrice ?? 0);
-      const mediatorCommission = Math.max(0, Number(body.mediatorCommission ?? 0) || 0);
+      const dealModel =
+        body.dealModel === 'COMMISSION' || body.adminEarningType === 'COMMISSION'
+          ? 'COMMISSION'
+          : 'MARGIN';
+      const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
+      const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
       const adminProfit = Math.max(0, Number(body.adminProfit ?? 0) || 0);
-      const adminEarningType =
-        body.adminEarningType === 'COMMISSION' ? 'COMMISSION' : 'MARGIN';
+      const adminEarningType = dealModel;
       const status =
         available <= 0
           ? 'sold_out'
@@ -122,7 +132,9 @@ router.post(
               ? body.dealType
               : 'review',
           reviewInstructions,
-          mediatorCommission,
+          dealModel,
+          sellerCommission,
+          sellerDealAmount,
           adminProfit,
           adminEarningType,
         },
@@ -155,7 +167,9 @@ router.put(
         brandId?: string;
         dealType?: string;
         reviewInstructions?: string;
-        mediatorCommission?: number;
+        dealModel?: string;
+        sellerCommission?: number;
+        sellerDealAmount?: number;
         adminProfit?: number;
         adminEarningType?: string;
       };
@@ -167,6 +181,14 @@ router.put(
           : body.status === 'paused'
             ? 'paused'
             : 'active';
+
+      const nextDealModel =
+        body.dealModel === 'COMMISSION' || body.dealModel === 'MARGIN'
+          ? body.dealModel
+          : body.adminEarningType === 'COMMISSION' ||
+              body.adminEarningType === 'MARGIN'
+            ? body.adminEarningType
+            : undefined;
 
       const updated = await prisma.product.update({
         where: { id },
@@ -182,15 +204,17 @@ router.put(
           brandId: body.brandId,
           dealType: body.dealType,
           reviewInstructions: body.reviewInstructions?.trim(),
-          ...(body.mediatorCommission !== undefined
-            ? { mediatorCommission: Math.max(0, Number(body.mediatorCommission) || 0) }
+          ...(nextDealModel
+            ? { dealModel: nextDealModel, adminEarningType: nextDealModel }
+            : {}),
+          ...(body.sellerCommission !== undefined
+            ? { sellerCommission: Math.max(0, Number(body.sellerCommission) || 0) }
+            : {}),
+          ...(body.sellerDealAmount !== undefined
+            ? { sellerDealAmount: Math.max(0, Number(body.sellerDealAmount) || 0) }
             : {}),
           ...(body.adminProfit !== undefined
             ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
-            : {}),
-          ...(body.adminEarningType === 'COMMISSION' ||
-          body.adminEarningType === 'MARGIN'
-            ? { adminEarningType: body.adminEarningType }
             : {}),
         },
       });

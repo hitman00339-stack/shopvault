@@ -6,19 +6,66 @@ export const formatINR = (amount: number): string => {
   }).format(Number.isFinite(amount) ? amount : 0);
 };
 
+export interface OrderFinances {
+  sellerPaysAdmin: number;
+  userPayout: number;
+  mediatorPayout: number;
+  adminProfit: number;
+}
+
+/**
+ * Computes exact per-order financial breakdown across Margin and Commission deals.
+ */
+export function calculateOrderFinances(
+  order: { orderAmount: number },
+  product?: {
+    dealModel?: string;
+    adminEarningType?: string;
+    offerPrice?: number;
+    sellerCommission?: number;
+    sellerDealAmount?: number;
+  },
+  mediatorCommission = 0,
+): OrderFinances {
+  const isCommission =
+    (product?.dealModel ?? product?.adminEarningType) === 'COMMISSION';
+
+  // What the seller pays the Admin
+  const sellerPaysAdmin = isCommission
+    ? order.orderAmount + (product?.sellerCommission ?? 0)
+    : (product?.sellerDealAmount ?? 0);
+
+  // What the Admin pays the User
+  const userPayout = isCommission
+    ? order.orderAmount
+    : order.orderAmount - (product?.offerPrice ?? 0);
+
+  // What the Admin pays the Mediator
+  const mediatorPayout = isCommission ? mediatorCommission : mediatorCommission;
+
+  // Admin's Net Profit
+  const adminProfit = sellerPaysAdmin - (userPayout + mediatorPayout);
+
+  return {
+    sellerPaysAdmin,
+    userPayout,
+    mediatorPayout,
+    adminProfit,
+  };
+}
+
 export function calculateAdminOrderProfit(
   orderAmount: number,
   mediatorCommission: number,
   product?: {
+    dealModel?: string;
     adminProfit?: number;
     adminEarningType?: string;
+    offerPrice?: number;
+    sellerCommission?: number;
+    sellerDealAmount?: number;
   },
 ): number {
-  if (product?.adminEarningType === 'COMMISSION') {
-    return Math.max(0, product.adminProfit ?? 0);
-  }
-  if (product?.adminProfit && product.adminProfit > 0) {
-    return product.adminProfit;
-  }
-  return Math.max(0, orderAmount - mediatorCommission);
+  return calculateOrderFinances({ orderAmount }, product, mediatorCommission)
+    .adminProfit;
 }

@@ -6,6 +6,7 @@ import type {
   OrderSubmission,
   PayoutStatus,
   Product,
+  ProductMediatorCommission,
   TriplePayoutStatus,
   VerificationStatus,
 } from '../data/products';
@@ -711,4 +712,52 @@ export async function updateSupportTicketStatus(
     body: JSON.stringify({ status }),
   });
   return normalizeTicket(updated);
+}
+
+export async function fetchAllProductMediatorCommissions(): Promise<
+  ProductMediatorCommission[]
+> {
+  if (!getAuthToken()) return [];
+  return apiClient<ProductMediatorCommission[]>('/api/commissions');
+}
+
+export async function fetchMediatorCommissionLookup(
+  productId: string,
+  mediator: { mediatorId?: string; mediatorName?: string },
+): Promise<number> {
+  if (!getAuthToken() || !productId) return 0;
+  const params = new URLSearchParams({ productId });
+  if (mediator.mediatorId) params.set('mediatorId', mediator.mediatorId);
+  if (mediator.mediatorName) params.set('mediatorName', mediator.mediatorName);
+  const res = await apiClient<{ commissionAmount: number }>(
+    `/api/commissions/lookup?${params.toString()}`,
+  );
+  return Number(res.commissionAmount) || 0;
+}
+
+export async function saveProductMediatorCommissions(
+  productId: string,
+  commissions: Array<{ mediatorId: string; commissionAmount: number }>,
+): Promise<ProductMediatorCommission[]> {
+  return apiClient<ProductMediatorCommission[]>(
+    `/api/commissions/product/${productId}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ commissions }),
+    },
+  );
+}
+
+export async function applyBulkMediatorCommissions(payload: {
+  productIds: string[];
+  mediatorIds: string[];
+  commissionAmount: number;
+}): Promise<{ count: number; records: ProductMediatorCommission[] }> {
+  return apiClient<{ count: number; records: ProductMediatorCommission[] }>(
+    '/api/commissions/bulk',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
 }

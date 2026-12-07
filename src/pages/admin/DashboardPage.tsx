@@ -35,7 +35,7 @@ import {
   updateOrderTriplePayoutStatus,
   type AdminDirectoryUser,
 } from '../../lib/api';
-import { formatINR } from '../../lib/utils';
+import { calculateOrderFinances, formatINR } from '../../lib/utils';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -156,10 +156,8 @@ export function DashboardPage() {
   };
 
   const handleSaveCommission = async (order: OrderSubmission) => {
-    const prod = productById.get(order.productId);
     const raw =
-      commissionDrafts[order.id] ??
-      String(order.mediatorCommission ?? prod?.mediatorCommission ?? 0);
+      commissionDrafts[order.id] ?? String(order.mediatorCommission ?? 0);
     const num = Number(raw);
     if (!Number.isFinite(num) || num < 0) {
       setToast('Enter a valid commission amount (>= 0).');
@@ -255,9 +253,8 @@ export function DashboardPage() {
     const totalGmv = orders.reduce((sum, o) => sum + o.orderAmount, 0);
     const totalAdminProfit = orders.reduce((sum, o) => {
       const prod = productById.get(o.productId);
-      const userPayout = prod?.offerPrice ?? o.orderAmount;
-      const medComm = o.mediatorCommission ?? prod?.mediatorCommission ?? 0;
-      return sum + (o.orderAmount - userPayout - medComm);
+      const medComm = o.mediatorCommission ?? 0;
+      return sum + calculateOrderFinances(o, prod, medComm).adminProfit;
     }, 0);
 
     return [
@@ -427,12 +424,34 @@ export function DashboardPage() {
       ),
     },
     {
+      key: 'sellerPaysAdmin',
+      header: 'Seller Pays Admin',
+      align: 'right',
+      render: (row) => {
+        const prod = productById.get(row.productId);
+        const { sellerPaysAdmin } = calculateOrderFinances(
+          row,
+          prod,
+          row.mediatorCommission ?? 0,
+        );
+        return (
+          <span className="sv-body font-medium text-ink tabular-nums">
+            {formatINR(sellerPaysAdmin)}
+          </span>
+        );
+      },
+    },
+    {
       key: 'userPayout',
       header: 'User Payout',
       align: 'right',
       render: (row) => {
         const prod = productById.get(row.productId);
-        const userPayout = prod?.offerPrice ?? row.orderAmount;
+        const { userPayout } = calculateOrderFinances(
+          row,
+          prod,
+          row.mediatorCommission ?? 0,
+        );
         return (
           <span className="sv-body font-medium text-ink tabular-nums">
             {formatINR(userPayout)}
@@ -445,9 +464,7 @@ export function DashboardPage() {
       header: 'Mediator Payout',
       align: 'left',
       render: (row) => {
-        const prod = productById.get(row.productId);
-        const medComm =
-          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+        const medComm = row.mediatorCommission ?? 0;
         const val = commissionDrafts[row.id] ?? String(medComm);
         return (
           <div className="inline-flex items-center gap-2">
@@ -477,14 +494,12 @@ export function DashboardPage() {
     },
     {
       key: 'adminProfit',
-      header: 'Admin Profit',
+      header: 'Admin Net Profit',
       align: 'right',
       render: (row) => {
         const prod = productById.get(row.productId);
-        const userPayout = prod?.offerPrice ?? row.orderAmount;
-        const medComm =
-          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
-        const adminProfit = row.orderAmount - userPayout - medComm;
+        const medComm = row.mediatorCommission ?? 0;
+        const { adminProfit } = calculateOrderFinances(row, prod, medComm);
         return (
           <span
             className={`sv-body font-semibold tabular-nums ${
@@ -519,6 +534,8 @@ export function DashboardPage() {
           <div className="flex flex-col gap-1">
             <button
               type="button"
+              role="switch"
+              aria-checked={sellerSt === 'PAID'}
               onClick={() =>
                 handleToggleTripleStatus(row, 'sellerPaymentStatus', sellerSt)
               }
@@ -528,11 +545,13 @@ export function DashboardPage() {
                   : 'sv-payout-toggle--unpaid'
               }`}
             >
-              <span>Seller</span>
+              <span>Seller Paid</span>
               <span>{sellerSt}</span>
             </button>
             <button
               type="button"
+              role="switch"
+              aria-checked={userSt === 'PAID'}
               onClick={() =>
                 handleToggleTripleStatus(row, 'userPayoutStatus', userSt)
               }
@@ -542,11 +561,13 @@ export function DashboardPage() {
                   : 'sv-payout-toggle--unpaid'
               }`}
             >
-              <span>User</span>
+              <span>User Paid</span>
               <span>{userSt}</span>
             </button>
             <button
               type="button"
+              role="switch"
+              aria-checked={medSt === 'PAID'}
               onClick={() =>
                 handleToggleTripleStatus(row, 'mediatorPayoutStatus', medSt)
               }
@@ -556,7 +577,7 @@ export function DashboardPage() {
                   : 'sv-payout-toggle--unpaid'
               }`}
             >
-              <span>Mediator</span>
+              <span>Mediator Paid</span>
               <span>{medSt}</span>
             </button>
           </div>
@@ -941,12 +962,14 @@ export function DashboardPage() {
                 <div className="sv-mobile-cards">
                   {orders.map((row) => {
                     const prod = productById.get(row.productId);
-                    const userPayout = prod?.offerPrice ?? row.orderAmount;
-                    const medComm =
-                      row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
-                    const val =
-                      commissionDrafts[row.id] ?? String(medComm);
-                    const adminProfit = row.orderAmount - userPayout - medComm;
+                    const medComm = row.mediatorCommission ?? 0;
+                    const val = commissionDrafts[row.id] ?? String(medComm);
+                    const {
+                      sellerPaysAdmin,
+                      userPayout,
+                      mediatorPayout,
+                      adminProfit,
+                    } = calculateOrderFinances(row, prod, medComm);
                     const sellerSt: TriplePayoutStatus =
                       row.sellerPaymentStatus === 'PAID' || row.amountReceived
                         ? 'PAID'
@@ -978,8 +1001,16 @@ export function DashboardPage() {
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
+                        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line">
                           <div className="flex flex-col">
+                            <span className="sv-micro text-ink-secondary">
+                              Seller Pays Admin
+                            </span>
+                            <span className="sv-label font-semibold text-ink tabular-nums">
+                              {formatINR(sellerPaysAdmin)}
+                            </span>
+                          </div>
+                          <div className="flex flex-col items-end">
                             <span className="sv-micro text-ink-secondary">
                               User Payout
                             </span>
@@ -989,17 +1020,21 @@ export function DashboardPage() {
                           </div>
                           <div className="flex flex-col">
                             <span className="sv-micro text-ink-secondary">
-                              Mediator
+                              Mediator Payout
                             </span>
                             <span className="sv-label font-semibold text-ink tabular-nums">
-                              {formatINR(medComm)}
+                              {formatINR(mediatorPayout)}
                             </span>
                           </div>
                           <div className="flex flex-col items-end">
                             <span className="sv-micro text-ink-secondary">
-                              Admin Profit
+                              Admin Net Profit
                             </span>
-                            <span className="sv-label font-semibold text-success tabular-nums">
+                            <span
+                              className={`sv-label font-semibold tabular-nums ${
+                                adminProfit < 0 ? 'text-danger' : 'text-success'
+                              }`}
+                            >
                               {formatINR(adminProfit)}
                             </span>
                           </div>
@@ -1031,6 +1066,8 @@ export function DashboardPage() {
                         <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
                           <button
                             type="button"
+                            role="switch"
+                            aria-checked={sellerSt === 'PAID'}
                             onClick={() =>
                               handleToggleTripleStatus(
                                 row,
@@ -1044,11 +1081,13 @@ export function DashboardPage() {
                                 : 'sv-payout-toggle--unpaid'
                             }`}
                           >
-                            <span>Seller</span>
+                            <span>Seller Paid</span>
                             <span>{sellerSt}</span>
                           </button>
                           <button
                             type="button"
+                            role="switch"
+                            aria-checked={userSt === 'PAID'}
                             onClick={() =>
                               handleToggleTripleStatus(
                                 row,
@@ -1062,11 +1101,13 @@ export function DashboardPage() {
                                 : 'sv-payout-toggle--unpaid'
                             }`}
                           >
-                            <span>User</span>
+                            <span>User Paid</span>
                             <span>{userSt}</span>
                           </button>
                           <button
                             type="button"
+                            role="switch"
+                            aria-checked={medSt === 'PAID'}
                             onClick={() =>
                               handleToggleTripleStatus(
                                 row,
@@ -1080,7 +1121,7 @@ export function DashboardPage() {
                                 : 'sv-payout-toggle--unpaid'
                             }`}
                           >
-                            <span>Med</span>
+                            <span>Mediator Paid</span>
                             <span>{medSt}</span>
                           </button>
                         </div>

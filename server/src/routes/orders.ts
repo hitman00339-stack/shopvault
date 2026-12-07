@@ -171,7 +171,9 @@ router.post(
         orderDate?: string;
         orderAmount?: string | number;
         dealType?: string;
+        mediatorId?: string;
         mediatorName?: string;
+        mediatorCommission?: string | number;
         userReviewText?: string;
         replacingOrderId?: string;
       };
@@ -230,6 +232,41 @@ router.post(
       const effectiveOrderId =
         rawOrderId || (isMediatorOrder ? `MED-${Date.now().toString().slice(-6)}` : '');
 
+      const bodyMediatorId = (body.mediatorId ?? '').trim();
+      const bodyCommissionRaw = Number(body.mediatorCommission);
+      let resolvedMediatorCommission =
+        body.mediatorCommission !== undefined &&
+        Number.isFinite(bodyCommissionRaw) &&
+        bodyCommissionRaw >= 0
+          ? bodyCommissionRaw
+          : 0;
+
+      let targetMediatorId = bodyMediatorId;
+      if (!targetMediatorId && mediatorName.trim()) {
+        const medUser = await prisma.user.findFirst({
+          where: {
+            name: { equals: mediatorName.trim(), mode: 'insensitive' },
+            role: { in: ['mediator', 'MEDIATOR'] },
+          },
+          select: { id: true },
+        });
+        targetMediatorId = medUser?.id ?? '';
+      }
+      if (targetMediatorId) {
+        const medCommRow = await prisma.productMediatorCommission.findUnique({
+          where: {
+            productId_mediatorId: {
+              productId,
+              mediatorId: targetMediatorId,
+            },
+          },
+          select: { commissionAmount: true },
+        });
+        if (medCommRow) {
+          resolvedMediatorCommission = medCommRow.commissionAmount;
+        }
+      }
+
       if (body.replacingOrderId) {
         const existing = await prisma.order.findUnique({
           where: { id: body.replacingOrderId },
@@ -252,6 +289,7 @@ router.post(
               orderAmount,
               dealType,
               mediatorName,
+              mediatorCommission: resolvedMediatorCommission,
               screenshotUrl,
               status: 'pending',
               verificationStatus: 'pending',
@@ -264,11 +302,6 @@ router.post(
           return;
         }
       }
-
-      const productRecord = await prisma.product.findUnique({
-        where: { id: productId },
-        select: { mediatorCommission: true },
-      });
 
       const created = await prisma.order.create({
         data: {
@@ -287,7 +320,7 @@ router.post(
           orderAmount,
           dealType,
           mediatorName,
-          mediatorCommission: productRecord?.mediatorCommission ?? 0,
+          mediatorCommission: resolvedMediatorCommission,
           screenshotUrl,
           status: 'pending',
           verificationStatus: 'pending',
@@ -543,7 +576,7 @@ router.patch(
             select: {
               name: true,
               offerPrice: true,
-              mediatorCommission: true,
+              dealModel: true,
             },
           },
         },
@@ -551,10 +584,11 @@ router.patch(
 
       if (decision === 'APPROVED') {
         const productName = updated.product?.name ?? 'ShopVault Deal';
-        const userPayoutAmount =
-          updated.product?.offerPrice ?? updated.orderAmount;
-        const mediatorCommissionAmount =
-          updated.mediatorCommission || updated.product?.mediatorCommission || 0;
+        const isCommissionDeal = updated.product?.dealModel === 'COMMISSION';
+        const userPayoutAmount = isCommissionDeal
+          ? updated.orderAmount
+          : Math.max(0, updated.orderAmount - (updated.product?.offerPrice ?? 0));
+        const mediatorCommissionAmount = updated.mediatorCommission || 0;
         const userRecipientEmail =
           updated.user?.email || updated.userEmail || '';
 

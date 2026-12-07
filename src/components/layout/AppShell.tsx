@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Compass,
   FileText,
+  IndianRupee,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -140,6 +141,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Products',
       shortLabel: 'Products',
       icon: <Package className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/commissions',
+      label: 'Commissions',
+      shortLabel: 'Commissions',
+      icon: <IndianRupee className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/brands',

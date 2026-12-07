@@ -6,8 +6,8 @@ import { ProductCard } from '../../components/shop/ProductCard';
 import { Button, Card, Input } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
-  type AdminEarningType,
   type Brand,
+  type DealModel,
   type Product,
   type ProductDealType,
   type ProductStatus,
@@ -48,10 +48,9 @@ export function ProductFormPage() {
   const [available, setAvailable] = useState(10);
   const [actualPrice, setActualPrice] = useState('');
   const [offerPrice, setOfferPrice] = useState('');
-  const [adminEarningType, setAdminEarningType] =
-    useState<AdminEarningType>('MARGIN');
-  const [mediatorCommission, setMediatorCommission] = useState('');
-  const [adminProfit, setAdminProfit] = useState('');
+  const [dealModel, setDealModel] = useState<DealModel>('MARGIN');
+  const [sellerCommission, setSellerCommission] = useState('');
+  const [sellerDealAmount, setSellerDealAmount] = useState('');
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
@@ -75,11 +74,13 @@ export function ProductFormPage() {
         setAvailable(found.available);
         setActualPrice(String(found.actualPrice));
         setOfferPrice(String(found.offerPrice));
-        setAdminEarningType(
-          found.adminEarningType === 'COMMISSION' ? 'COMMISSION' : 'MARGIN',
-        );
-        setMediatorCommission(String(found.mediatorCommission ?? 0));
-        setAdminProfit(String(found.adminProfit ?? 0));
+        const resolvedModel: DealModel =
+          found.dealModel === 'COMMISSION' || found.adminEarningType === 'COMMISSION'
+            ? 'COMMISSION'
+            : 'MARGIN';
+        setDealModel(resolvedModel);
+        setSellerCommission(String(found.sellerCommission ?? 0));
+        setSellerDealAmount(String(found.sellerDealAmount ?? 0));
       } else if (brandList.length > 0) {
         setBrandId((prev) => prev || brandList[0].id);
       }
@@ -90,9 +91,9 @@ export function ProductFormPage() {
   }, [id]);
 
   const mrpNum = Number(actualPrice);
-  const offerNum = Number(offerPrice);
-  const commissionNum = Number(mediatorCommission || 0);
-  const profitNum = Number(adminProfit || 0);
+  const offerNum = Number(offerPrice || 0);
+  const sellerCommissionNum = Number(sellerCommission || 0);
+  const sellerDealAmountNum = Number(sellerDealAmount || 0);
 
   const nameError =
     submitted && name.trim().length === 0
@@ -145,19 +146,28 @@ export function ProductFormPage() {
       : undefined;
 
   const offerError =
+    dealModel === 'MARGIN' &&
     (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
-    (!Number.isFinite(offerNum) || offerNum <= 0 || (mrpNum > 0 && offerNum >= mrpNum))
-      ? 'Offer price must be greater than ₹0 and strictly less than MRP.'
+    (!Number.isFinite(offerNum) || offerNum < 0 || (mrpNum > 0 && offerNum >= mrpNum))
+      ? 'Offer price must be ₹0 or more and strictly less than MRP.'
       : undefined;
 
-  const commissionError =
-    submitted && (!Number.isFinite(commissionNum) || commissionNum < 0)
-      ? 'Commission cannot be negative.'
+  const sellerCommissionError =
+    dealModel === 'COMMISSION' &&
+    submitted &&
+    (sellerCommission.trim().length === 0 ||
+      !Number.isFinite(sellerCommissionNum) ||
+      sellerCommissionNum < 0)
+      ? 'Enter a valid seller commission (₹0 or greater).'
       : undefined;
 
-  const profitError =
-    submitted && (!Number.isFinite(profitNum) || profitNum < 0)
-      ? 'Admin profit cannot be negative.'
+  const sellerDealAmountError =
+    dealModel === 'MARGIN' &&
+    submitted &&
+    (sellerDealAmount.trim().length === 0 ||
+      !Number.isFinite(sellerDealAmountNum) ||
+      sellerDealAmountNum < 0)
+      ? 'Enter a valid seller deal amount (₹0 or greater).'
       : undefined;
 
   const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
@@ -185,11 +195,21 @@ export function ProductFormPage() {
     const hasPrices =
       Number.isFinite(mrpNum) &&
       mrpNum > 0 &&
-      Number.isFinite(offerNum) &&
-      offerNum > 0 &&
-      offerNum < mrpNum;
+      (dealModel === 'COMMISSION' ||
+        (offerPrice.trim().length > 0 &&
+          Number.isFinite(offerNum) &&
+          offerNum >= 0 &&
+          offerNum < mrpNum));
     const hasBrand = Boolean(brandId);
     const hasInstructions = reviewInstructions.trim().length > 0;
+    const hasModelFinance =
+      dealModel === 'COMMISSION'
+        ? sellerCommission.trim().length > 0 &&
+          Number.isFinite(sellerCommissionNum) &&
+          sellerCommissionNum >= 0
+        : sellerDealAmount.trim().length > 0 &&
+          Number.isFinite(sellerDealAmountNum) &&
+          sellerDealAmountNum >= 0;
 
     if (
       !hasName ||
@@ -197,8 +217,7 @@ export function ProductFormPage() {
       !hasPrices ||
       !hasBrand ||
       !hasInstructions ||
-      Boolean(commissionError) ||
-      Boolean(profitError) ||
+      !hasModelFinance ||
       Boolean(imageError)
     ) {
       return;
@@ -214,14 +233,17 @@ export function ProductFormPage() {
       sourceUrl: sourceUrl.trim(),
       available,
       actualPrice: mrpNum,
-      offerPrice: offerNum,
+      offerPrice: dealModel === 'COMMISSION' ? 0 : Math.max(0, offerNum),
       status: resolvedStatus,
       brandId,
       dealType,
       reviewInstructions: reviewInstructions.trim(),
-      mediatorCommission: Math.max(0, commissionNum),
-      adminProfit: Math.max(0, profitNum),
-      adminEarningType,
+      dealModel,
+      sellerCommission:
+        dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
+      sellerDealAmount:
+        dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
+      adminEarningType: dealModel,
     };
 
     try {
@@ -248,15 +270,23 @@ export function ProductFormPage() {
     sourceUrl: sourceUrl.trim() || 'https://www.amazon.in/',
     available,
     actualPrice: mrpNum > 0 ? mrpNum : 9999,
-    offerPrice: offerNum > 0 && offerNum < (mrpNum || 9999) ? offerNum : 6999,
+    offerPrice:
+      dealModel === 'COMMISSION'
+        ? 0
+        : offerNum > 0 && offerNum < (mrpNum || 9999)
+          ? offerNum
+          : 6999,
     status: available <= 0 ? 'sold_out' : 'active',
     brandId: brandId || brands[0]?.id || '',
     dealType,
     reviewInstructions:
       reviewInstructions.trim() || 'Submit verified feedback after delivery.',
-    mediatorCommission: Math.max(0, commissionNum),
-    adminProfit: Math.max(0, profitNum),
-    adminEarningType,
+    dealModel,
+    sellerCommission:
+      dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
+    sellerDealAmount:
+      dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
+    adminEarningType: dealModel,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -513,7 +543,55 @@ export function ProductFormPage() {
               </div>
             </div>
 
-            {/* Prices */}
+            {/* Deal Model (Margin / Commission) */}
+            <div className="flex flex-col gap-2">
+              <span className="sv-label text-ink">Deal Model</span>
+              <div
+                role="group"
+                aria-label="Deal model"
+                className="sv-segmented-control"
+              >
+                <span
+                  aria-hidden="true"
+                  className="sv-segmented-slider"
+                  style={{
+                    width: 'calc((100% - var(--space-8)) / 2)',
+                    transform: `translateX(${dealModel === 'COMMISSION' ? 100 : 0}%)`,
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setDealModel('MARGIN')}
+                  aria-pressed={dealModel === 'MARGIN'}
+                  className={`sv-segmented-option ${
+                    dealModel === 'MARGIN'
+                      ? 'sv-segmented-option--active'
+                      : ''
+                  }`.trim()}
+                >
+                  Margin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDealModel('COMMISSION')}
+                  aria-pressed={dealModel === 'COMMISSION'}
+                  className={`sv-segmented-option ${
+                    dealModel === 'COMMISSION'
+                      ? 'sv-segmented-option--active'
+                      : ''
+                  }`.trim()}
+                >
+                  Commission
+                </button>
+              </div>
+              <span className="sv-micro text-ink-secondary">
+                {dealModel === 'MARGIN'
+                  ? 'Margin: Seller pays the agreed deal amount; user receives cashback equal to Order Amount minus Offer Price.'
+                  : 'Commission: User receives full refund of Order Amount; seller pays Order Amount plus Seller Commission.'}
+              </span>
+            </div>
+
+            {/* Pricing & Seller Settlement */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
                 size="lg"
@@ -526,91 +604,48 @@ export function ProductFormPage() {
                 error={mrpError}
                 required
               />
-              <Input
-                size="lg"
-                type="number"
-                label="ShopVault offer price"
-                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                value={offerPrice}
-                onChange={(e) => setOfferPrice(e.target.value)}
-                placeholder="7899"
-                error={offerError}
-                required
-              />
-            </div>
 
-            {/* Admin Earning Type */}
-            <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Admin Earning Type</span>
-              <div
-                role="group"
-                aria-label="Admin earning type"
-                className="sv-segmented-control"
-              >
-                <span
-                  aria-hidden="true"
-                  className="sv-segmented-slider"
-                  style={{
-                    width: 'calc((100% - var(--space-8)) / 2)',
-                    transform: `translateX(${adminEarningType === 'COMMISSION' ? 100 : 0}%)`,
-                  }}
+              {dealModel === 'MARGIN' ? (
+                <>
+                  <Input
+                    size="lg"
+                    type="number"
+                    min={0}
+                    label="Offer Price (User Cashback)"
+                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                    value={offerPrice}
+                    onChange={(e) => setOfferPrice(e.target.value)}
+                    placeholder="200"
+                    error={offerError}
+                    required
+                  />
+                  <Input
+                    size="lg"
+                    type="number"
+                    min={0}
+                    label="Seller Deal Amount (₹)"
+                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                    value={sellerDealAmount}
+                    onChange={(e) => setSellerDealAmount(e.target.value)}
+                    placeholder="900"
+                    error={sellerDealAmountError}
+                    required
+                  />
+                </>
+              ) : (
+                <Input
+                  size="lg"
+                  type="number"
+                  min={0}
+                  label="Seller Commission (₹)"
+                  leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                  value={sellerCommission}
+                  onChange={(e) => setSellerCommission(e.target.value)}
+                  placeholder="100"
+                  error={sellerCommissionError}
+                  required
                 />
-                <button
-                  type="button"
-                  onClick={() => setAdminEarningType('MARGIN')}
-                  aria-pressed={adminEarningType === 'MARGIN'}
-                  className={`sv-segmented-option ${
-                    adminEarningType === 'MARGIN'
-                      ? 'sv-segmented-option--active'
-                      : ''
-                  }`.trim()}
-                >
-                  Margin
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAdminEarningType('COMMISSION')}
-                  aria-pressed={adminEarningType === 'COMMISSION'}
-                  className={`sv-segmented-option ${
-                    adminEarningType === 'COMMISSION'
-                      ? 'sv-segmented-option--active'
-                      : ''
-                  }`.trim()}
-                >
-                  Commission
-                </button>
-              </div>
-              <span className="sv-micro text-ink-secondary">
-                {adminEarningType === 'MARGIN'
-                  ? 'Margin: Admin sources at a discount and keeps offer-price margin.'
-                  : 'Commission: Admin earns a fixed Admin Profit amount per order.'}
-              </span>
-            </div>
-
-            {/* Commissions & Profit */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input
-                size="lg"
-                type="number"
-                min={0}
-                label="Mediator Commission (₹)"
-                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                value={mediatorCommission}
-                onChange={(e) => setMediatorCommission(e.target.value)}
-                placeholder="250"
-                error={commissionError}
-              />
-              <Input
-                size="lg"
-                type="number"
-                min={0}
-                label="Admin Profit (₹)"
-                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                value={adminProfit}
-                onChange={(e) => setAdminProfit(e.target.value)}
-                placeholder="500"
-                error={profitError}
-              />
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">

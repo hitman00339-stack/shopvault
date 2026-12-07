@@ -25,6 +25,7 @@ import {
   formatINR,
   requestOrderRefund,
 } from '../../lib/api';
+import { calculateOrderFinances } from '../../lib/utils';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -221,7 +222,11 @@ export function OrdersPage() {
       align: 'right',
       render: (order) => {
         const product = productById[order.productId];
-        const payoutAmount = product?.offerPrice ?? order.orderAmount;
+        const payoutAmount = calculateOrderFinances(
+          order,
+          product,
+          order.mediatorCommission ?? 0,
+        ).userPayout;
         const isPaid =
           order.userPayoutStatus === 'PAID' ||
           order.payoutStatus === 'PAID_TO_USER';
@@ -383,7 +388,14 @@ export function OrdersPage() {
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="sv-h2 font-semibold text-ink tabular-nums">
-                            Your Payout: {formatINR(product?.offerPrice ?? order.orderAmount)}
+                            Your Payout:{' '}
+                            {formatINR(
+                              calculateOrderFinances(
+                                order,
+                                product,
+                                order.mediatorCommission ?? 0,
+                              ).userPayout,
+                            )}
                           </span>
                           <Chip
                             tone={

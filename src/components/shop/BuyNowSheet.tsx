@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { BottomSheet, Button, Chip, Input } from '../ui';
+import type { MediatorProfile } from '../../data/mediator';
 import {
   type DealType,
   type OrderSubmission,
@@ -26,6 +27,7 @@ import {
 } from '../../data/products';
 import {
   fetchCurrentUser,
+  fetchMediatorCommissionLookup,
   fetchMediators,
   formatINR,
   loadSession,
@@ -172,7 +174,10 @@ export function BuyNowSheet({
   const [dragOver, setDragOver] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
-  const [approvedMediators, setApprovedMediators] = useState<string[]>([]);
+  const [approvedMediators, setApprovedMediators] = useState<MediatorProfile[]>([]);
+  const [selectedMediatorCommission, setSelectedMediatorCommission] =
+    useState(0);
+  const [resolvedCommissionKey, setResolvedCommissionKey] = useState('');
 
   const [touched, setTouched] = useState<TouchedState>(INITIAL_TOUCHED);
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -188,9 +193,7 @@ export function BuyNowSheet({
     fetchMediators()
       .then((list) => {
         if (active) {
-          setApprovedMediators(
-            list.filter((m) => m.status === 'approved').map((m) => m.name),
-          );
+          setApprovedMediators(list.filter((m) => m.status === 'approved'));
         }
       })
       .catch(() => {
@@ -242,9 +245,18 @@ export function BuyNowSheet({
     setForUserPhone('');
     setOrderId('');
     setOrderDate(new Date().toISOString().slice(0, 10));
-    setOrderAmount(initialProd ? String(initialProd.offerPrice) : '');
+    const initialIsComm =
+      initialProd &&
+      (initialProd.dealModel ?? initialProd.adminEarningType) === 'COMMISSION';
+    setOrderAmount(
+      initialProd
+        ? String(initialIsComm ? initialProd.actualPrice : initialProd.offerPrice)
+        : '',
+    );
     setDealType(initialProd?.dealType === 'rating' ? 'rating' : 'review');
     setMediatorName(isMediator && session?.name ? session.name : '');
+    setSelectedMediatorCommission(0);
+    setResolvedCommissionKey('');
     setUserReviewText('');
     setScreenshotUrl('');
     setScreenshotFile(null);
@@ -266,6 +278,36 @@ export function BuyNowSheet({
     }, 1000);
     return () => window.clearInterval(interval);
   }, [isOpen, product]);
+
+  useEffect(() => {
+    if (!isOpen || !activeProduct?.id || !mediatorName.trim()) {
+      setSelectedMediatorCommission(0);
+      setResolvedCommissionKey('');
+      return;
+    }
+    let active = true;
+    const matchedMediator = approvedMediators.find(
+      (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
+    );
+    const lookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
+    fetchMediatorCommissionLookup(activeProduct.id, {
+      mediatorId: matchedMediator?.id,
+      mediatorName: mediatorName.trim(),
+    })
+      .then((amount) => {
+        if (!active) return;
+        setSelectedMediatorCommission(amount);
+        setResolvedCommissionKey(lookupKey);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSelectedMediatorCommission(0);
+        setResolvedCommissionKey(lookupKey);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, activeProduct?.id, mediatorName, approvedMediators]);
 
   const markTouched = (field: keyof TouchedState) => {
     setTouched((prev) => ({ ...prev, [field]: true }));
@@ -466,6 +508,22 @@ export function BuyNowSheet({
 
     setSubmitting(true);
     try {
+      const matchedMediator = approvedMediators.find(
+        (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
+      );
+      const currentLookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
+      let finalCommission = selectedMediatorCommission;
+      if (resolvedCommissionKey !== currentLookupKey) {
+        finalCommission = await fetchMediatorCommissionLookup(activeProduct.id, {
+          mediatorId: matchedMediator?.id,
+          mediatorName: mediatorName.trim(),
+        }).catch(() => 0);
+      }
+      if (matchedMediator?.id) {
+        formData.append('mediatorId', matchedMediator.id);
+      }
+      formData.append('mediatorCommission', String(finalCommission));
+
       const record = await submitOrder(formData);
       setSubmittedOrder(record);
       onSubmitted?.(
@@ -518,17 +576,29 @@ export function BuyNowSheet({
                     setSelectedProductId(nextId);
                     const found = activeCatalog.find((p) => p.id === nextId);
                     if (found) {
-                      setOrderAmount(String(found.offerPrice));
+                      const foundIsComm =
+                        (found.dealModel ?? found.adminEarningType) === 'COMMISSION';
+                      setOrderAmount(
+                        String(foundIsComm ? found.actualPrice : found.offerPrice),
+                      );
                       setDealType(found.dealType === 'rating' ? 'rating' : 'review');
                     }
                   }}
                   className="sv-select"
                 >
-                  {activeCatalog.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} ({formatINR(item.offerPrice)})
-                    </option>
-                  ))}
+                  {activeCatalog.map((item) => {
+                    const itemIsComm =
+                      (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
+                    return (
+                      <option key={item.id} value={item.id}>
+                        {item.name} (
+                        {itemIsComm
+                          ? `Full Refund · ${formatINR(item.actualPrice)}`
+                          : formatINR(item.offerPrice)}
+                        )
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}
@@ -556,7 +626,10 @@ export function BuyNowSheet({
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="sv-label font-semibold text-accent">
-                      {formatINR(activeProduct.offerPrice)}
+                      {(activeProduct.dealModel ?? activeProduct.adminEarningType) ===
+                      'COMMISSION'
+                        ? `Get Full Refund · ${formatINR(activeProduct.actualPrice)}`
+                        : formatINR(activeProduct.offerPrice)}
                     </span>
                     <a
                       href={activeProduct.sourceUrl}
@@ -691,7 +764,12 @@ export function BuyNowSheet({
                 value={orderAmount}
                 onChange={(e) => setOrderAmount(e.target.value)}
                 onBlur={() => markTouched('orderAmount')}
-                placeholder={String(activeProduct.offerPrice)}
+                placeholder={String(
+                  (activeProduct.dealModel ?? activeProduct.adminEarningType) ===
+                    'COMMISSION'
+                    ? activeProduct.actualPrice
+                    : activeProduct.offerPrice,
+                )}
                 error={amountError}
                 required
               />
@@ -779,8 +857,8 @@ export function BuyNowSheet({
               >
                 <option value="">Select a mediator</option>
                 {approvedMediators.map((med) => (
-                  <option key={med} value={med}>
-                    {med}
+                  <option key={med.id} value={med.name}>
+                    {med.name}
                   </option>
                 ))}
               </select>

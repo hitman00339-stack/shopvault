@@ -200,11 +200,13 @@ export function ProductsPage() {
     },
     {
       key: 'offer',
-      header: 'Offer Price',
+      header: 'Offer / Deal Model',
       align: 'right',
       render: (row) => (
         <span className="sv-body font-semibold text-accent">
-          {formatINR(row.offerPrice)}
+          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+            ? 'Full Refund'
+            : formatINR(row.offerPrice)}
         </span>
       ),
     },
@@ -366,7 +368,9 @@ export function ProductsPage() {
 
                   <div className="flex items-baseline gap-2">
                     <span className="sv-h2 text-accent font-semibold">
-                      {formatINR(row.offerPrice)}
+                      {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+                        ? 'Full Refund'
+                        : formatINR(row.offerPrice)}
                     </span>
                     <span className="sv-label text-ink-tertiary line-through">
                       {formatINR(row.actualPrice)}

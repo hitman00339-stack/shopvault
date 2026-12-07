@@ -209,9 +209,7 @@ export function QueuePage() {
       header: 'Commission & Amount',
       align: 'right',
       render: (row) => {
-        const prod = productById[row.productId];
-        const commission =
-          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+        const commission = row.mediatorCommission ?? 0;
         const isPaid =
           row.mediatorPayoutStatus === 'PAID' ||
           row.payoutStatus === 'COMMISSION_PAID';
@@ -440,12 +438,7 @@ export function QueuePage() {
 
                       <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
                         <span className="sv-label font-semibold text-ink tabular-nums">
-                          Your Commission:{' '}
-                          {formatINR(
-                            row.mediatorCommission ??
-                              prod?.mediatorCommission ??
-                              0,
-                          )}
+                          Your Commission: {formatINR(row.mediatorCommission ?? 0)}
                         </span>
                         <Chip
                           tone={

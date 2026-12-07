@@ -90,14 +90,27 @@ export function ProductCard({
           {isSoldOut ? 'Out of stock' : `${product.available} left`}
         </span>
 
-        {/* Price: Offer Price in H2 bold (var(--ink)), MRP in Micro strikethrough */}
+        {/* Price: Full Refund for Commission deals, or Offer Price + MRP for Margin deals */}
         <div className="flex flex-wrap items-baseline gap-2 pt-1">
-          <span className="sv-h2 font-semibold text-ink">
-            {formatINR(product.offerPrice)}
-          </span>
-          <span className="sv-micro text-ink-tertiary line-through">
-            {formatINR(product.actualPrice)}
-          </span>
+          {(product.dealModel ?? product.adminEarningType) === 'COMMISSION' ? (
+            <>
+              <span className="sv-h2 font-semibold text-accent">
+                Get Full Refund
+              </span>
+              <span className="sv-micro text-ink-secondary">
+                Order {formatINR(product.actualPrice)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="sv-h2 font-semibold text-ink">
+                {formatINR(product.offerPrice)}
+              </span>
+              <span className="sv-micro text-ink-tertiary line-through">
+                {formatINR(product.actualPrice)}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Actions pinned at bottom */}

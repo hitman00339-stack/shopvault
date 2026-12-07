@@ -143,8 +143,20 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         return false;
       if (activeFilter === 'Flipkart' && p.sourcePlatform !== 'flipkart')
         return false;
-      if (activeFilter === 'Under ₹2000' && p.offerPrice >= 2000) return false;
-      if (activeFilter === 'Under ₹5000' && p.offerPrice >= 5000) return false;
+      if (
+        activeFilter === 'Under ₹2000' &&
+        ((p.dealModel ?? p.adminEarningType) === 'COMMISSION'
+          ? p.actualPrice
+          : p.offerPrice) >= 2000
+      )
+        return false;
+      if (
+        activeFilter === 'Under ₹5000' &&
+        ((p.dealModel ?? p.adminEarningType) === 'COMMISSION'
+          ? p.actualPrice
+          : p.offerPrice) >= 5000
+      )
+        return false;
       if (
         activeFilter === 'Available now' &&
         (p.status === 'sold_out' || p.available === 0)
@@ -250,7 +262,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             )}
           </div>
           <span className="sv-micro text-ink-secondary">
-            {product.available} slots · Offer {formatINR(product.offerPrice)}
+            {product.available} slots ·{' '}
+            {(product.dealModel ?? product.adminEarningType) === 'COMMISSION'
+              ? 'Get Full Refund'
+              : `Offer ${formatINR(product.offerPrice)}`}
           </span>
         </div>
       ),

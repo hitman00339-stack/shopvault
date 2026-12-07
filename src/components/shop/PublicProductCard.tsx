@@ -72,12 +72,25 @@ export function PublicProductCard({
           }`.trim()}
           aria-hidden={!isLoggedIn || undefined}
         >
-          <span className="sv-h2 font-semibold text-ink tabular-nums">
-            {formatINR(product.offerPrice)}
-          </span>
-          <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-            {formatINR(product.actualPrice)}
-          </span>
+          {(product.dealModel ?? product.adminEarningType) === 'COMMISSION' ? (
+            <>
+              <span className="sv-h2 font-semibold text-accent">
+                Get Full Refund
+              </span>
+              <span className="sv-micro text-ink-secondary tabular-nums">
+                Order {formatINR(product.actualPrice)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="sv-h2 font-semibold text-ink tabular-nums">
+                {formatINR(product.offerPrice)}
+              </span>
+              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                {formatINR(product.actualPrice)}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="mt-auto pt-2">

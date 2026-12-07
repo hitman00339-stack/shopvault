@@ -10,7 +10,7 @@ import {
   fetchMediators,
   fetchProducts,
 } from '../../lib/api';
-import { formatINR } from '../../lib/utils';
+import { calculateOrderFinances, formatINR } from '../../lib/utils';
 
 export interface ExportSheetProps {
   open: boolean;
@@ -87,10 +87,12 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
         const product = productById.get(order.productId);
         const brandId = product?.brandId ?? '';
         const brandName = brandById.get(brandId) ?? 'Unassigned Brand';
-        const userPayout = product?.offerPrice ?? order.orderAmount;
-        const mediatorPayout =
-          order.mediatorCommission ?? product?.mediatorCommission ?? 0;
-        const adminCommission = order.orderAmount - userPayout - mediatorPayout;
+        const mediatorPayout = order.mediatorCommission ?? 0;
+        const { adminProfit: adminCommission } = calculateOrderFinances(
+          order,
+          product,
+          mediatorPayout,
+        );
         const sellerStatus: 'PAID' | 'UNPAID' =
           order.sellerPaymentStatus === 'PAID' || order.amountReceived
             ? 'PAID'

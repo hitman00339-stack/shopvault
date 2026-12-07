@@ -22,6 +22,7 @@ import { DashboardPage } from './pages/admin/DashboardPage';
 import { ProductsPage } from './pages/admin/ProductsPage';
 import { ProductFormPage } from './pages/admin/ProductFormPage';
 import { BrandsPage } from './pages/admin/BrandsPage';
+import { CommissionsPage } from './pages/admin/CommissionsPage';
 import { UsersPage } from './pages/admin/UsersPage';
 import { AdminDealsPage } from './pages/admin/DealsPage';
 import { SettingsPage } from './pages/admin/SettingsPage';
@@ -244,6 +245,14 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <BrandsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/commissions"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <CommissionsPage />
               </ProtectedRoute>
             }
           />
