@@ -3,14 +3,14 @@ import {
   sendAdminExchangeOrderEmail,
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
-import { triggerHindiVoiceCall } from '../utils/voiceOtp';
+import {
+  triggerAdminExchangeAlertCall,
+  triggerMediatorReminderCall,
+} from '../utils/voiceCall';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
-
-const ADMIN_EXCHANGE_HINDI_MESSAGE =
-  'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
   const istMillis = date.getTime() + 5.5 * 60 * 60 * 1000;
@@ -59,7 +59,7 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
   const tasks: Array<Promise<unknown>> = [];
   if (adminPhone) {
     tasks.push(
-      triggerHindiVoiceCall(adminPhone, ADMIN_EXCHANGE_HINDI_MESSAGE, {
+      triggerAdminExchangeAlertCall(adminPhone, {
         orderId: order.id,
         orderRef,
         dealCategory: category,
@@ -163,12 +163,11 @@ export async function processMediatorFifteenDayReminders(): Promise<{
     const productName = order.product?.name || 'ShopVault Deal';
     const mediatorDisplayName = mediatorUser?.name || cleanMedName;
     const targetPhone = mediatorUser?.phone || order.whatsappNumber || '';
-    const hindiMessage = `नमस्ते ${mediatorDisplayName}। शॉपवॉल्ट से आपके एक ऑर्डर का 15 दिन पूरा हो गया है। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
 
     const tasks: Array<Promise<unknown>> = [];
     if (targetPhone) {
       tasks.push(
-        triggerHindiVoiceCall(targetPhone, hindiMessage, {
+        triggerMediatorReminderCall(targetPhone, mediatorDisplayName, {
           orderId: order.id,
           orderRef,
           mediatorId: mediatorUser?.id,

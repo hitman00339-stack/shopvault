@@ -66,7 +66,10 @@ const ADMIN_TABS: AdminTab[] = [
   'Mediator View',
 ];
 
-const ORDER_CATEGORY_TABS: Array<{ id: DealCategory; label: string }> = [
+type OrderCategoryFilter = 'ALL' | DealCategory;
+
+const ORDER_CATEGORY_TABS: Array<{ id: OrderCategoryFilter; label: string }> = [
+  { id: 'ALL', label: 'All Orders' },
   { id: 'STANDARD', label: 'Standard Orders' },
   { id: 'EXCHANGE', label: 'Exchange Orders' },
   { id: 'EMPTY_BOX', label: 'Empty Box Orders' },
@@ -98,7 +101,7 @@ export function DashboardPage() {
 
   const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
   const [orderCategoryTab, setOrderCategoryTab] =
-    useState<DealCategory>('STANDARD');
+    useState<OrderCategoryFilter>('ALL');
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -244,6 +247,7 @@ export function DashboardPage() {
   const recentOrders = useMemo(() => {
     return orders
       .filter((o) => {
+        if (orderCategoryTab === 'ALL') return true;
         const prod = productById.get(o.productId);
         return (prod?.dealCategory ?? 'STANDARD') === orderCategoryTab;
       })
@@ -494,7 +498,7 @@ export function DashboardPage() {
                 : 'sv-payout-toggle--unpaid'
             }`}
           >
-            <span>{row.sentToSeller ? 'Sent ✓' : 'Send Details to Seller'}</span>
+            <span>{row.sentToSeller ? 'Sent ✓' : 'Send to Seller'}</span>
           </button>
         );
       },
@@ -1107,8 +1111,8 @@ export function DashboardPage() {
                             >
                               <span>
                                 {row.sentToSeller
-                                  ? 'Sent Details to Seller ✓'
-                                  : 'Send Details to Seller'}
+                                  ? 'Sent to Seller ✓'
+                                  : 'Send to Seller'}
                               </span>
                             </button>
                           )}

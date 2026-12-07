@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { prisma } from '../prisma';
@@ -12,24 +10,12 @@ import {
   sendSupportTicketCreatedEmail,
   sendSupportTicketUpdatedEmail,
 } from '../utils/mailer';
+import { uploadImageToSupabase } from '../utils/supabaseStorage';
 
 const router = Router();
 
-const uploadsDir = path.resolve(__dirname, '..', '..', 'uploads');
-fs.mkdirSync(uploadsDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `support-${Date.now()}-${safeName}`);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
 });
 
@@ -94,7 +80,9 @@ router.post(
         return;
       }
 
-      const attachmentUrl = req.file ? `/uploads/${req.file.filename}` : null;
+      const attachmentUrl = req.file
+        ? await uploadImageToSupabase(req.file, 'support')
+        : null;
 
       const created = await prisma.supportTicket.create({
         data: {

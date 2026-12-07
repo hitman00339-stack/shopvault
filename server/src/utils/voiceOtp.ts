@@ -52,7 +52,7 @@ function normalizePhoneForVoice(phoneNumber: string): string {
   return `+${digits}`;
 }
 
-async function dispatchVoiceCall(
+export async function dispatchVoiceCall(
   phoneNumber: string,
   callContext: Record<string, unknown>,
   label: string,
@@ -109,33 +109,4 @@ export async function sendVoiceAlert(
   );
 }
 
-/**
- * Triggers an OmniDimension voice call in Hindi without crashing the caller on failure.
- */
-export async function triggerHindiVoiceCall(
-  phoneNumber: string,
-  messageContext: string,
-  extraContext: Record<string, unknown> = {},
-): Promise<boolean> {
-  if (!phoneNumber || !phoneNumber.replace(/\D/g, '')) {
-    console.warn('Skipping Hindi voice call: missing phone number.');
-    return false;
-  }
-  try {
-    await dispatchVoiceCall(
-      phoneNumber,
-      {
-        message: messageContext,
-        message_context: messageContext,
-        language: 'hi',
-        spoken_language: 'Hindi',
-        ...extraContext,
-      },
-      'Hindi Voice Call',
-    );
-    return true;
-  } catch (err) {
-    console.warn('triggerHindiVoiceCall handled error:', err);
-    return false;
-  }
-}
+export { triggerHindiVoiceCall } from './voiceCall';

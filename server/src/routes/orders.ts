@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { prisma } from '../prisma';
@@ -9,6 +7,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { sendApprovalEmail } from '../utils/mailer';
+import { uploadImageToSupabase } from '../utils/supabaseStorage';
 import {
   isWithinEveningCallWindowIST,
   notifyAdminForExchangeOrder,
@@ -16,21 +15,8 @@ import {
 
 const router = Router();
 
-const uploadsDir = path.resolve(__dirname, '..', '..', 'uploads');
-fs.mkdirSync(uploadsDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}-${safeName}`);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 2 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/')) {
@@ -243,7 +229,7 @@ router.post(
         return;
       }
 
-      const screenshotUrl = `/uploads/${req.file.filename}`;
+      const screenshotUrl = await uploadImageToSupabase(req.file, 'orders');
       const now = new Date();
       const deadline = new Date(now.getTime() + 20 * 60 * 60 * 1000);
       const effectiveOrderId =
@@ -835,7 +821,10 @@ router.post(
 
       const { reviewLink } = req.body as { reviewLink?: string };
       const cleanLink = (reviewLink ?? '').trim();
-      const finalReviewScreenshotUrl = `/uploads/${req.file.filename}`;
+      const finalReviewScreenshotUrl = await uploadImageToSupabase(
+        req.file,
+        'reviews',
+      );
 
       const updated = await prisma.order.update({
         where: { id },

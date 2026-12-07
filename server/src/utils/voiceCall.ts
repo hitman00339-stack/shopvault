@@ -1,0 +1,64 @@
+import { dispatchVoiceCall } from './voiceOtp';
+
+export const ADMIN_EXCHANGE_HINDI_MESSAGE =
+  'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
+
+export function buildMediatorReminderHindiMessage(mediatorName: string): string {
+  const cleanName = mediatorName.trim() || 'मीडिएटर';
+  return `नमस्ते ${cleanName}। शॉपवॉल्ट से आपके एक ऑर्डर का 15 दिन पूरा हो गया है। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
+}
+
+/**
+ * Triggers an OmniDimension voice call in Hindi without crashing the caller on failure.
+ */
+export async function triggerHindiVoiceCall(
+  phoneNumber: string,
+  messageContext: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<boolean> {
+  if (!phoneNumber || !phoneNumber.replace(/\D/g, '')) {
+    console.warn('Skipping Hindi voice call: missing phone number.');
+    return false;
+  }
+
+  try {
+    await dispatchVoiceCall(
+      phoneNumber,
+      {
+        message: messageContext,
+        message_context: messageContext,
+        language: 'hi',
+        spoken_language: 'Hindi',
+        ...extraContext,
+      },
+      'Hindi Voice Call',
+    );
+    return true;
+  } catch (err) {
+    console.warn('triggerHindiVoiceCall handled error:', err);
+    return false;
+  }
+}
+
+export async function triggerAdminExchangeAlertCall(
+  phoneNumber: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<boolean> {
+  return triggerHindiVoiceCall(
+    phoneNumber,
+    ADMIN_EXCHANGE_HINDI_MESSAGE,
+    extraContext,
+  );
+}
+
+export async function triggerMediatorReminderCall(
+  phoneNumber: string,
+  mediatorName: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<boolean> {
+  return triggerHindiVoiceCall(
+    phoneNumber,
+    buildMediatorReminderHindiMessage(mediatorName),
+    extraContext,
+  );
+}
