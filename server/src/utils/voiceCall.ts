@@ -5,7 +5,7 @@ export const ADMIN_EXCHANGE_HINDI_MESSAGE =
 
 export function buildMediatorReminderHindiMessage(mediatorName: string): string {
   const cleanName = mediatorName.trim() || 'मीडिएटर';
-  return `नमस्ते ${cleanName}। शॉपवॉल्ट से आपके एक ऑर्डर का 15 दिन पूरा हो गया है। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
+  return `नमस्ते ${cleanName}। ShopVault से आपके एक ऑर्डर के 10 दिन पूरे हो गए हैं। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
 }
 
 /**

@@ -149,7 +149,7 @@ export function LoginPage() {
             Welcome back to the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Claim curated Amazon and Flipkart offers, track your 15-day verification window, and settle payouts cleanly.
+            Claim curated Amazon and Flipkart offers, track your 10-day verification window, and settle payouts cleanly.
           </p>
         </div>
 

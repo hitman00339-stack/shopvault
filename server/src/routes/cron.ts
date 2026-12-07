@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import {
-  processMediatorFifteenDayReminders,
+  processMediatorTenDayReminders,
   processPendingAdminExchangeFollowups,
 } from '../jobs/reminders';
 
@@ -21,7 +21,7 @@ router.get('/mediator-reminders', async (req: Request, res: Response): Promise<v
     }
 
     const [mediatorResult, adminFollowups] = await Promise.all([
-      processMediatorFifteenDayReminders(),
+      processMediatorTenDayReminders(),
       processPendingAdminExchangeFollowups(),
     ]);
 

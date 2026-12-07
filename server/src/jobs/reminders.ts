@@ -9,7 +9,7 @@ import {
 } from '../utils/voiceCall';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
-const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
@@ -123,7 +123,7 @@ export async function processPendingAdminExchangeFollowups(): Promise<number> {
   return processed;
 }
 
-export async function processMediatorFifteenDayReminders(): Promise<{
+export async function processMediatorTenDayReminders(): Promise<{
   remindedCount: number;
   orderIds: string[];
 }> {
@@ -151,7 +151,7 @@ export async function processMediatorFifteenDayReminders(): Promise<{
     const baseline = Number.isFinite(orderTimestamp)
       ? orderTimestamp
       : order.submittedAt.getTime();
-    if (baseline + FIFTEEN_DAYS_MS >= now) continue;
+    if (baseline + TEN_DAYS_MS >= now) continue;
 
     const cleanMedName = order.mediatorName.trim();
     if (!cleanMedName) continue;
@@ -211,7 +211,7 @@ export async function processMediatorFifteenDayReminders(): Promise<{
 export async function runScheduledReminders(): Promise<void> {
   await Promise.allSettled([
     processPendingAdminExchangeFollowups(),
-    processMediatorFifteenDayReminders(),
+    processMediatorTenDayReminders(),
   ]);
 }
 

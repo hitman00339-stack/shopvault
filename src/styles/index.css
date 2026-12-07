@@ -600,9 +600,9 @@
   bottom: 0;
   z-index: 0;
   background-image:
-    radial-gradient(at 10% 20%, color-mix(in srgb, var(--accent) 12%, transparent) 0px, transparent 50%),
-    radial-gradient(at 90% 10%, color-mix(in srgb, var(--info) 8%, transparent) 0px, transparent 50%);
-  opacity: 0.45;
+    radial-gradient(at 10% 15%, color-mix(in srgb, var(--accent) 18%, transparent) 0px, transparent 52%),
+    radial-gradient(at 88% 12%, color-mix(in srgb, var(--info) 12%, transparent) 0px, transparent 50%);
+  opacity: 0.72;
   pointer-events: none;
 }
 
@@ -733,7 +733,7 @@
 .sv-main {
   flex: 1;
   min-width: 0;
-  padding: var(--space-16);
+  padding: var(--space-12) var(--space-16);
   padding-bottom: calc(var(--bottom-bar-height) + var(--space-24) + env(safe-area-inset-bottom));
 }
 
@@ -823,7 +823,7 @@
   }
 
   .sv-main {
-    padding: var(--space-20) var(--space-32);
+    padding: var(--space-16) var(--space-24);
   }
 }
 

@@ -89,11 +89,10 @@ function sanitizeProductRelation(
   delete sanitized.adminProfit;
   delete sanitized.sellerCommission;
   delete sanitized.sellerDealAmount;
-  delete sanitized.dealFee;
   return sanitized;
 }
 
-function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
+function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
   const sanitizedProduct = sanitizeProductRelation(
     o.product,
     includeAdminFields,
@@ -129,9 +128,9 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
     },
     userReviewText: o.userReviewText,
     mediatorCommission: o.mediatorCommission,
+    dealFee: o.dealFee ?? 0,
     ...(includeAdminFields
       ? {
-          dealFee: o.dealFee ?? 0,
           sentToSeller: Boolean(o.sentToSeller),
         }
       : {}),
@@ -179,7 +178,6 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
     delete cleanPayload.adminProfit;
     delete cleanPayload.sellerCommission;
     delete cleanPayload.sellerDealAmount;
-    delete cleanPayload.dealFee;
     return cleanPayload as typeof basePayload;
   }
 
@@ -611,7 +609,7 @@ router.get(
       const DAY_MS = 24 * 60 * 60 * 1000;
       const anchorDate = found.verifiedAt ?? found.submittedAt;
       const elapsedDays = Math.floor((Date.now() - anchorDate.getTime()) / DAY_MS);
-      const waitDaysRemaining = Math.max(0, 15 - elapsedDays);
+      const waitDaysRemaining = Math.max(0, 10 - elapsedDays);
       const isReviewSubmitted =
         Boolean(found.reviewSubmittedAt) ||
         found.reviewApprovalStatus === 'PENDING' ||
@@ -641,7 +639,7 @@ router.get(
       } else if (found.adminVerificationStatus === 'VERIFIED') {
         trackingStatus =
           waitDaysRemaining > 0
-            ? `15-Day Wait (${waitDaysRemaining}d remaining)`
+            ? `10-Day Wait (${waitDaysRemaining}d remaining)`
             : 'Ready for Review Submission';
       } else if (found.verificationStatus === 'verified') {
         trackingStatus = 'Verified by Mediator — Awaiting Admin';
@@ -674,14 +672,14 @@ router.get(
         },
         {
           key: 'wait',
-          label: 'Admin Approval & 15-Day Escrow Hold',
+          label: 'Admin Approval & 10-Day Escrow Hold',
           description:
             found.adminVerificationStatus === 'REJECTED'
               ? 'Order rejected by Admin.'
               : found.adminVerificationStatus === 'VERIFIED'
                 ? waitDaysRemaining > 0 && !isReviewSubmitted
                   ? `${waitDaysRemaining} day(s) remaining before review submission unlocks.`
-                  : '15-day escrow hold completed.'
+                  : '10-day escrow hold completed.'
                 : found.verificationStatus === 'verified'
                   ? 'Pending final Admin verification.'
                   : 'Starts after Mediator verification.',
@@ -705,7 +703,7 @@ router.get(
             : found.adminVerificationStatus === 'VERIFIED' &&
                 waitDaysRemaining === 0
               ? 'Review window open — upload review link and screenshot.'
-              : 'Available once the 15-day escrow wait finishes.',
+              : 'Available once the 10-day escrow wait finishes.',
           timestamp: found.reviewSubmittedAt
             ? found.reviewSubmittedAt.toISOString()
             : undefined,
@@ -774,6 +772,7 @@ router.get(
               offerPrice: found.product.offerPrice,
               actualPrice: found.product.actualPrice,
               dealModel: found.product.dealModel,
+              dealFee: found.product.dealFee,
             }
         : null;
 
@@ -862,7 +861,7 @@ router.patch(
         },
       });
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, req.user?.role?.toLowerCase() === 'admin'));
     } catch (err) {
       console.error('Verify order error:', err);
       res.status(500).json({ error: 'Failed to update order verification.' });
@@ -1048,7 +1047,7 @@ router.patch(
         await Promise.allSettled(notificationTasks);
       }
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, true));
     } catch (err) {
       console.error('Review approval error:', err);
       res.status(500).json({ error: 'Failed to update review approval.' });
@@ -1143,7 +1142,7 @@ router.patch(
         },
       });
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, true));
     } catch (err) {
       console.error('Update refund error:', err);
       res.status(500).json({ error: 'Failed to update refund status.' });
@@ -1223,7 +1222,7 @@ router.patch(
         },
       });
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, true));
     } catch (err) {
       console.error('Update financials error:', err);
       res.status(500).json({ error: 'Failed to update order financials.' });
@@ -1291,7 +1290,7 @@ router.patch(
         },
       });
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, true));
     } catch (err) {
       console.error('Update payout status error:', err);
       res.status(500).json({ error: 'Failed to update payout status.' });

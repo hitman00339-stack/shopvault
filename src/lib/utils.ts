@@ -117,7 +117,7 @@ export interface ReviewCountdownInfo {
 }
 
 /**
- * Calculates days remaining in the 15-day review hold period using orderDate,
+ * Calculates days remaining in the 10-day review hold period using orderDate,
  * falling back to submittedAt when orderDate is unavailable.
  */
 export function calculateReviewDaysLeft(order: {
@@ -131,12 +131,12 @@ export function calculateReviewDaysLeft(order: {
     ? parsedOrderMs
     : new Date(order.submittedAt).getTime();
   return Math.ceil(
-    (baseMs + 15 * 24 * 60 * 60 * 1000 - Date.now()) / (1000 * 60 * 60 * 24),
+    (baseMs + 10 * 24 * 60 * 60 * 1000 - Date.now()) / (1000 * 60 * 60 * 24),
   );
 }
 
 /**
- * Returns the semantic chip tone and label for an order's 15-day review countdown.
+ * Returns the semantic chip tone and label for an order's 10-day review countdown.
  */
 export function getReviewCountdownInfo(order: {
   orderDate?: string;

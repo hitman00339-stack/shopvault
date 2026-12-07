@@ -347,7 +347,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   return (
     <AppShell variant="user" title="Available Deals">
       <div className="sv-mesh-bg" aria-hidden="true" />
-      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-4">
+      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-3">
         {/* Top Row: Category Pills + Compact Search/Filter/View Controls */}
         <section
           aria-label="Category filters and search"

@@ -284,6 +284,10 @@ export function ProductFormPage() {
       sellerDealAmount:
         dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
       dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
+      adminProfit:
+        dealModel === 'COMMISSION'
+          ? Math.max(0, sellerCommissionNum) + Math.max(0, dealFeeNum)
+          : Math.max(0, sellerDealAmountNum) - Math.max(0, offerNum),
       adminEarningType: dealModel,
     };
 

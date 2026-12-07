@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
-  CheckCircle2,
   IndianRupee,
   MoreVertical,
   Plus,
@@ -159,7 +158,7 @@ export function QueuePage() {
 
     return [
       {
-        label: 'Total Commission (₹)',
+        label: 'Total Commission Earned',
         value: formatINR(totalCommissionPaid),
         subtext: `${verifiedCount} verified orders`,
         tone: 'success' as const,
@@ -168,22 +167,13 @@ export function QueuePage() {
         icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
       },
       {
-        label: 'Pending Commission (₹)',
+        label: 'Pending Commission',
         value: formatINR(pendingCommission),
-        subtext: `${pendingCount} awaiting verification`,
+        subtext: `${pendingCount} awaiting verification · ${verificationQueueOrders.length} active`,
         tone: 'warning' as const,
         chipLabel: 'Pending',
         badgeClass: 'sv-kpi-icon-badge--warning',
         icon: <Wallet className="w-4 h-4" aria-hidden="true" />,
-      },
-      {
-        label: 'Active Queue',
-        value: `${verificationQueueOrders.length} orders`,
-        subtext: `${pendingCount} pending · ${verifiedCount} verified`,
-        tone: 'neutral' as const,
-        chipLabel: 'Live',
-        badgeClass: 'sv-kpi-icon-badge--accent',
-        icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
       },
     ];
   }, [assignedOrders, verificationQueueOrders]);
@@ -220,46 +210,59 @@ export function QueuePage() {
 
   const columns: TableColumn<OrderSubmission>[] = [
     {
-      key: 'order',
-      header: 'Order / Product',
+      key: 'orderId',
+      header: 'Order ID',
+      align: 'left',
+      render: (row) => (
+        <div className="flex flex-col min-w-0">
+          <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
+            #{row.orderId || row.id.slice(-6)}
+          </span>
+          <span className="sv-micro text-ink-secondary tabular-nums">
+            {row.orderDate}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'user',
+      header: 'User',
+      align: 'left',
+      render: (row) => (
+        <div className="flex flex-col min-w-0">
+          <span className="sv-body font-medium text-ink truncate max-w-44">
+            {row.forUserName || row.reviewerProfileName || 'Shopper'}
+          </span>
+          <span className="sv-micro text-ink-secondary">
+            {row.dealType === 'rating' ? 'Rating' : 'Review'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'product',
+      header: 'Product',
       align: 'left',
       render: (row) => {
         const prod = productById[row.productId];
-        const customerLabel =
-          row.forUserName || row.reviewerProfileName || 'Shopper';
         return (
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="sv-table-thumb">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="sv-ledger-thumb">
               <img
                 src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                 alt={prod?.name ?? 'Product'}
               />
             </div>
-            <div className="flex flex-col min-w-0">
-              <span className="sv-body font-medium text-ink truncate max-w-xs">
-                {prod?.name ?? 'Shop Product'}
-              </span>
-              <span className="sv-label text-ink-secondary truncate">
-                #{row.orderId || row.id.slice(-6)} · {customerLabel}
-              </span>
-            </div>
+            <span className="sv-body font-medium text-ink truncate max-w-xs">
+              {prod?.name ?? 'Shop Product'}
+            </span>
           </div>
         );
       },
     },
     {
-      key: 'type',
-      header: 'Deal Type',
-      align: 'left',
-      render: (row) => (
-        <Chip tone="neutral">
-          {row.dealType === 'rating' ? 'Rating' : 'Review'}
-        </Chip>
-      ),
-    },
-    {
       key: 'status',
-      header: 'Escrow State',
+      header: 'Status',
       align: 'left',
       render: (row) => {
         const escrow = deriveEscrowOrderState(row);
@@ -267,8 +270,8 @@ export function QueuePage() {
       },
     },
     {
-      key: 'amount',
-      header: 'Commission & Amount',
+      key: 'commission',
+      header: 'Commission',
       align: 'right',
       render: (row) => {
         const commission = row.mediatorCommission ?? 0;
@@ -276,29 +279,16 @@ export function QueuePage() {
           row.mediatorPayoutStatus === 'PAID' ||
           row.payoutStatus === 'COMMISSION_PAID';
         return (
-          <div className="flex flex-col items-end gap-1">
-            <span className="sv-micro text-ink-secondary tabular-nums">
-              Order Amount: {formatINR(row.orderAmount)}
-            </span>
+          <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
             <span className="sv-body font-bold text-accent tabular-nums">
-              Your Commission: {formatINR(commission)}
+              {formatINR(commission)}
             </span>
             <Chip tone={isPaid ? 'success' : 'warning'}>
-              {isPaid ? 'Commission Paid' : 'Commission Pending'}
+              {isPaid ? 'Paid' : 'Pending'}
             </Chip>
           </div>
         );
       },
-    },
-    {
-      key: 'date',
-      header: 'Order Date',
-      align: 'right',
-      render: (row) => (
-        <span className="sv-label text-ink-secondary tabular-nums">
-          {row.orderDate}
-        </span>
-      ),
     },
     {
       key: 'action',
@@ -373,10 +363,10 @@ export function QueuePage() {
           </Button>
         </header>
 
-        {/* Compact 3-Column Metrics Row right at the top */}
+        {/* Two Compact Summary Cards at Top */}
         <section
-          aria-label="Mediator commission and queue summary"
-          className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+          aria-label="Mediator commission summary"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-3"
         >
           {metrics.map((metric, idx) => (
             <motion.div
@@ -565,44 +555,41 @@ export function QueuePage() {
         />
 
         {/* Mediator Drop Discovery Grid */}
-        <section aria-label="Unlock exclusive drops" className="flex flex-col gap-4">
+        <section aria-label="Unlock exclusive drops" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="sv-h2 text-ink">Unlock exclusive drops</h2>
-              <p className="sv-label text-ink-secondary m-0">
-                Browse active Standard, Exchange, and Empty Box deals to place orders cleanly.
-              </p>
+            <div className="flex items-center gap-2">
+              <h2 className="sv-h2 text-ink">Available Drops</h2>
+              <Chip tone="neutral">{discoverableProducts.length} active</Chip>
             </div>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Filter deals by category"
-            className="sv-category-strip"
-          >
-            {(
-              [
-                { id: 'ALL', label: 'All' },
-                { id: 'STANDARD', label: 'Standard' },
-                { id: 'EXCHANGE', label: 'Exchange Deals' },
-                { id: 'EMPTY_BOX', label: 'Empty Boxes' },
-              ] as const
-            ).map((pill) => {
-              const active = selectedCategory === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setSelectedCategory(pill.id)}
-                  aria-pressed={active}
-                  className={`sv-category-pill ${
-                    active ? 'sv-category-pill--active' : ''
-                  }`.trim()}
-                >
-                  <span>{pill.label}</span>
-                </button>
-              );
-            })}
+            <div
+              role="group"
+              aria-label="Filter deals by category"
+              className="sv-category-strip"
+            >
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'STANDARD', label: 'Standard' },
+                  { id: 'EXCHANGE', label: 'Exchange Deals' },
+                  { id: 'EMPTY_BOX', label: 'Empty Boxes' },
+                ] as const
+              ).map((pill) => {
+                const active = selectedCategory === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setSelectedCategory(pill.id)}
+                    aria-pressed={active}
+                    className={`sv-category-pill ${
+                      active ? 'sv-category-pill--active' : ''
+                    }`.trim()}
+                  >
+                    <span>{pill.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {discoverableProducts.length === 0 ? (

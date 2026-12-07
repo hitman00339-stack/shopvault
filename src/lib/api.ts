@@ -46,7 +46,7 @@ interface AuthResponse {
 const SESSION_KEY = 'sv_auth_session';
 const SAVED_KEY = 'sv_saved_products';
 const RECENT_KEY = 'sv_recent_products';
-const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 
 export interface DerivedEscrowState {
   code:
@@ -58,7 +58,7 @@ export interface DerivedEscrowState {
     | 'REVIEW_APPROVED'
     | 'REVIEW_REJECTED'
     | 'REVIEW_SUBMITTED'
-    | 'WAIT_15_DAYS'
+    | 'WAIT_10_DAYS'
     | 'PENDING_REVIEW';
   label: string;
   tone: ChipTone;
@@ -77,9 +77,9 @@ export function deriveEscrowOrderState(
   const baseTs = Number.isFinite(parsedOrderDate)
     ? parsedOrderDate
     : new Date(order.submittedAt).getTime();
-  const unlockTs = baseTs + FIFTEEN_DAYS_MS;
-  const isAfter15Days = unlockTs < nowMs;
-  const waitDaysRemaining = isAfter15Days
+  const unlockTs = baseTs + TEN_DAYS_MS;
+  const isAfter10Days = unlockTs < nowMs;
+  const waitDaysRemaining = isAfter10Days
     ? 0
     : Math.max(1, Math.ceil((unlockTs - nowMs) / (24 * 60 * 60 * 1000)));
 
@@ -171,10 +171,10 @@ export function deriveEscrowOrderState(
     };
   }
 
-  if (!isAfter15Days) {
+  if (!isAfter10Days) {
     return {
-      code: 'WAIT_15_DAYS',
-      label: 'Verified - 15 Day Wait',
+      code: 'WAIT_10_DAYS',
+      label: 'Verified - 10 Day Wait',
       tone: 'blue',
       canSubmitReview: false,
       canRequestRefund: true,

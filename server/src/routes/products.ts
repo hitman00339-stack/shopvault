@@ -77,6 +77,7 @@ function serializeProduct(
     dealCategory: p.dealCategory || 'STANDARD',
     reviewInstructions: p.reviewInstructions,
     dealModel: p.dealModel,
+    dealFee: p.dealModel === 'COMMISSION' ? Math.max(0, p.dealFee ?? 0) : 0,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
@@ -92,7 +93,6 @@ function serializeProduct(
     delete publicProduct.adminProfit;
     delete publicProduct.sellerCommission;
     delete publicProduct.sellerDealAmount;
-    delete publicProduct.dealFee;
     return publicProduct;
   }
 
@@ -100,7 +100,6 @@ function serializeProduct(
     ...base,
     sellerCommission: p.sellerCommission,
     sellerDealAmount: p.sellerDealAmount,
-    dealFee: p.dealFee,
     adminProfit: p.adminProfit,
   };
 }

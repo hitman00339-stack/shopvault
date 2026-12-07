@@ -179,8 +179,8 @@ export function ProductCard({
 
           {/* Mediator-only Commission Badge */}
           {typeof mediatorCommission === 'number' && (
-            <div>
-              <Chip tone="success">
+            <div className="pt-0.5">
+              <Chip tone="success" className="font-semibold">
                 Your Commission: {formatINR(mediatorCommission)}
               </Chip>
             </div>

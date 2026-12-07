@@ -389,8 +389,8 @@ export async function sendMediatorReviewReminderEmail(
   const resend = getResendClient();
   const html = renderMinimalEmailLayout({
     eyebrow: 'REVIEW REMINDER',
-    title: '15-Day Review Window Open',
-    lead: 'Your 15-day wait is over. Please submit your review details to claim your payout.',
+    title: '10-Day Review Window Open',
+    lead: 'Your 10-day wait is over. Please submit your review details to claim your payout.',
     metaRows: [
       { label: 'Order Ref', value: `#${params.orderRef}` },
       { label: 'Product', value: params.productName },

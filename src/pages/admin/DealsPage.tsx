@@ -78,8 +78,8 @@ function getReadableStateLabel(
   switch (code) {
     case 'AWAITING_ADMIN':
       return 'Pending Admin Verification';
-    case 'WAIT_15_DAYS':
-      return '15-Day Wait';
+    case 'WAIT_10_DAYS':
+      return '10-Day Wait';
     case 'PENDING_REVIEW':
       return 'Pending Review';
     case 'REVIEW_SUBMITTED':

@@ -54,8 +54,8 @@ function getReadableStateLabel(code: ReturnType<typeof deriveEscrowOrderState>['
   switch (code) {
     case 'AWAITING_ADMIN':
       return 'Pending Admin Verification';
-    case 'WAIT_15_DAYS':
-      return '15-Day Wait';
+    case 'WAIT_10_DAYS':
+      return '10-Day Wait';
     case 'PENDING_REVIEW':
       return 'Pending Review';
     case 'REVIEW_SUBMITTED':
@@ -145,6 +145,10 @@ export function DealDetailModal({
 
   type StepTone = 'done' | 'active' | 'danger' | 'pending';
 
+  const reviewSubmitted = Boolean(order.finalReviewScreenshotUrl);
+  const allPayoutsSettled = userPaid && mediatorPaid && sellerPaid;
+  const orderCompleted = reviewApproval === 'APPROVED' && userPaid;
+
   const timelineSteps: Array<{
     key: string;
     title: string;
@@ -175,11 +179,11 @@ export function DealDetailModal({
     },
     {
       key: 'wait',
-      title: '15-Day Wait',
+      title: '10-Day Wait',
       detail: isRejected
         ? 'Halted after order rejection'
         : waitCompleted
-          ? '15-day holding window elapsed'
+          ? '10-day holding window elapsed'
           : waitActive
             ? `${daysLeft} ${daysLeft === 1 ? 'Day' : 'Days'} Left for Review`
             : daysLeft > 0
@@ -196,7 +200,7 @@ export function DealDetailModal({
     {
       key: 'review',
       title: 'Review Submitted',
-      detail: order.finalReviewScreenshotUrl
+      detail: reviewSubmitted
         ? reviewApproval === 'APPROVED'
           ? 'Review screenshot verified & approved'
           : reviewApproval === 'REJECTED'
@@ -205,7 +209,7 @@ export function DealDetailModal({
         : daysLeft <= 0 && !isRejected
           ? 'Review Overdue — proof not yet uploaded'
           : 'Awaiting final review screenshot',
-      tone: order.finalReviewScreenshotUrl
+      tone: reviewSubmitted
         ? reviewApproval === 'APPROVED'
           ? 'done'
           : reviewApproval === 'REJECTED'
@@ -214,6 +218,26 @@ export function DealDetailModal({
         : daysLeft <= 0 && !isRejected
           ? 'danger'
           : 'pending',
+    },
+    {
+      key: 'completed',
+      title: 'Completed',
+      detail: isRejected || order.refundStatus === 'APPROVED'
+        ? 'Order closed'
+        : orderCompleted
+          ? allPayoutsSettled
+            ? 'All payouts settled & deal completed'
+            : 'User payout completed · awaiting remaining ledger settlement'
+          : reviewApproval === 'APPROVED'
+            ? 'Review approved · ready to mark payouts as paid'
+            : 'Completes after review approval & payout settlement',
+      tone: isRejected || order.refundStatus === 'APPROVED'
+        ? 'danger'
+        : orderCompleted
+          ? 'done'
+          : reviewApproval === 'APPROVED'
+            ? 'active'
+            : 'pending',
     },
   ];
 

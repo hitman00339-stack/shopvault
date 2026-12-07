@@ -239,7 +239,7 @@ export function OrdersPage() {
       align: 'left',
       render: (order) => {
         const escrow = deriveEscrowOrderState(order, nowMs);
-        if (escrow.code === 'WAIT_15_DAYS') {
+        if (escrow.code === 'WAIT_10_DAYS') {
           return (
             <span className="sv-label text-ink-secondary tabular-nums">
               {escrow.waitDaysRemaining}d until review unlocks
@@ -507,7 +507,7 @@ export function OrdersPage() {
                           Order #{order.orderId || order.id.slice(-6)} · Mediator:{' '}
                           {order.mediatorName}
                         </span>
-                        {escrow.code === 'WAIT_15_DAYS' && (
+                        {escrow.code === 'WAIT_10_DAYS' && (
                           <span className="sv-micro text-ink-secondary">
                             {escrow.waitDaysRemaining} days remaining before review submission
                           </span>
