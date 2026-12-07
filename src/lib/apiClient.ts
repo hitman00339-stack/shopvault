@@ -73,7 +73,7 @@ export async function apiClient<T>(
 
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 10000);
 
   try {
     let response: Response;

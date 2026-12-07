@@ -106,27 +106,52 @@ export function DashboardPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
-  const { data: brands = [], isLoading: brandsLoading } = useQuery({
+  const {
+    data: brands = [],
+    isLoading: brandsLoading,
+    isError: brandsError,
+    error: brandsErrorObj,
+  } = useQuery({
     queryKey: queryKeys.brands,
     queryFn: fetchBrands,
   });
 
-  const { data: products = [], isLoading: productsLoading } = useQuery({
+  const {
+    data: products = [],
+    isLoading: productsLoading,
+    isError: productsError,
+    error: productsErrorObj,
+  } = useQuery({
     queryKey: queryKeys.products,
     queryFn: fetchProducts,
   });
 
-  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+  const {
+    data: orders = [],
+    isLoading: ordersLoading,
+    isError: ordersError,
+    error: ordersErrorObj,
+  } = useQuery({
     queryKey: queryKeys.adminOrders,
     queryFn: fetchAllOrders,
   });
 
-  const { data: mediators = [], isLoading: mediatorsLoading } = useQuery({
+  const {
+    data: mediators = [],
+    isLoading: mediatorsLoading,
+    isError: mediatorsError,
+    error: mediatorsErrorObj,
+  } = useQuery({
     queryKey: queryKeys.mediators,
     queryFn: fetchMediators,
   });
 
-  const { data: users = [], isLoading: usersLoading } = useQuery({
+  const {
+    data: users = [],
+    isLoading: usersLoading,
+    isError: usersError,
+    error: usersErrorObj,
+  } = useQuery({
     queryKey: queryKeys.adminUsers,
     queryFn: fetchAllUsers,
   });
@@ -137,6 +162,24 @@ export function DashboardPage() {
     ordersLoading ||
     mediatorsLoading ||
     usersLoading;
+
+  const hasLoadError =
+    brandsError ||
+    productsError ||
+    ordersError ||
+    mediatorsError ||
+    usersError;
+
+  const firstLoadErrorMessage =
+    [
+      brandsErrorObj,
+      productsErrorObj,
+      ordersErrorObj,
+      mediatorsErrorObj,
+      usersErrorObj,
+    ]
+      .find((err): err is Error => err instanceof Error && Boolean(err.message))
+      ?.message ?? 'Unable to load dashboard data. Please try again.';
 
   const [commissionDrafts, setCommissionDrafts] = useState<Record<string, string>>(
     {},
@@ -1153,6 +1196,26 @@ export function DashboardPage() {
               </Card>
             ))}
           </div>
+        )}
+
+        {!loading && hasLoadError && (
+          <Card
+            role="alert"
+            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex flex-col gap-1">
+              <span className="sv-micro text-ink-secondary">Sync warning</span>
+              <p className="sv-body text-ink">{firstLoadErrorMessage}</p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void queryClient.refetchQueries()}
+            >
+              Retry
+            </Button>
+          </Card>
         )}
 
         {!loading && activeTab === 'Overview' && (

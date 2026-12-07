@@ -65,16 +65,17 @@ export function CommissionsPage() {
           prev && prodList.some((p) => p.id === prev) ? prev : prodList[0].id,
         );
       }
-    } catch {
+    } catch (err) {
       if (isActive && !isActive()) return;
-      const errMsg = 'Failed to load products. Server might be waking up.';
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to load products. Server might be waking up.';
       setLoadError(errMsg);
       setToastTone('danger');
       setToast(errMsg);
     } finally {
-      if (!isActive || isActive()) {
-        setLoading(false);
-      }
+      setLoading(false);
     }
   };
 
@@ -346,7 +347,7 @@ export function CommissionsPage() {
         ) : products.length === 0 ? (
           <EmptyState
             title="No products available"
-            description="Create a product first so you can assign mediator commissions."
+            description="Please add products to assign commissions."
           />
         ) : mediators.length === 0 ? (
           <EmptyState

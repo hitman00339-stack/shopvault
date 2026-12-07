@@ -34,6 +34,16 @@ app.use(
 app.use(express.json({ limit: '6mb' }));
 app.use('/uploads', express.static(uploadsDir));
 
+// Global 10s request timeout safeguard (prevents indefinite hangs)
+app.use((_req, res, next) => {
+  res.setTimeout(10000, () => {
+    if (!res.headersSent) {
+      res.status(503).json({ error: 'Server timeout. Please try again.' });
+    }
+  });
+  next();
+});
+
 // Health Check (Crucial for debugging)
 app.get('/', (_req, res) => {
   res.status(200).json({ status: 'ok', message: 'ShopVault API is live!' });
