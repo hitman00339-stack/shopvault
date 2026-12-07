@@ -280,9 +280,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
           </div>
           <span className="sv-micro text-ink-secondary">
             {product.available} slots ·{' '}
-            {(product.dealModel ?? product.adminEarningType) === 'COMMISSION'
-              ? 'Get Full Refund'
-              : `Offer ${formatINR(product.offerPrice)}`}
+            {formatINR(
+              (product.dealModel ?? product.adminEarningType) === 'COMMISSION'
+                ? Math.max(0, product.dealFee || 0)
+                : Math.max(0, product.actualPrice - product.offerPrice),
+            )}
           </span>
         </div>
       ),

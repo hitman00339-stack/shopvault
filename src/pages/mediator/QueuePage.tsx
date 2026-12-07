@@ -125,11 +125,21 @@ export function QueuePage() {
     );
   }, [orders, currentMediator]);
 
+  // Verification Queue shows only orders placed by Users (not Mediator self-placed orders).
+  const verificationQueueOrders = useMemo(() => {
+    if (!currentMediator) return [];
+    return assignedOrders.filter(
+      (o) =>
+        (o.createdByRole ?? 'user').toLowerCase() !== 'mediator' &&
+        o.userId !== currentMediator.id,
+    );
+  }, [assignedOrders, currentMediator]);
+
   const metrics = useMemo(() => {
-    const pendingCount = assignedOrders.filter(
+    const pendingCount = verificationQueueOrders.filter(
       (o) => o.mediatorVerification.status === 'pending',
     ).length;
-    const verifiedCount = assignedOrders.filter(
+    const verifiedCount = verificationQueueOrders.filter(
       (o) => o.mediatorVerification.status === 'verified',
     ).length;
     let totalCommissionPaid = 0;
@@ -168,7 +178,7 @@ export function QueuePage() {
       },
       {
         label: 'Active Queue',
-        value: `${assignedOrders.length} orders`,
+        value: `${verificationQueueOrders.length} orders`,
         subtext: `${pendingCount} pending · ${verifiedCount} verified`,
         tone: 'neutral' as const,
         chipLabel: 'Live',
@@ -176,7 +186,7 @@ export function QueuePage() {
         icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
       },
     ];
-  }, [assignedOrders]);
+  }, [assignedOrders, verificationQueueOrders]);
 
   const handleConfirmRefund = async () => {
     if (!refundTarget) return;
@@ -425,10 +435,10 @@ export function QueuePage() {
                 </Card>
               ))}
             </div>
-          ) : assignedOrders.length === 0 ? (
+          ) : verificationQueueOrders.length === 0 ? (
             <EmptyState
-              title="No active orders assigned"
-              description={`Orders placed for users or assigned to ${currentMediator?.name ?? 'your account'} will appear here.`}
+              title="No active user orders in queue"
+              description="User-placed orders awaiting mediator verification will appear here. Orders you place go directly to Admin."
               action={{
                 label: 'Place Order for User',
                 onClick: () => setOrderSheetOpen(true),
@@ -439,13 +449,13 @@ export function QueuePage() {
               <Table
                 ariaLabel="Mediator assigned orders queue"
                 columns={columns}
-                rows={assignedOrders}
+                rows={verificationQueueOrders}
                 keyExtractor={(row) => row.id}
                 onRowClick={(row) => navigate(`/mediator/case/${row.id}`)}
               />
 
               <div className="sv-mobile-cards">
-                {assignedOrders.map((row) => {
+                {verificationQueueOrders.map((row) => {
                   const prod = productById[row.productId];
                   const escrow = deriveEscrowOrderState(row);
                   const customerLabel =

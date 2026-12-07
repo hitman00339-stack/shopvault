@@ -217,7 +217,7 @@ router.post(
         replacingOrderId?: string;
       };
 
-      const isMediatorOrder = req.user.role === 'mediator';
+      const isMediatorOrder = req.user.role.toLowerCase() === 'mediator';
       const productId = (body.productId ?? '').trim();
       const rawOrderId = (body.platformOrderId ?? body.orderId ?? '').trim();
       const userEmail = (body.userEmail ?? '').trim();
@@ -392,8 +392,12 @@ router.post(
           mediatorCommission: resolvedMediatorCommission,
           dealFee: resolvedDealFee,
           screenshotUrl,
-          status: 'pending',
-          verificationStatus: 'pending',
+          status: isMediatorOrder ? 'approved' : 'pending',
+          verificationStatus: isMediatorOrder ? 'verified' : 'pending',
+          verifiedAt: isMediatorOrder ? now : null,
+          verificationNote: isMediatorOrder
+            ? 'Auto-verified (placed by Mediator).'
+            : null,
           adminVerificationStatus: 'PENDING',
           payoutStatus: 'PENDING',
           refundStatus: 'NONE',

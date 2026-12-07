@@ -12,17 +12,14 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
-export function isWithinEveningCallWindowIST(_date = new Date()): boolean {
-  // TEMPORARY: bypassed 18:00-22:00 IST window for live Admin call testing.
-  // Restore:
-  // const istHourStr = new Intl.DateTimeFormat('en-US', {
-  //   timeZone: 'Asia/Kolkata',
-  //   hour: 'numeric',
-  //   hour12: false,
-  // }).format(_date);
-  // const istHour = Number(istHourStr) % 24;
-  // return istHour >= 18 && istHour <= 22;
-  return true;
+export function isWithinEveningCallWindowIST(date = new Date()): boolean {
+  const istHourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(date);
+  const istHour = Number(istHourStr) % 24;
+  return istHour >= 18 && istHour < 22;
 }
 
 export async function notifyAdminForExchangeOrder(orderId: string): Promise<void> {
@@ -58,12 +55,14 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
     where: { id: order.id },
     data: {
       adminNotifiedAt: new Date(),
-      pendingAdminCall: false,
+      pendingAdminCall: !isWithinEveningCallWindowIST(),
     },
   });
 
   const tasks: Array<Promise<unknown>> = [];
-  if (adminPhone) {
+  if (!isWithinEveningCallWindowIST()) {
+    console.log('Outside 6 PM - 10 PM IST window, skipping call.');
+  } else if (adminPhone) {
     tasks.push(
       triggerAdminExchangeAlertCall(adminPhone, {
         orderId: order.id,

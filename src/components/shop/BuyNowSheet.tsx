@@ -722,12 +722,16 @@ export function BuyNowSheet({
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="sv-label font-semibold text-accent tabular-nums">
-                      {(activeProduct.dealModel ?? activeProduct.adminEarningType) ===
-                      'COMMISSION'
-                        ? activeDealFee > 0
-                          ? `Get ${formatINR(activeNetRefund)} Refund · Order ${formatINR(activeProduct.actualPrice)}`
-                          : `Get Full Refund · ${formatINR(activeProduct.actualPrice)}`
-                        : formatINR(activeProduct.offerPrice)}
+                      {formatINR(
+                        (activeProduct.dealModel ??
+                          activeProduct.adminEarningType) === 'COMMISSION'
+                          ? activeDealFee
+                          : Math.max(
+                              0,
+                              activeProduct.actualPrice -
+                                activeProduct.offerPrice,
+                            ),
+                      )}
                     </span>
                     <a
                       href={activeProduct.sourceUrl}
