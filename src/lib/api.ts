@@ -308,6 +308,7 @@ export async function verifySignupOtp(input: {
       body: JSON.stringify({
         email: input.email.trim(),
         otp: input.otp.trim(),
+        type: 'signup',
       }),
     },
   );
@@ -341,16 +342,26 @@ export async function sendOtp(input: {
 export async function verifyOtp(input: {
   email: string;
   otp: string;
+  type?: 'login' | 'reset';
 }): Promise<AuthSession> {
-  const data = await apiClient<AuthResponse>('/api/auth/verify-otp', {
-    method: 'POST',
-    body: JSON.stringify({
-      email: input.email.trim(),
-      otp: input.otp.trim(),
-    }),
-  });
-  setAuthToken(data.token);
-  saveSession(data.user);
+  const data = await apiClient<AuthResponse & { token: string | null }>(
+    '/api/auth/verify-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: input.email.trim(),
+        otp: input.otp.trim(),
+        ...(input.type ? { type: input.type } : {}),
+      }),
+    },
+  );
+  if (input.type !== 'reset') {
+    if (!data.token) {
+      throw new Error('Account signup incomplete. Please complete registration first.');
+    }
+    setAuthToken(data.token);
+    saveSession(data.user);
+  }
   return data.user;
 }
 

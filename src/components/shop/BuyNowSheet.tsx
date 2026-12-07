@@ -38,6 +38,8 @@ import {
   submitOrder,
   trackAbandonedCart,
 } from '../../lib/api';
+import { getAuthToken } from '../../lib/apiClient';
+import { queryClient, queryKeys } from '../../lib/queryClient';
 import { getCommissionRefundDisplay } from '../../lib/utils';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
@@ -241,13 +243,19 @@ export function BuyNowSheet({
       trackedCartKeyRef.current = '';
       return;
     }
-    if (!activeProduct || !session || isMediator || session.role === 'admin') {
+    if (!activeProduct || !getAuthToken()) {
       return;
     }
     if (trackedCartKeyRef.current === activeProduct.id) return;
     trackedCartKeyRef.current = activeProduct.id;
-    void trackAbandonedCart(activeProduct.id).catch(() => {});
-  }, [isOpen, activeProduct?.id, isMediator, session?.role]);
+    void trackAbandonedCart(activeProduct.id)
+      .then(() => {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.abandonedCarts,
+        });
+      })
+      .catch(() => {});
+  }, [isOpen, activeProduct?.id]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');

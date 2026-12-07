@@ -106,7 +106,7 @@ export function ForgotPasswordPage() {
     setWakeUpNotice(undefined);
     setSubmitting(true);
     try {
-      await verifyOtp({ email: email.trim(), otp: otp.trim() });
+      await verifyOtp({ email: email.trim(), otp: otp.trim(), type: 'reset' });
       setStep('password');
     } catch (err) {
       applyCaughtError(err, 'Invalid or expired OTP.');

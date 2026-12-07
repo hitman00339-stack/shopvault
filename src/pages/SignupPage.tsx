@@ -632,8 +632,8 @@ export function SignupPage() {
                   )}
                   <span className="sv-label text-ink-secondary truncate">
                     {role === 'MEDIATOR'
-                      ? 'Mediator account (Admin approval required after verification)'
-                      : 'Member account'}
+                      ? 'Details locked · Mediator (Admin approval required)'
+                      : 'Details locked · Verify OTP to activate'}
                   </span>
                 </div>
 

@@ -686,22 +686,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-12);
-  min-height: var(--topbar-height);
-  padding: var(--space-12) var(--space-24);
+  gap: var(--space-8);
+  min-height: var(--space-48);
+  padding: var(--space-8) var(--space-12);
   border-bottom: var(--hairline) solid var(--line);
-  transition: transform 240ms var(--ease-sheet);
-}
-
-.sv-mobile-topbar--hidden {
-  transform: translateY(-100%);
-  pointer-events: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sv-mobile-topbar {
-    transition: none;
-  }
 }
 
 .sv-icon-btn {
@@ -745,8 +733,8 @@
 .sv-main {
   flex: 1;
   min-width: 0;
-  padding: var(--space-12) var(--space-16);
-  padding-bottom: calc(var(--bottom-bar-height) + var(--space-24) + env(safe-area-inset-bottom));
+  padding: var(--space-8) var(--space-12);
+  padding-bottom: calc(var(--bottom-bar-height) + var(--space-16) + env(safe-area-inset-bottom));
 }
 
 .sv-main-inner {

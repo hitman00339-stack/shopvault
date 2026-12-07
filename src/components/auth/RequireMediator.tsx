@@ -28,7 +28,7 @@ export function RequireMediator({ children }: RequireMediatorProps) {
           <EmptyState
             title={
               isMediator
-                ? 'Your account is pending approval by an Admin.'
+                ? 'Your application is pending Admin approval.'
                 : 'Mediator sign-in required.'
             }
             description={

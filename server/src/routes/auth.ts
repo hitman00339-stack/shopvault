@@ -180,13 +180,15 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
 
 router.post('/verify-otp', async (req, res: Response): Promise<void> => {
   try {
-    const { email, otp } = req.body as {
+    const { email, otp, type } = req.body as {
       email?: string;
       otp?: string;
+      type?: 'signup' | 'login' | 'reset';
     };
 
     const cleanEmail = (email ?? '').trim().toLowerCase();
     const cleanOtp = (otp ?? '').trim();
+    const flowType = type === 'signup' ? 'signup' : type === 'reset' ? 'reset' : 'login';
 
     if (!cleanEmail || !cleanOtp) {
       res.status(400).json({ error: 'Email and 6-digit OTP code are required.' });
@@ -218,15 +220,26 @@ router.post('/verify-otp', async (req, res: Response): Promise<void> => {
       },
     });
 
-    const token = signToken({
-      userId: updated.id,
-      email: updated.email,
-      name: updated.name,
-      role: updated.role as 'user' | 'mediator' | 'admin',
-      mediatorStatus: updated.mediatorStatus,
-    });
+    if (flowType === 'login' && !updated.password) {
+      res.status(403).json({
+        error: 'Account signup is incomplete. Please complete registration first.',
+      });
+      return;
+    }
+
+    const token =
+      flowType === 'signup' || flowType === 'reset' || !updated.password
+        ? null
+        : signToken({
+            userId: updated.id,
+            email: updated.email,
+            name: updated.name,
+            role: updated.role as 'user' | 'mediator' | 'admin',
+            mediatorStatus: updated.mediatorStatus,
+          });
 
     res.json({
+      verified: true,
       token,
       verificationToken: signSignupVerificationToken(updated.email),
       user: formatUserResponse(updated),
@@ -284,7 +297,6 @@ router.post('/set-password', async (req, res: Response): Promise<void> => {
 
     res.json({
       token,
-      verificationToken: signSignupVerificationToken(updated.email),
       user: formatUserResponse(updated),
     });
   } catch (err) {
@@ -325,6 +337,13 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
     }
     if (rawPassword.length < 6) {
       res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    if (!verificationToken && !cleanOtp) {
+      res.status(403).json({
+        error: 'OTP token is required to create an account.',
+      });
       return;
     }
 
@@ -413,6 +432,13 @@ router.post('/login', async (req, res: Response): Promise<void> => {
       return;
     }
 
+    if (!user.isVerified) {
+      res.status(403).json({
+        error: 'Account not verified. Please complete OTP verification first.',
+      });
+      return;
+    }
+
     if (!user.password) {
       res.status(401).json({
         error: 'Password not set yet. Sign in with OTP to continue.',
@@ -462,6 +488,13 @@ router.post('/login-password', async (req, res: Response): Promise<void> => {
     const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (!user) {
       res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    if (!user.isVerified) {
+      res.status(403).json({
+        error: 'Account not verified. Please complete OTP verification first.',
+      });
       return;
     }
 

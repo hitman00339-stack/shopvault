@@ -135,6 +135,17 @@ export function UsersPage() {
       setMediators((prev) =>
         prev.map((m) => (m.id === updated.id ? updated : m)),
       );
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === med.id
+            ? {
+                ...u,
+                role: decision === 'approved' ? 'Mediator' : u.role,
+                status: decision === 'approved' ? 'Active' : 'Suspended',
+              }
+            : u,
+        ),
+      );
       setToast(
         decision === 'approved'
           ? `${med.name} approved as Mediator.`

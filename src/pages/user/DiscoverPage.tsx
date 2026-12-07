@@ -355,11 +355,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   return (
     <AppShell variant="user" title="Available Deals">
       <div className="sv-mesh-bg" aria-hidden="true" />
-      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-3">
+      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-2 sm:gap-3">
         {/* Top Row: Category Pills + Compact Search/Filter/View Controls */}
         <section
           aria-label="Category filters and search"
-          className="flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+          className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3"
         >
           <div
             role="group"
@@ -479,8 +479,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             }}
           />
         ) : (
-          <div className="sv-content-crossfade flex flex-col gap-6">
-            <section aria-label="Shop catalog" className="flex flex-col gap-3">
+          <div className="sv-content-crossfade flex flex-col gap-4 sm:gap-6">
+            <section aria-label="Shop catalog" className="flex flex-col gap-2 sm:gap-3">
               {(hasActiveFilter ||
                 selectedCategory !== 'ALL' ||
                 activeCategory !== 'All' ||
