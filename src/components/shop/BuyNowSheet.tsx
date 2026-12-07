@@ -32,6 +32,7 @@ import {
   fetchCurrentUser,
   fetchMediatorCommissionLookup,
   fetchMediators,
+  fetchProductCheckoutFee,
   formatINR,
   loadSession,
   submitOrder,
@@ -189,6 +190,7 @@ export function BuyNowSheet({
   const [selectedMediatorCommission, setSelectedMediatorCommission] =
     useState(0);
   const [resolvedCommissionKey, setResolvedCommissionKey] = useState('');
+  const [checkoutProcessingFee, setCheckoutProcessingFee] = useState(0);
 
   const [touched, setTouched] = useState<TouchedState>(INITIAL_TOUCHED);
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -259,6 +261,7 @@ export function BuyNowSheet({
     setMediatorName(isMediator && session?.name ? session.name : '');
     setSelectedMediatorCommission(0);
     setResolvedCommissionKey('');
+    setCheckoutProcessingFee(0);
     setScreenshotUrl('');
     setScreenshotFile(null);
     setScreenshotName('');
@@ -281,6 +284,37 @@ export function BuyNowSheet({
     }, 1000);
     return () => window.clearInterval(interval);
   }, [isOpen, product]);
+
+  useEffect(() => {
+    const isCommissionDeal =
+      (activeProduct?.dealModel ?? activeProduct?.adminEarningType) ===
+      'COMMISSION';
+    if (!isOpen || !activeProduct?.id || !isCommissionDeal) {
+      setCheckoutProcessingFee(0);
+      return;
+    }
+    if (typeof activeProduct.dealFee === 'number') {
+      setCheckoutProcessingFee(Math.max(0, activeProduct.dealFee));
+      return;
+    }
+    let active = true;
+    fetchProductCheckoutFee(activeProduct.id)
+      .then((fee) => {
+        if (active) setCheckoutProcessingFee(fee);
+      })
+      .catch(() => {
+        if (active) setCheckoutProcessingFee(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    isOpen,
+    activeProduct?.id,
+    activeProduct?.dealModel,
+    activeProduct?.adminEarningType,
+    activeProduct?.dealFee,
+  ]);
 
   useEffect(() => {
     if (!isOpen || !activeProduct?.id || !mediatorName.trim()) {
@@ -405,6 +439,11 @@ export function BuyNowSheet({
     mediatorValid &&
     screenshotValid;
 
+  const activeDealFee =
+    (activeProduct?.dealModel ?? activeProduct?.adminEarningType) === 'COMMISSION'
+      ? Math.max(0, activeProduct?.dealFee ?? checkoutProcessingFee)
+      : 0;
+
   const canSubmit = allFieldsValid && confirmed;
 
   const emailError =
@@ -504,6 +543,9 @@ export function BuyNowSheet({
         formData.append('mediatorId', matchedMediator.id);
       }
       formData.append('mediatorCommission', String(finalCommission));
+      if (activeDealFee > 0) {
+        formData.append('dealFee', String(activeDealFee));
+      }
 
       const record = await submitOrder(formData);
       setSubmittedOrder(record);
@@ -982,6 +1024,20 @@ export function BuyNowSheet({
             <DeadlineNotice
               countdown={formatRemainingHms(deadlineEpoch - nowEpoch)}
             />
+
+            {activeDealFee > 0 && (
+              <div className="sv-deadline-card flex items-start gap-3" role="note">
+                <Clock
+                  className="w-5 h-5 text-warning shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <p className="sv-label text-ink m-0">
+                  Note: A Deal Processing Fee of ₹
+                  {activeDealFee.toLocaleString('en-IN')} applies to this order.
+                  This will be deducted from your final payout.
+                </p>
+              </div>
+            )}
 
             {/* Full-width Primary Submit CTA */}
             {submitError && (

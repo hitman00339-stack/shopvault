@@ -322,7 +322,9 @@ router.post(
         productMeta?.dealModel === 'COMMISSION'
           ? Math.max(
               0,
-              body.dealFee !== undefined && Number.isFinite(bodyDealFeeRaw)
+              req.user.role === 'admin' &&
+                body.dealFee !== undefined &&
+                Number.isFinite(bodyDealFeeRaw)
                 ? bodyDealFeeRaw
                 : productMeta.dealFee ?? 0,
             )

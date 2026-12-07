@@ -462,6 +462,22 @@ export async function fetchProducts(): Promise<Product[]> {
   return apiClient<Product[]>('/api/products');
 }
 
+export async function fetchProductCheckoutFee(
+  productId: string,
+): Promise<number> {
+  if (!getAuthToken() || !productId) return 0;
+  try {
+    const res = await apiClient<{ processingFee?: number }>(
+      `/api/products/${encodeURIComponent(productId)}/checkout-fee`,
+    );
+    return typeof res?.processingFee === 'number'
+      ? Math.max(0, res.processingFee)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function createProduct(
   product: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
 ): Promise<Product> {

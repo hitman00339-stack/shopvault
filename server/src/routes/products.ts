@@ -100,6 +100,30 @@ router.get('/', async (req, res: Response): Promise<void> => {
   }
 });
 
+router.get(
+  '/:id/checkout-fee',
+  authenticate,
+  async (req, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const product = await prisma.product.findUnique({
+        where: { id },
+        select: { dealModel: true, dealFee: true },
+      });
+      if (!product) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      const processingFee =
+        product.dealModel === 'COMMISSION' ? Math.max(0, product.dealFee ?? 0) : 0;
+      res.json({ processingFee });
+    } catch (err) {
+      console.error('Get checkout fee error:', err);
+      res.status(500).json({ error: 'Failed to load checkout notice.' });
+    }
+  },
+);
+
 router.get('/:id', async (req, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
