@@ -31,7 +31,7 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '6mb' }));
 app.use('/uploads', express.static(uploadsDir));
 
 // Health Check (Crucial for debugging)
@@ -54,10 +54,41 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/commissions', commissionsRouter);
 app.use('/api/cron', cronRouter);
 
-// Catch-all 404 handler (MUST BE THE VERY LAST MIDDLEWARE)
+// Catch-all 404 handler (before global error handler)
 app.use((req, res) => {
   console.log(`404 Hit: ${req.method} ${req.url}`);
   res.status(404).json({ error: 'Route not found', path: req.url });
+});
+
+// Global error handler (MUST BE THE VERY LAST MIDDLEWARE)
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction,
+  ) => {
+    console.error('Unhandled API error:', err);
+    if (res.headersSent) return;
+    const status =
+      typeof err === 'object' && err !== null
+        ? 'status' in err && typeof (err as { status: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 'code' in err &&
+              (err as { code?: unknown }).code === 'LIMIT_FILE_SIZE'
+            ? 413
+            : 500
+        : 500;
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Internal server error.';
+    res.status(status).json({ error: message });
+  },
+);
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
 });
 
 // Port binding for Render

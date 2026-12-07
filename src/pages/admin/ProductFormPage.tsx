@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
-import { Button, Card, Input } from '../../components/ui';
+import { Button, Card, Input, Toast } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
@@ -21,7 +21,7 @@ import {
   updateProduct,
 } from '../../lib/api';
 
-const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 
 const DEAL_TYPES: { id: ProductDealType; label: string; caption: string }[] = [
   { id: 'review', label: 'Review', caption: 'Detailed review required' },
@@ -71,6 +71,10 @@ export function ProductFormPage() {
   const [dealEndsAt, setDealEndsAt] = useState('');
   const [isVisible, setIsVisible] = useState(true);
   const [submitted, setSubmitted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | undefined>();
+  const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('danger');
 
   useEffect(() => {
     let active = true;
@@ -210,7 +214,11 @@ export function ProductFormPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > MAX_IMAGE_BYTES) {
-      setImageError('Image exceeds 2MB limit. Choose a smaller file.');
+      const oversizeMsg = 'Image is too large. Please select an image under 3MB.';
+      setImageError(oversizeMsg);
+      setToastTone('danger');
+      setToast(oversizeMsg);
+      e.target.value = '';
       return;
     }
     setImageError(undefined);
@@ -225,7 +233,9 @@ export function ProductFormPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setSubmitted(true);
+    setSubmitError(undefined);
 
     const hasName = name.trim().length > 0 && name.length <= 200;
     const hasPrices =
@@ -291,6 +301,7 @@ export function ProductFormPage() {
       adminEarningType: dealModel,
     };
 
+    setSaving(true);
     try {
       if (isEdit && id) {
         await updateProduct(id, payload);
@@ -301,9 +312,17 @@ export function ProductFormPage() {
         state: { toast: isEdit ? 'Product updated.' : 'Product added to shop.' },
       });
     } catch (err) {
-      setImageError(
-        err instanceof Error ? err.message : 'Failed to save product.',
+      const detail =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save product. Please check your connection and try again.';
+      setSubmitError(detail);
+      setToastTone('danger');
+      setToast(
+        'Failed to save product. Please check your connection and try again.',
       );
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -376,7 +395,7 @@ export function ProductFormPage() {
           >
             {/* Image Upload */}
             <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Product image (max 2MB)</span>
+              <span className="sv-label text-ink">Product image (max 3MB)</span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -413,7 +432,7 @@ export function ProductFormPage() {
                   <ImagePlus className="w-6 h-6 text-ink-secondary" aria-hidden="true" />
                   <span className="sv-label text-ink">Add image</span>
                   <span className="sv-micro text-ink-tertiary">
-                    PNG, JPG or WebP up to 2MB
+                    PNG, JPG or WebP up to 3MB
                   </span>
                 </Card>
               )}
@@ -805,14 +824,27 @@ export function ProductFormPage() {
               )}
             </div>
 
+            {submitError && (
+              <span className="sv-label text-danger" role="alert">
+                {submitError}
+              </span>
+            )}
+
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-              <Button type="submit" variant="primary" size="lg">
-                Save Product
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                loading={saving}
+                disabled={saving}
+              >
+                {saving ? 'Saving...' : 'Save Product'}
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="lg"
+                disabled={saving}
                 onClick={() => navigate('/admin/products')}
               >
                 Cancel
@@ -834,6 +866,13 @@ export function ProductFormPage() {
           </aside>
         </div>
       </div>
+
+      <Toast
+        message={toast}
+        tone={toastTone}
+        durationMs={4000}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

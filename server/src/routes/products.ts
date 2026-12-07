@@ -24,6 +24,19 @@ function isAdminRequest(req: Request): boolean {
   }
 }
 
+const MAX_PRODUCT_IMAGE_BYTES = 3 * 1024 * 1024;
+
+function isImageDataUriTooLarge(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('data:')) return false;
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx === -1) return false;
+  const base64Body = trimmed.slice(commaIdx + 1);
+  const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
+  return estimatedBytes > MAX_PRODUCT_IMAGE_BYTES;
+}
+
 function parseDealEndsAt(raw: unknown): Date | null {
   if (raw === null || raw === undefined || raw === '') return null;
   if (typeof raw !== 'string') return null;
@@ -234,6 +247,13 @@ router.post(
         return;
       }
 
+      if (isImageDataUriTooLarge(body.imageUrl)) {
+        res.status(413).json({
+          error: 'Image is too large. Please select an image under 3MB.',
+        });
+        return;
+      }
+
       const available = Number(body.available ?? 0);
       const actualPrice = Number(body.actualPrice ?? 0);
       const offerPrice = Number(body.offerPrice ?? 0);
@@ -353,6 +373,13 @@ router.put(
         body.dealCategory === 'EMPTY_BOX'
           ? body.dealCategory
           : undefined;
+
+      if (isImageDataUriTooLarge(body.imageUrl)) {
+        res.status(413).json({
+          error: 'Image is too large. Please select an image under 3MB.',
+        });
+        return;
+      }
 
       const updated = await prisma.product.update({
         where: { id },

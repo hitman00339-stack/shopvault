@@ -72,21 +72,30 @@ export async function apiClient<T>(
   }
 
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+
   let response: Response;
   try {
     response = await fetch(url, {
       ...options,
       headers,
+      signal: controller.signal,
     });
   } catch (err) {
     if (
-      err instanceof TypeError ||
+      (err instanceof Error && err.name === 'AbortError') ||
       (err instanceof DOMException &&
         (err.name === 'AbortError' || err.name === 'TimeoutError'))
     ) {
+      throw new Error('Server took too long to respond. Please try again.');
+    }
+    if (err instanceof TypeError) {
       throw new ServerWakeUpError();
     }
     throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
 
   if (response.status === 204) {
