@@ -1,14 +1,16 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
-  IndianRupee,
-  MoreVertical,
-  Plus,
-  Wallet,
+  CheckCircle2,
+  ExternalLink,
+  Image as ImageIcon,
+  ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
-import { ProductCard } from '../../components/shop/ProductCard';
+import { OrderTrackingSearchBar, OrderTrackingSheet } from '../../components/shop/OrderTrackingSheet';
 import {
   BottomSheet,
   Button,
@@ -16,10 +18,9 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  Input,
   Skeleton,
-  Table,
   Toast,
-  type TableColumn,
 } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
@@ -30,22 +31,14 @@ import {
   deriveEscrowOrderState,
   fetchMediatorOrders,
   fetchMediatorProducts,
-  formatINR,
-  loadSession,
   requestOrderRefund,
   trackOrderById,
+  verifyOrder,
   type OrderTrackingResponse,
 } from '../../lib/api';
-import {
-  OrderTrackingSearchBar,
-  OrderTrackingSheet,
-} from '../../components/shop/OrderTrackingSheet';
-
-const BuyNowSheet = lazy(() =>
-  import('../../components/shop/BuyNowSheet').then((m) => ({
-    default: m.BuyNowSheet,
-  })),
-);
+import { useAuth } from '../../context/AuthContext';
+import { queryKeys } from '../../lib/queryClient';
+import { formatINR } from '../../lib/utils';
 
 const SubmitReviewSheet = lazy(() =>
   import('../../components/shop/SubmitReviewSheet').then((m) => ({
@@ -55,139 +48,133 @@ const SubmitReviewSheet = lazy(() =>
 
 export function QueuePage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user: currentMediator } = useAuth();
   const shouldReduceMotion = useReducedMotion();
-  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
+
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 12 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
-  const currentMediator = loadSession();
-  const [loading, setLoading] = useState(true);
-  const [orders, setOrders] = useState<OrderSubmission[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [selectedOrder, setSelectedOrder] = useState<OrderSubmission | null>(
+
+  const {
+    data: orders = [],
+    isLoading: ordersLoading,
+    isError: ordersError,
+    refetch: refetchOrders,
+  } = useQuery({
+    queryKey: queryKeys.mediatorOrders,
+    queryFn: fetchMediatorOrders,
+  });
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.mediatorProducts,
+    queryFn: fetchMediatorProducts,
+  });
+
+  const loading = ordersLoading || productsLoading;
+
+  const [queueFilter, setQueueFilter] = useState<'pending' | 'all'>('pending');
+  const [verifyTarget, setVerifyTarget] = useState<OrderSubmission | null>(
     null,
   );
-  const [orderSheetOpen, setOrderSheetOpen] = useState(false);
-  const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
-  const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
-  const [selectedCategory, setSelectedCategory] = useState<
-    'ALL' | 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX'
-  >('ALL');
-  const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [verifyNote, setVerifyNote] = useState('');
+  const [verifying, setVerifying] = useState(false);
+
+  const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(
+    null,
+  );
+  const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(
+    null,
+  );
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingResult, setTrackingResult] =
     useState<OrderTrackingResponse | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
-  useEffect(() => {
-    let active = true;
-    const syncMediatorData = () => {
-      Promise.all([
-        fetchMediatorOrders().catch(() => []),
-        fetchMediatorProducts().catch(() => []),
-      ]).then(([ords, prods]) => {
-        if (!active) return;
-        setOrders(ords);
-        setProducts(prods);
-        setLoading(false);
-      });
-    };
+  const productById = useMemo(
+    () =>
+      products.reduce<Record<string, Product>>((acc, p) => {
+        acc[p.id] = p;
+        return acc;
+      }, {}),
+    [products],
+  );
 
-    syncMediatorData();
-    window.addEventListener('focus', syncMediatorData);
-    return () => {
-      active = false;
-      window.removeEventListener('focus', syncMediatorData);
-    };
-  }, []);
-
-  const productById = useMemo(() => {
-    return products.reduce<Record<string, Product>>((acc, p) => {
-      acc[p.id] = p;
-      return acc;
-    }, {});
-  }, [products]);
-
-  const discoverableProducts = useMemo(() => {
-    return products.filter((p) => {
-      if (p.status === 'paused') return false;
-      if (
-        selectedCategory !== 'ALL' &&
-        (p.dealCategory ?? 'STANDARD') !== selectedCategory
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [products, selectedCategory]);
-
-  const assignedOrders = useMemo(() => {
+  // Strictly ONLY User-placed orders assigned to this Mediator (never Mediator self-placed orders)
+  const verificationQueueOrders = useMemo(() => {
     if (!currentMediator) return [];
+    const cleanName = currentMediator.name.trim().toLowerCase();
     return orders.filter(
       (o) =>
-        o.userId === currentMediator.id ||
-        o.mediatorName.trim().toLowerCase() ===
-          currentMediator.name.trim().toLowerCase(),
+        (o.createdByRole ?? 'user').toLowerCase() !== 'mediator' &&
+        o.userId !== currentMediator.id &&
+        o.mediatorName.trim().toLowerCase() === cleanName,
     );
   }, [orders, currentMediator]);
 
-  // Verification Queue shows only orders placed by Users (not Mediator self-placed orders).
-  const verificationQueueOrders = useMemo(() => {
-    if (!currentMediator) return [];
-    return assignedOrders.filter(
-      (o) =>
-        (o.createdByRole ?? 'user').toLowerCase() !== 'mediator' &&
-        o.userId !== currentMediator.id,
-    );
-  }, [assignedOrders, currentMediator]);
-
-  const cardHover = shouldReduceMotion ? undefined : { scale: 1.02, y: -2 };
-  const currentHour = new Date().getHours();
-  const timeGreeting =
-    currentHour < 12
-      ? 'Good morning'
-      : currentHour < 17
-        ? 'Good afternoon'
-        : 'Good evening';
-  const mediatorFirstName =
-    currentMediator?.name?.trim().split(/\s+/)[0] || 'Mediator';
-
-  const summary = useMemo(() => {
-    const pendingCount = verificationQueueOrders.filter(
+  const displayedOrders = useMemo(() => {
+    if (queueFilter === 'all') return verificationQueueOrders;
+    return verificationQueueOrders.filter(
       (o) => o.mediatorVerification.status === 'pending',
-    ).length;
-    const verifiedCount = verificationQueueOrders.filter(
-      (o) => o.mediatorVerification.status === 'verified',
-    ).length;
-    let totalCommissionPaid = 0;
-    let pendingCommission = 0;
+    );
+  }, [verificationQueueOrders, queueFilter]);
 
-    for (const o of assignedOrders) {
-      const commission = o.mediatorCommission ?? 0;
-      const isPaid =
-        o.mediatorPayoutStatus === 'PAID' ||
-        o.payoutStatus === 'COMMISSION_PAID';
-      if (isPaid) {
-        totalCommissionPaid += commission;
-      } else {
-        pendingCommission += commission;
-      }
+  const pendingCount = useMemo(
+    () =>
+      verificationQueueOrders.filter(
+        (o) => o.mediatorVerification.status === 'pending',
+      ).length,
+    [verificationQueueOrders],
+  );
+
+  const openVerifySheet = (order: OrderSubmission) => {
+    setVerifyTarget(order);
+    setVerifyNote(order.mediatorVerification.note ?? '');
+  };
+
+  const handleVerifyDecision = async (decision: 'verified' | 'rejected') => {
+    if (!verifyTarget || verifying) return;
+    setVerifying(true);
+    try {
+      const updated = await verifyOrder(
+        verifyTarget.id,
+        decision,
+        verifyNote.trim() || undefined,
+      );
+      queryClient.setQueryData<OrderSubmission[]>(
+        queryKeys.mediatorOrders,
+        (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
+      );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.mediatorOrders,
+      });
+      setToastTone('success');
+      setToast(
+        decision === 'verified'
+          ? `Order #${verifyTarget.orderId || verifyTarget.id.slice(-6)} verified cleanly.`
+          : `Order #${verifyTarget.orderId || verifyTarget.id.slice(-6)} marked rejected.`,
+      );
+      setVerifyTarget(null);
+      setVerifyNote('');
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update order verification status.',
+      );
+    } finally {
+      setVerifying(false);
     }
-
-    return {
-      totalCommissionPaid,
-      pendingCommission,
-      verifiedCount,
-      pendingCount,
-      activeCount: verificationQueueOrders.length,
-    };
-  }, [assignedOrders, verificationQueueOrders]);
+  };
 
   const handleConfirmRefund = async () => {
     if (!refundTarget) return;
     try {
       const updated = await requestOrderRefund(refundTarget.id);
-      setOrders((prev) =>
-        prev.map((o) => (o.id === updated.id ? updated : o)),
+      queryClient.setQueryData<OrderSubmission[]>(
+        queryKeys.mediatorOrders,
+        (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
       );
       setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
@@ -212,595 +199,332 @@ export function QueuePage() {
     }
   };
 
-  const columns: TableColumn<OrderSubmission>[] = [
-    {
-      key: 'orderId',
-      header: 'Order ID',
-      align: 'left',
-      render: (row) => (
-        <div className="flex flex-col min-w-0">
-          <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
-            #{row.orderId || row.id.slice(-6)}
-          </span>
-          <span className="sv-micro text-ink-secondary tabular-nums">
-            {row.orderDate}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'user',
-      header: 'User',
-      align: 'left',
-      render: (row) => (
-        <div className="flex flex-col min-w-0">
-          <span className="sv-body font-medium text-ink truncate max-w-44">
-            {row.forUserName || row.reviewerProfileName || 'Shopper'}
-          </span>
-          <span className="sv-micro text-ink-secondary">
-            {row.dealType === 'rating' ? 'Rating' : 'Review'}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'product',
-      header: 'Product',
-      align: 'left',
-      render: (row) => {
-        const prod = productById[row.productId];
-        return (
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="sv-ledger-thumb">
-              <img
-                src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                alt={prod?.name ?? 'Product'}
-                loading="lazy"
-                decoding="async"
-              />
+  return (
+    <AppShell variant="mediator" title="Verify Queue">
+      <div className="flex flex-col gap-3 pb-20 md:pb-8">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="sv-h2 text-ink truncate">Verification Queue</h1>
+              <Chip tone={pendingCount > 0 ? 'warning' : 'success'}>
+                {pendingCount} pending
+              </Chip>
             </div>
-            <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? 'Shop Product'}
+            <span className="sv-label text-ink-secondary">
+              Review user-submitted order screenshots and approve or reject quickly.
             </span>
           </div>
-        );
-      },
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      align: 'left',
-      render: (row) => {
-        const escrow = deriveEscrowOrderState(row);
-        return <Chip tone={escrow.tone}>{escrow.label}</Chip>;
-      },
-    },
-    {
-      key: 'commission',
-      header: 'Commission',
-      align: 'right',
-      render: (row) => {
-        const commission = row.mediatorCommission ?? 0;
-        const isPaid =
-          row.mediatorPayoutStatus === 'PAID' ||
-          row.payoutStatus === 'COMMISSION_PAID';
-        return (
-          <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
-            <span className="sv-body font-bold text-accent tabular-nums">
-              {formatINR(commission)}
-            </span>
-            <Chip tone={isPaid ? 'success' : 'warning'}>
-              {isPaid ? 'Paid' : 'Pending'}
-            </Chip>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'action',
-      header: 'Action',
-      align: 'right',
-      render: (row) => {
-        const escrow = deriveEscrowOrderState(row);
-        return (
+
           <div
-            className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap"
-            onClick={(e) => e.stopPropagation()}
+            role="group"
+            aria-label="Queue status filter"
+            className="flex items-center gap-1.5"
           >
-            {escrow.canSubmitReview && (
-              <Button
-                variant="primary"
-                size="sm"
-                className="shrink-0"
-                onClick={() => setReviewTarget(row)}
-              >
-                Submit Review
-              </Button>
-            )}
-            {escrow.canRequestRefund && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="shrink-0"
-                onClick={() => setRefundTarget(row)}
-              >
-                Request Refund
-              </Button>
-            )}
             <Button
-              variant={
-                row.mediatorVerification.status === 'pending'
-                  ? 'primary'
-                  : 'ghost'
-              }
+              type="button"
+              variant={queueFilter === 'pending' ? 'primary' : 'secondary'}
               size="sm"
-              className="shrink-0"
-              onClick={() => navigate(`/mediator/case/${row.id}`)}
+              onClick={() => setQueueFilter('pending')}
             >
-              {row.mediatorVerification.status === 'pending'
-                ? 'Verify Order'
-                : 'Inspect'}
+              Awaiting Verify ({pendingCount})
+            </Button>
+            <Button
+              type="button"
+              variant={queueFilter === 'all' ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setQueueFilter('all')}
+            >
+              All User Orders ({verificationQueueOrders.length})
             </Button>
           </div>
-        );
-      },
-    },
-  ];
-
-  return (
-    <AppShell variant="mediator" title="Commissions & Queue">
-      <div className="flex flex-col gap-4 pb-20 md:pb-8">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="sv-h1 font-bold text-ink truncate">
-              {timeGreeting}, {mediatorFirstName}!
-            </h1>
-            <Chip tone="neutral" className="hidden sm:inline-flex">
-              {summary.activeCount} in queue
-            </Chip>
-          </div>
-
-          <Button
-            variant="primary"
-            size="md"
-            className="hidden md:inline-flex rounded-full sv-btn-lift shrink-0"
-            leftIcon={<Plus className="w-4 h-4" />}
-            onClick={() => setOrderSheetOpen(true)}
-          >
-            Place Order for User
-          </Button>
         </header>
-
-        {/* Premium 2-Card Commission Summary Row */}
-        {loading ? (
-          <section
-            aria-busy="true"
-            aria-label="Loading mediator commission summary"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-          >
-            {[0, 1].map((idx) => (
-              <Card key={idx} className="rounded-2xl p-5 flex flex-col gap-3">
-                <Skeleton variant="pill" />
-                <Skeleton variant="heading" />
-                <Skeleton variant="text" />
-              </Card>
-            ))}
-          </section>
-        ) : (
-          <section
-            aria-label="Mediator commission summary"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-stretch"
-          >
-            <motion.div
-              initial={fadeUpInitial}
-              animate={fadeUpAnimate}
-              whileHover={cardHover}
-              transition={{ duration: 0.3, delay: 0.05 }}
-              className="sv-earnings-card"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <span className="sv-earnings-icon">
-                  <IndianRupee className="w-6 h-6" aria-hidden="true" />
-                </span>
-                <span className="sv-earnings-pill">Paid</span>
-              </div>
-              <div className="flex flex-col gap-1">
-                <span className="sv-micro opacity-85">TOTAL COMMISSION EARNED</span>
-                <div className="flex items-baseline justify-between gap-2 flex-wrap">
-                  <span className="sv-display tabular-nums">
-                    {formatINR(summary.totalCommissionPaid)}
-                  </span>
-                  <span className="sv-micro opacity-80 tabular-nums">
-                    {summary.verifiedCount} verified orders
-                  </span>
-                </div>
-              </div>
-            </motion.div>
-
-            <motion.div
-              initial={fadeUpInitial}
-              animate={fadeUpAnimate}
-              whileHover={cardHover}
-              transition={{ duration: 0.3, delay: 0.12 }}
-              className="flex"
-            >
-              <Card className="w-full sv-dashboard-card flex flex-col justify-between gap-4">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="sv-kpi-icon-badge sv-kpi-icon-badge--warning">
-                    <Wallet className="w-5 h-5" aria-hidden="true" />
-                  </span>
-                  <Chip tone="warning">Pending</Chip>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <span className="sv-micro text-ink-secondary">
-                    PENDING COMMISSION
-                  </span>
-                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
-                    <span className="sv-h1 font-bold text-ink tabular-nums">
-                      {formatINR(summary.pendingCommission)}
-                    </span>
-                    <span className="sv-micro text-ink-secondary tabular-nums">
-                      {summary.pendingCount} awaiting verification · {summary.activeCount} active
-                    </span>
-                  </div>
-                </div>
-              </Card>
-            </motion.div>
-          </section>
-        )}
-
-        {/* Assigned Orders Desktop Table & Mobile Stacked Cards */}
-        <motion.section
-          initial={fadeUpInitial}
-          animate={fadeUpAnimate}
-          transition={{ duration: 0.4, delay: 0.35 }}
-          aria-label="Assigned verification queue"
-        >
-          {loading ? (
-            <div
-              className="grid grid-cols-1 md:grid-cols-2 gap-4"
-              aria-busy="true"
-              aria-label="Loading verification queue"
-            >
-              {[0, 1, 2, 3].map((idx) => (
-                <Card key={idx} className="flex flex-col gap-3">
-                  <Skeleton variant="heading" />
-                  <Skeleton variant="text" />
-                  <Skeleton variant="pill" />
-                </Card>
-              ))}
-            </div>
-          ) : verificationQueueOrders.length === 0 ? (
-            <EmptyState
-              title="No active user orders in queue"
-              description="User-placed orders awaiting mediator verification will appear here. Orders you place go directly to Admin."
-              action={{
-                label: 'Place Order for User',
-                onClick: () => setOrderSheetOpen(true),
-              }}
-            />
-          ) : (
-            <>
-              <Table
-                ariaLabel="Mediator assigned orders queue"
-                columns={columns}
-                rows={verificationQueueOrders}
-                keyExtractor={(row) => row.id}
-                onRowClick={(row) => navigate(`/mediator/case/${row.id}`)}
-              />
-
-              <div className="sv-mobile-cards">
-                {verificationQueueOrders.map((row) => {
-                  const prod = productById[row.productId];
-                  const escrow = deriveEscrowOrderState(row);
-                  const customerLabel =
-                    row.forUserName || row.reviewerProfileName || 'Shopper';
-                  return (
-                    <Card key={row.id} className="flex flex-col gap-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <div className="sv-table-thumb">
-                            <img
-                              src={row.finalReviewScreenshotUrl || row.screenshotUrl}
-                              alt={`Order ${row.orderId || row.id} screenshot`}
-                              loading="lazy"
-                              decoding="async"
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="sv-micro text-ink-secondary">
-                                #{row.orderId || row.id.slice(-6)}
-                              </span>
-                              <Chip tone={escrow.tone}>{escrow.label}</Chip>
-                            </div>
-                            <h2 className="sv-h2 text-ink">
-                              {prod?.name ?? 'Shop Product'}
-                            </h2>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="sv-icon-btn shrink-0"
-                          aria-label={`Actions for order ${row.orderId || row.id}`}
-                          onClick={() => setSelectedOrder(row)}
-                        >
-                          <MoreVertical className="w-5 h-5" aria-hidden="true" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-ink-secondary sv-label">
-                        <span className="truncate">
-                          {customerLabel} · {row.orderDate}
-                        </span>
-                        <span className="text-ink-secondary shrink-0 tabular-nums">
-                          Order Amount: {formatINR(row.orderAmount)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                        <span className="sv-label font-bold text-accent tabular-nums">
-                          Your Commission: {formatINR(row.mediatorCommission ?? 0)}
-                        </span>
-                        <Chip
-                          tone={
-                            row.mediatorPayoutStatus === 'PAID' ||
-                            row.payoutStatus === 'COMMISSION_PAID'
-                              ? 'success'
-                              : 'warning'
-                          }
-                        >
-                          {row.mediatorPayoutStatus === 'PAID' ||
-                          row.payoutStatus === 'COMMISSION_PAID'
-                            ? 'Commission Paid'
-                            : 'Commission Pending'}
-                        </Chip>
-                      </div>
-
-                      <div className="flex flex-wrap gap-2">
-                        {escrow.canSubmitReview && (
-                          <Button
-                            variant="primary"
-                            fullWidth
-                            onClick={() => setReviewTarget(row)}
-                          >
-                            Submit Review
-                          </Button>
-                        )}
-                        {escrow.canRequestRefund && (
-                          <Button
-                            variant="ghost"
-                            fullWidth
-                            onClick={() => setRefundTarget(row)}
-                          >
-                            Request Refund
-                          </Button>
-                        )}
-                        <Button
-                          variant={
-                            row.mediatorVerification.status === 'pending'
-                              ? 'primary'
-                              : 'secondary'
-                          }
-                          fullWidth
-                          onClick={() => navigate(`/mediator/case/${row.id}`)}
-                        >
-                          {row.mediatorVerification.status === 'pending'
-                            ? 'Verify Order'
-                            : 'Inspect order'}
-                        </Button>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </motion.section>
 
         <OrderTrackingSearchBar
           loading={trackingLoading}
           onSearch={handleTrackOrder}
         />
 
-        {/* Mediator Drop Discovery Grid */}
-        <section aria-label="Unlock exclusive drops" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="sv-h2 text-ink">Available Drops</h2>
-              <Chip tone="neutral">{discoverableProducts.length} active</Chip>
-            </div>
-            <div
-              role="group"
-              aria-label="Filter deals by category"
-              className="sv-category-strip"
-            >
-              {(
-                [
-                  { id: 'ALL', label: 'All' },
-                  { id: 'STANDARD', label: 'Standard' },
-                  { id: 'EXCHANGE', label: 'Exchange Deals' },
-                  { id: 'EMPTY_BOX', label: 'Empty Boxes' },
-                ] as const
-              ).map((pill) => {
-                const active = selectedCategory === pill.id;
-                return (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => setSelectedCategory(pill.id)}
-                    aria-pressed={active}
-                    className={`sv-category-pill ${
-                      active ? 'sv-category-pill--active' : ''
-                    }`.trim()}
-                  >
-                    <span>{pill.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+        {loading ? (
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 gap-3"
+            aria-busy="true"
+            aria-label="Loading verification queue"
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <Card key={idx} className="p-4 flex flex-col gap-3">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
           </div>
+        ) : ordersError ? (
+          <EmptyState
+            title="Unable to load verification queue"
+            description="Could not load user orders assigned to you."
+            action={{
+              label: 'Retry',
+              onClick: () => void refetchOrders(),
+            }}
+          />
+        ) : displayedOrders.length === 0 ? (
+          <EmptyState
+            title={
+              queueFilter === 'pending'
+                ? 'All assigned user orders verified'
+                : 'No user orders assigned yet'
+            }
+            description={
+              queueFilter === 'pending'
+                ? 'Switch to All User Orders to inspect previously verified items, or place a new order in Shop Deals.'
+                : 'When users submit orders referencing your mediator name, they will appear here for verification.'
+            }
+            action={
+              queueFilter === 'pending' && verificationQueueOrders.length > 0
+                ? {
+                    label: 'View All User Orders',
+                    onClick: () => setQueueFilter('all'),
+                  }
+                : {
+                    label: 'Open Shop Deals',
+                    onClick: () => navigate('/mediator/shop'),
+                  }
+            }
+          />
+        ) : (
+          <motion.section
+            initial={fadeUpInitial}
+            animate={fadeUpAnimate}
+            transition={{ duration: 0.25 }}
+            aria-label="User orders awaiting verification"
+            className="grid grid-cols-1 md:grid-cols-2 gap-3"
+          >
+            {displayedOrders.map((row) => {
+              const prod = productById[row.productId];
+              const escrow = deriveEscrowOrderState(row);
+              const customerName =
+                row.forUserName || row.reviewerProfileName || 'Shopper';
+              const isPending = row.mediatorVerification.status === 'pending';
 
-          {discoverableProducts.length === 0 ? (
-            <EmptyState
-              title={
-                selectedCategory === 'EXCHANGE'
-                  ? 'No exchange deals'
-                  : selectedCategory === 'EMPTY_BOX'
-                    ? 'No empty box deals'
-                    : selectedCategory === 'STANDARD'
-                      ? 'No standard deals'
-                      : 'No matching drops'
-              }
-              description={
-                selectedCategory === 'EXCHANGE'
-                  ? 'No exchange deals available right now. Check back later.'
-                  : selectedCategory === 'EMPTY_BOX'
-                    ? 'No empty box deals available right now. Check back later.'
-                    : selectedCategory === 'STANDARD'
-                      ? 'No standard deals available right now. Check back later.'
-                      : 'No active deals match this category right now.'
-              }
-              action={{
-                label: 'Show All Drops',
-                onClick: () => setSelectedCategory('ALL'),
-              }}
-            />
-          ) : (
-            <motion.div
-              layout={!shouldReduceMotion}
-              className="sv-product-grid"
-            >
-              <AnimatePresence mode="popLayout">
-                {discoverableProducts.map((product) => (
-                  <motion.div
-                    key={product.id}
-                    layout={!shouldReduceMotion}
-                    initial={
-                      shouldReduceMotion
-                        ? { opacity: 0 }
-                        : { opacity: 0, y: 12, scale: 0.98 }
-                    }
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={
-                      shouldReduceMotion
-                        ? { opacity: 0 }
-                        : { opacity: 0, scale: 0.96 }
-                    }
-                    transition={{
-                      duration: 0.24,
-                      ease: [0.2, 0.8, 0.2, 1],
-                    }}
-                    className="flex"
-                  >
-                    <ProductCard
-                      product={product}
-                      mediatorCommission={product.commissionAmount ?? 0}
-                      onBuyNow={(selected) => {
-                        setBuyProduct(selected);
-                        setOrderSheetOpen(true);
-                      }}
-                      className="w-full"
-                    />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </motion.div>
-          )}
-        </section>
+              return (
+                <Card
+                  key={row.id}
+                  className="p-3 sm:p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <a
+                        href={row.screenshotUrl || DEFAULT_PRODUCT_IMAGE}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sv-table-thumb shrink-0"
+                        title="Open order screenshot"
+                      >
+                        <img
+                          src={row.screenshotUrl || prod?.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                          alt={`Order #${row.orderId || row.id.slice(-6)} screenshot`}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      </a>
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="sv-body font-semibold text-ink truncate">
+                            {customerName}
+                          </span>
+                          <Chip tone="neutral">
+                            #{row.orderId || row.id.slice(-6)}
+                          </Chip>
+                        </div>
+                        <span
+                          className="sv-label font-medium text-ink truncate"
+                          title={prod?.name}
+                        >
+                          {prod?.name ?? 'Shop Product'}
+                        </span>
+                        <span className="sv-micro text-ink-secondary tabular-nums">
+                          Date: {row.orderDate} · Order: {formatINR(row.orderAmount)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <Chip tone={escrow.tone}>{escrow.label}</Chip>
+                  </div>
+
+                  {/* Screenshot Quick Preview Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-sm bg-canvas border border-line">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ImageIcon
+                        className="w-4 h-4 text-ink-secondary shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="sv-label text-ink-secondary truncate">
+                        Order proof uploaded
+                      </span>
+                    </div>
+                    {row.screenshotUrl && (
+                      <a
+                        href={row.screenshotUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 sv-micro font-semibold text-accent no-underline"
+                      >
+                        <span>View Screenshot</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+
+                  {/* Commission & Primary Action */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line">
+                    <span className="sv-label font-bold text-accent tabular-nums">
+                      Your Commission: {formatINR(row.mediatorCommission ?? 0)}
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                      {escrow.canSubmitReview && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setReviewTarget(row)}
+                        >
+                          Submit Review
+                        </Button>
+                      )}
+                      <Button
+                        variant={isPending ? 'primary' : 'secondary'}
+                        size="sm"
+                        leftIcon={
+                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                        }
+                        onClick={() => openVerifySheet(row)}
+                        className="w-full sm:w-auto"
+                      >
+                        {isPending ? 'Verify Order' : 'Review Verification'}
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </motion.section>
+        )}
       </div>
 
-      {/* Floating Place Order for User CTA (Mobile + Desktop) */}
-      <Button
-        variant="primary"
-        className="sv-fab-mobile rounded-full sv-btn-lift"
-        leftIcon={<Plus className="w-4 h-4" />}
-        onClick={() => setOrderSheetOpen(true)}
-      >
-        Place Order for User
-      </Button>
-
+      {/* Quick Verification BottomSheet */}
       <BottomSheet
-        open={Boolean(selectedOrder)}
-        onClose={() => setSelectedOrder(null)}
+        open={Boolean(verifyTarget)}
+        onClose={() => {
+          if (!verifying) {
+            setVerifyTarget(null);
+            setVerifyNote('');
+          }
+        }}
         title={
-          selectedOrder
-            ? `Order #${selectedOrder.orderId || selectedOrder.id.slice(-6)}`
-            : 'Order actions'
+          verifyTarget
+            ? `Verify Order #${verifyTarget.orderId || verifyTarget.id.slice(-6)}`
+            : 'Verify Order'
         }
       >
-        {selectedOrder && (
-          <div className="flex flex-col gap-2">
+        {verifyTarget && (
+          <div className="flex flex-col gap-4">
+            <div className="p-3 rounded-md bg-canvas border border-line flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="sv-body font-semibold text-ink">
+                  {verifyTarget.forUserName ||
+                    verifyTarget.reviewerProfileName ||
+                    'Shopper'}
+                </span>
+                <span className="sv-label font-bold text-accent tabular-nums">
+                  Commission: {formatINR(verifyTarget.mediatorCommission ?? 0)}
+                </span>
+              </div>
+              <span className="sv-label text-ink-secondary">
+                {productById[verifyTarget.productId]?.name ?? 'Shop Product'}
+              </span>
+              <span className="sv-micro text-ink-secondary tabular-nums">
+                Order Date: {verifyTarget.orderDate} · Amount:{' '}
+                {formatINR(verifyTarget.orderAmount)}
+              </span>
+            </div>
+
+            {verifyTarget.screenshotUrl ? (
+              <a
+                href={verifyTarget.screenshotUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sv-proof-frame sv-proof-frame--link"
+              >
+                <img
+                  src={verifyTarget.screenshotUrl}
+                  alt={`Order #${verifyTarget.orderId || verifyTarget.id.slice(-6)} proof`}
+                  className="sv-proof-img"
+                />
+                <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
+                  <span className="sv-label font-medium text-ink">
+                    User Order Screenshot
+                  </span>
+                  <span className="inline-flex items-center gap-1 sv-micro text-accent">
+                    Open Full Size
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                </div>
+              </a>
+            ) : (
+              <Card className="p-4 text-center">
+                <span className="sv-label text-ink-secondary">
+                  No order screenshot uploaded.
+                </span>
+              </Card>
+            )}
+
+            <Input
+              label="Verification Note (Optional)"
+              value={verifyNote}
+              onChange={(e) => setVerifyNote(e.target.value)}
+              placeholder="e.g. Order ID and amount verified cleanly"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                fullWidth
+                loading={verifying}
+                leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => void handleVerifyDecision('verified')}
+              >
+                Approve Order
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="lg"
+                fullWidth
+                loading={verifying}
+                leftIcon={<XCircle className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => void handleVerifyDecision('rejected')}
+              >
+                Reject Order
+              </Button>
+            </div>
+
             <Button
-              variant="primary"
-              fullWidth
+              type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => {
-                const oid = selectedOrder.id;
-                setSelectedOrder(null);
-                navigate(`/mediator/case/${oid}`);
+                const targetId = verifyTarget.id;
+                setVerifyTarget(null);
+                navigate(`/mediator/case/${targetId}`);
               }}
             >
-              Verify &amp; inspect order
-            </Button>
-            {deriveEscrowOrderState(selectedOrder).canSubmitReview && (
-              <Button
-                variant="secondary"
-                fullWidth
-                onClick={() => {
-                  const target = selectedOrder;
-                  setSelectedOrder(null);
-                  setReviewTarget(target);
-                }}
-              >
-                Submit Review
-              </Button>
-            )}
-            {deriveEscrowOrderState(selectedOrder).canRequestRefund && (
-              <Button
-                variant="ghost"
-                fullWidth
-                onClick={() => {
-                  const target = selectedOrder;
-                  setSelectedOrder(null);
-                  setRefundTarget(target);
-                }}
-              >
-                Request Refund
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              fullWidth
-              onClick={() => {
-                setSelectedOrder(null);
-                navigate('/mediator/log');
-              }}
-            >
-              Open activity log
+              Open Full Case Timeline →
             </Button>
           </div>
         )}
       </BottomSheet>
-
-      {orderSheetOpen && (
-        <Suspense fallback={null}>
-          <BuyNowSheet
-            open={orderSheetOpen}
-            product={buyProduct}
-            products={products}
-            onClose={() => {
-              setOrderSheetOpen(false);
-              setBuyProduct(null);
-            }}
-            onSubmitted={(created, msg) => {
-              setOrders((prev) => [created, ...prev]);
-              setBuyProduct(null);
-              setToast(msg);
-            }}
-          />
-        </Suspense>
-      )}
 
       {reviewTarget && (
         <Suspense fallback={null}>
@@ -809,9 +533,11 @@ export function QueuePage() {
             product={productById[reviewTarget.productId]}
             onClose={() => setReviewTarget(null)}
             onSubmitted={(updated, msg) => {
-              setOrders((prev) =>
-                prev.map((o) => (o.id === updated.id ? updated : o)),
+              queryClient.setQueryData<OrderSubmission[]>(
+                queryKeys.mediatorOrders,
+                (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
               );
+              setToastTone('success');
               setToast(msg);
             }}
           />

@@ -6,7 +6,6 @@ import {
   Briefcase,
   ClipboardList,
   Compass,
-  FileText,
   IndianRupee,
   LayoutDashboard,
   LifeBuoy,
@@ -99,28 +98,40 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
   ],
   mediator: [
     {
+      to: '/mediator/dashboard',
+      label: 'Dashboard',
+      shortLabel: 'Dashboard',
+      icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/orders',
+      label: 'My Orders',
+      shortLabel: 'My Orders',
+      icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/mediator/queue',
-      label: 'Dispute Queue',
-      shortLabel: 'Queue',
+      label: 'Verify Queue',
+      shortLabel: 'Verify Queue',
       icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
-      to: '/mediator/case',
-      label: 'Case Detail',
-      shortLabel: 'Case',
-      icon: <FileText className="w-5 h-5 shrink-0" aria-hidden="true" />,
+      to: '/mediator/shop',
+      label: 'Shop Deals',
+      shortLabel: 'Deals',
+      icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/profile',
+      label: 'Profile',
+      shortLabel: 'Profile',
+      icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/mediator/log',
       label: 'Activity Log',
       shortLabel: 'Log',
       icon: <MessageSquare className="w-5 h-5 shrink-0" aria-hidden="true" />,
-    },
-    {
-      to: '/mediator/profile',
-      label: 'Bank & Profile',
-      shortLabel: 'Bank',
-      icon: <Wallet className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/mediator/support',
@@ -208,9 +219,36 @@ const USER_MOBILE_TABS: NavItem[] = [
   },
 ];
 
+const MEDIATOR_MOBILE_TABS: NavItem[] = [
+  {
+    to: '/mediator/dashboard',
+    label: 'Dashboard',
+    shortLabel: 'Dashboard',
+    icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/mediator/orders',
+    label: 'My Orders',
+    shortLabel: 'My Orders',
+    icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/mediator/queue',
+    label: 'Verify Queue',
+    shortLabel: 'Verify Queue',
+    icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/mediator/profile',
+    label: 'Profile',
+    shortLabel: 'Profile',
+    icon: <User className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+];
+
 const DEV_PORTAL_TARGETS: Record<PortalVariant, string> = {
   user: '/user/discover',
-  mediator: '/mediator/queue',
+  mediator: '/mediator/dashboard',
   admin: '/admin/dashboard',
 };
 
@@ -285,16 +323,7 @@ export function AppShell({ variant, children }: AppShellProps) {
     if (variant === 'admin') {
       return navItems.slice(0, 5);
     }
-    return [
-      ...navItems,
-      {
-        to: '/',
-        label: 'Home',
-        shortLabel: 'Home',
-        end: true,
-        icon: <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />,
-      },
-    ];
+    return MEDIATOR_MOBILE_TABS;
   }, [navItems, variant]);
 
   const themeLabel =

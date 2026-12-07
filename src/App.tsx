@@ -19,6 +19,9 @@ import { SavedPage } from './pages/user/SavedPage';
 import { SellersPage } from './pages/user/SellersPage';
 import { SupportPage as UserSupportPage } from './pages/user/SupportPage';
 import { ThreadPage } from './pages/user/ThreadPage';
+import { MediatorDashboard } from './pages/mediator/MediatorDashboard';
+import { MediatorShopPage } from './pages/mediator/MediatorShopPage';
+import { MyOrdersPage } from './pages/mediator/MyOrdersPage';
 import { QueuePage } from './pages/mediator/QueuePage';
 import { CasePage } from './pages/mediator/CasePage';
 import { LogPage } from './pages/mediator/LogPage';
@@ -148,7 +151,37 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['mediator']}>
                 <RequireMediator>
-                  <Navigate to="/mediator/queue" replace />
+                  <Navigate to="/mediator/dashboard" replace />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/dashboard"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <MediatorDashboard />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/orders"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <MyOrdersPage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/shop"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <MediatorShopPage />
                 </RequireMediator>
               </ProtectedRoute>
             }

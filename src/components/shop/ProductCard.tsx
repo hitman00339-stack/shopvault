@@ -19,6 +19,7 @@ function formatRemainingDuration(remainingMs: number): string {
 export interface ProductCardProps {
   product: Product;
   mediatorCommission?: number;
+  ctaLabel?: string;
   saved?: boolean;
   onToggleSave?: (id: string) => void;
   onBuyNow?: (product: Product) => void;
@@ -29,6 +30,7 @@ export interface ProductCardProps {
 export function ProductCard({
   product,
   mediatorCommission,
+  ctaLabel,
   saved = false,
   onToggleSave,
   onBuyNow,
@@ -36,7 +38,7 @@ export function ProductCard({
   className = '',
 }: ProductCardProps) {
   const shouldReduceMotion = useReducedMotion();
-  const isMediatorUser = loadSession()?.role === 'mediator';
+  const isMediatorUser = (loadSession()?.role ?? '').toLowerCase() === 'mediator';
   const isSoldOut = product.status === 'sold_out' || product.available === 0;
   const isLowStock = !isSoldOut && product.available <= 5;
   const isCommission =
@@ -202,7 +204,7 @@ export function ProductCard({
                 fullWidth
                 onClick={() => onBuyNow?.(product)}
               >
-                Buy Now
+                {ctaLabel ?? (isMediatorUser ? 'Place Order' : 'Buy Now')}
               </Button>
             )}
 

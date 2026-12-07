@@ -31,16 +31,17 @@ export interface DealDetailModalProps {
   order: OrderSubmission | null;
   product?: Product;
   brand?: Brand;
+  viewerRole?: 'admin' | 'mediator';
   busyAction?: string | null;
-  onVerifyOrder: (
+  onVerifyOrder?: (
     order: OrderSubmission,
     decision: 'VERIFIED' | 'REJECTED',
   ) => Promise<void> | void;
-  onApproveReview: (
+  onApproveReview?: (
     order: OrderSubmission,
     decision: 'APPROVED' | 'REJECTED',
   ) => Promise<void> | void;
-  onUpdatePayoutStatus: (
+  onUpdatePayoutStatus?: (
     order: OrderSubmission,
     payload: {
       sellerPaymentStatus?: TriplePayoutStatus;
@@ -81,11 +82,13 @@ export function DealDetailModal({
   order,
   product,
   brand,
+  viewerRole = 'admin',
   busyAction,
   onVerifyOrder,
   onApproveReview,
   onUpdatePayoutStatus,
 }: DealDetailModalProps) {
+  const isMediatorView = viewerRole === 'mediator';
   if (!order) {
     return (
       <div className="sv-command-modal">
@@ -106,11 +109,13 @@ export function DealDetailModal({
   const stateLabel = getReadableStateLabel(escrow.code);
   const daysLeft = calculateReviewDaysLeft(order);
   const reviewCountdown = getReviewCountdownInfo(order);
-  const finances = calculateOrderFinances(
-    order,
-    product,
-    order.mediatorCommission ?? 0,
-  );
+  const finances = isMediatorView
+    ? null
+    : calculateOrderFinances(
+        order,
+        product,
+        order.mediatorCommission ?? 0,
+      );
 
   const adminStatus = order.adminVerificationStatus ?? 'PENDING';
   const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
@@ -224,13 +229,19 @@ export function DealDetailModal({
       title: 'Completed',
       detail: isRejected || order.refundStatus === 'APPROVED'
         ? 'Order closed'
-        : orderCompleted
-          ? allPayoutsSettled
-            ? 'All payouts settled & deal completed'
-            : 'User payout completed · awaiting remaining ledger settlement'
-          : reviewApproval === 'APPROVED'
-            ? 'Review approved · ready to mark payouts as paid'
-            : 'Completes after review approval & payout settlement',
+        : isMediatorView
+          ? mediatorPaid
+            ? 'Commission payout completed'
+            : reviewApproval === 'APPROVED'
+              ? 'Review approved · commission payout queued'
+              : 'Completes after review approval & payout'
+          : orderCompleted
+            ? allPayoutsSettled
+              ? 'All payouts settled & deal completed'
+              : 'User payout completed · awaiting remaining ledger settlement'
+            : reviewApproval === 'APPROVED'
+              ? 'Review approved · ready to mark payouts as paid'
+              : 'Completes after review approval & payout settlement',
       tone: isRejected || order.refundStatus === 'APPROVED'
         ? 'danger'
         : orderCompleted
@@ -248,10 +259,11 @@ export function DealDetailModal({
     return <Clock className="w-3 h-3" aria-hidden="true" />;
   };
 
-  const profitLabel =
-    finances.adminProfit >= 0
+  const profitLabel = finances
+    ? finances.adminProfit >= 0
       ? `+ ${formatINR(finances.adminProfit)}`
-      : formatINR(finances.adminProfit);
+      : formatINR(finances.adminProfit)
+    : '';
 
   const payoutTone = (paid: boolean): ChipTone => (paid ? 'success' : 'warning');
 
@@ -317,20 +329,23 @@ export function DealDetailModal({
             </div>
 
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="sv-micro text-ink-secondary">Mediator &amp; Settlement Info</span>
+              <span className="sv-micro text-ink-secondary">
+                {isMediatorView ? 'Assigned Mediator' : 'Mediator & Settlement Info'}
+              </span>
               <span className="sv-body font-medium text-ink truncate">
                 {order.mediatorName || 'Direct'}
               </span>
-              {order.userBank?.accountNumber ? (
-                <span className="sv-micro text-ink-secondary truncate">
-                  {order.userBank.bankName || 'Bank'} · {order.userBank.accountNumber}{' '}
-                  {order.userBank.ifscCode ? `(${order.userBank.ifscCode})` : ''}
-                </span>
-              ) : (
-                <span className="sv-micro text-ink-tertiary">
-                  Bank details pending from user profile
-                </span>
-              )}
+              {!isMediatorView &&
+                (order.userBank?.accountNumber ? (
+                  <span className="sv-micro text-ink-secondary truncate">
+                    {order.userBank.bankName || 'Bank'} · {order.userBank.accountNumber}{' '}
+                    {order.userBank.ifscCode ? `(${order.userBank.ifscCode})` : ''}
+                  </span>
+                ) : (
+                  <span className="sv-micro text-ink-tertiary">
+                    Bank details pending from user profile
+                  </span>
+                ))}
             </div>
           </div>
 
@@ -434,69 +449,96 @@ export function DealDetailModal({
           </section>
 
           {/* Financials Breakdown Grid */}
-          <section aria-label="Financial breakdown" className="flex flex-col gap-2">
-            <h3 className="sv-micro text-ink-secondary">Financial Breakdown</h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
-                <span className="sv-micro text-ink-secondary">Order Amount</span>
-                <span className="sv-h2 font-bold text-ink tabular-nums">
-                  {formatINR(order.orderAmount)}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="sv-micro text-ink-secondary">Seller Paid</span>
-                  <Chip tone={payoutTone(sellerPaid)}>
-                    {sellerPaid ? 'Paid' : 'Due'}
-                  </Chip>
-                </div>
-                <span className="sv-body font-semibold text-ink tabular-nums">
-                  {formatINR(finances.sellerPaysAdmin)}
-                </span>
-                {finances.dealFee > 0 && (
-                  <span className="sv-micro text-success tabular-nums">
-                    + {formatINR(finances.dealFee)} Fee
+          {isMediatorView ? (
+            <section aria-label="Commission summary" className="flex flex-col gap-2">
+              <h3 className="sv-micro text-ink-secondary">Order &amp; Commission</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                  <span className="sv-micro text-ink-secondary">Order Amount</span>
+                  <span className="sv-h2 font-bold text-ink tabular-nums">
+                    {formatINR(order.orderAmount)}
                   </span>
-                )}
-              </div>
-
-              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="sv-micro text-ink-secondary">User Payout</span>
-                  <Chip tone={payoutTone(userPaid)}>
-                    {userPaid ? 'Paid' : 'Unpaid'}
-                  </Chip>
                 </div>
-                <span className="sv-body font-semibold text-ink tabular-nums">
-                  {formatINR(finances.userPayout)}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="sv-micro text-ink-secondary">Mediator</span>
-                  <Chip tone={payoutTone(mediatorPaid)}>
-                    {mediatorPaid ? 'Paid' : 'Unpaid'}
-                  </Chip>
+                <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="sv-micro text-ink-secondary">Your Commission</span>
+                    <Chip tone={payoutTone(mediatorPaid)}>
+                      {mediatorPaid ? 'Paid' : 'Pending'}
+                    </Chip>
+                  </div>
+                  <span className="sv-h2 font-bold text-accent tabular-nums">
+                    {formatINR(order.mediatorCommission ?? 0)}
+                  </span>
                 </div>
-                <span className="sv-body font-semibold text-ink tabular-nums">
-                  {formatINR(finances.mediatorPayout)}
-                </span>
               </div>
+            </section>
+          ) : (
+            finances && (
+              <section aria-label="Financial breakdown" className="flex flex-col gap-2">
+                <h3 className="sv-micro text-ink-secondary">Financial Breakdown</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                  <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                    <span className="sv-micro text-ink-secondary">Order Amount</span>
+                    <span className="sv-h2 font-bold text-ink tabular-nums">
+                      {formatINR(order.orderAmount)}
+                    </span>
+                  </div>
 
-              <div className="col-span-2 sm:col-span-1 p-3 rounded-lg border border-line bg-accent-soft/40 flex flex-col justify-between gap-1">
-                <span className="sv-micro text-ink-secondary">Admin Profit</span>
-                <span
-                  className={`sv-h2 font-bold tabular-nums ${
-                    finances.adminProfit < 0 ? 'text-danger' : 'text-success'
-                  }`}
-                >
-                  {profitLabel}
-                </span>
-              </div>
-            </div>
-          </section>
+                  <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="sv-micro text-ink-secondary">Seller Paid</span>
+                      <Chip tone={payoutTone(sellerPaid)}>
+                        {sellerPaid ? 'Paid' : 'Due'}
+                      </Chip>
+                    </div>
+                    <span className="sv-body font-semibold text-ink tabular-nums">
+                      {formatINR(finances.sellerPaysAdmin)}
+                    </span>
+                    {finances.dealFee > 0 && (
+                      <span className="sv-micro text-success tabular-nums">
+                        + {formatINR(finances.dealFee)} Fee
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="sv-micro text-ink-secondary">User Payout</span>
+                      <Chip tone={payoutTone(userPaid)}>
+                        {userPaid ? 'Paid' : 'Unpaid'}
+                      </Chip>
+                    </div>
+                    <span className="sv-body font-semibold text-ink tabular-nums">
+                      {formatINR(finances.userPayout)}
+                    </span>
+                  </div>
+
+                  <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="sv-micro text-ink-secondary">Mediator</span>
+                      <Chip tone={payoutTone(mediatorPaid)}>
+                        {mediatorPaid ? 'Paid' : 'Unpaid'}
+                      </Chip>
+                    </div>
+                    <span className="sv-body font-semibold text-ink tabular-nums">
+                      {formatINR(finances.mediatorPayout)}
+                    </span>
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-1 p-3 rounded-lg border border-line bg-accent-soft/40 flex flex-col justify-between gap-1">
+                    <span className="sv-micro text-ink-secondary">Admin Profit</span>
+                    <span
+                      className={`sv-h2 font-bold tabular-nums ${
+                        finances.adminProfit < 0 ? 'text-danger' : 'text-success'
+                      }`}
+                    >
+                      {profitLabel}
+                    </span>
+                  </div>
+                </div>
+              </section>
+            )
+          )}
 
           {/* Vertical Milestone Timeline */}
           <section
@@ -535,7 +577,11 @@ export function DealDetailModal({
             </div>
           </section>
 
-          {/* Quick Command Center Actions */}
+          {/* Quick Command Center Actions (Admin only) */}
+          {!isMediatorView &&
+            onVerifyOrder &&
+            onApproveReview &&
+            onUpdatePayoutStatus && (
           <section
             aria-label="Quick order actions"
             className="flex flex-col gap-3 pt-3 border-t border-line"
@@ -650,6 +696,7 @@ export function DealDetailModal({
               </div>
             </div>
           </section>
+            )}
         </div>
       </BottomSheet>
     </div>

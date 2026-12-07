@@ -17,6 +17,7 @@ export const queryKeys = {
   mediatorProducts: ['products', 'mediator'] as const,
   brands: ['brands'] as const,
   userOrders: ['orders', 'user'] as const,
+  mediatorOrders: ['orders', 'mediator'] as const,
   adminOrders: ['orders', 'admin'] as const,
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,
