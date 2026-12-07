@@ -73,6 +73,62 @@ router.get(
   },
 );
 
+router.post(
+  '/',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const { productId, commissions } = req.body as {
+        productId?: string;
+        commissions?: Array<{ mediatorId: string; commissionAmount: number }>;
+      };
+
+      const cleanProductId = String(productId ?? '').trim();
+      if (!cleanProductId || !Array.isArray(commissions)) {
+        res
+          .status(400)
+          .json({ error: 'productId and commissions array are required.' });
+        return;
+      }
+
+      const cleanItems = commissions
+        .filter(
+          (item) =>
+            item && typeof item.mediatorId === 'string' && item.mediatorId.trim(),
+        )
+        .map((item) => ({
+          mediatorId: item.mediatorId.trim(),
+          commissionAmount: Math.max(0, Number(item.commissionAmount) || 0),
+        }));
+
+      const saved = await prisma.$transaction(
+        cleanItems.map((item) =>
+          prisma.productMediatorCommission.upsert({
+            where: {
+              productId_mediatorId: {
+                productId: cleanProductId,
+                mediatorId: item.mediatorId,
+              },
+            },
+            update: { commissionAmount: item.commissionAmount },
+            create: {
+              productId: cleanProductId,
+              mediatorId: item.mediatorId,
+              commissionAmount: item.commissionAmount,
+            },
+          }),
+        ),
+      );
+
+      res.json(saved);
+    } catch (err) {
+      console.error('Save commissions matrix error:', err);
+      res.status(500).json({ error: 'Failed to save product commissions.' });
+    }
+  },
+);
+
 router.put(
   '/product/:productId',
   authenticate,

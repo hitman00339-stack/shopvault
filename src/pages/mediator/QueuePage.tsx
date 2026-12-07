@@ -80,17 +80,23 @@ export function QueuePage() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      fetchMediatorOrders().catch(() => []),
-      fetchMediatorProducts().catch(() => []),
-    ]).then(([ords, prods]) => {
-      if (!active) return;
-      setOrders(ords);
-      setProducts(prods);
-      setLoading(false);
-    });
+    const syncMediatorData = () => {
+      Promise.all([
+        fetchMediatorOrders().catch(() => []),
+        fetchMediatorProducts().catch(() => []),
+      ]).then(([ords, prods]) => {
+        if (!active) return;
+        setOrders(ords);
+        setProducts(prods);
+        setLoading(false);
+      });
+    };
+
+    syncMediatorData();
+    window.addEventListener('focus', syncMediatorData);
     return () => {
       active = false;
+      window.removeEventListener('focus', syncMediatorData);
     };
   }, []);
 

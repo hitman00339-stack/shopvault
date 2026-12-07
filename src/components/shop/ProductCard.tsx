@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { Clock, ExternalLink, Heart } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
 import { SourceBadge } from './SourceBadge';
-import { formatINR } from '../../lib/api';
+import { formatINR, loadSession } from '../../lib/api';
 import type { Product } from '../../data/products';
 
 function formatRemainingDuration(remainingMs: number): string {
@@ -36,6 +36,7 @@ export function ProductCard({
   className = '',
 }: ProductCardProps) {
   const shouldReduceMotion = useReducedMotion();
+  const isMediatorUser = loadSession()?.role === 'mediator';
   const isSoldOut = product.status === 'sold_out' || product.available === 0;
   const isLowStock = !isSoldOut && product.available <= 5;
   const isCommission =
@@ -177,8 +178,8 @@ export function ProductCard({
             </span>
           </div>
 
-          {/* Mediator-only Commission Badge */}
-          {typeof mediatorCommission === 'number' && (
+          {/* Mediator-only Commission Badge (Strictly hidden from Users & non-mediators) */}
+          {isMediatorUser && typeof mediatorCommission === 'number' && (
             <div className="pt-0.5">
               <Chip tone="success" className="font-semibold">
                 Your Commission: {formatINR(mediatorCommission)}

@@ -271,16 +271,18 @@ export async function loginWithPassword(input: {
 export async function signupUser(input: {
   name: string;
   email: string;
+  phone?: string;
   password: string;
-  role: 'user' | 'mediator';
+  role?: 'user' | 'mediator';
 }): Promise<AuthSession> {
   const data = await apiClient<AuthResponse>('/api/auth/signup', {
     method: 'POST',
     body: JSON.stringify({
       name: input.name.trim(),
       email: input.email.trim(),
+      ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
       password: input.password,
-      role: input.role,
+      role: input.role ?? 'user',
     }),
   });
   setAuthToken(data.token);
@@ -464,7 +466,7 @@ export async function fetchProducts(): Promise<Product[]> {
 
 export async function fetchMediatorProducts(): Promise<Product[]> {
   if (!getAuthToken()) return [];
-  return apiClient<Product[]>('/api/products/mediator');
+  return apiClient<Product[]>('/api/products/mediator', { cache: 'no-store' });
 }
 
 export async function toggleProductVisibility(
@@ -854,13 +856,10 @@ export async function saveProductMediatorCommissions(
   productId: string,
   commissions: Array<{ mediatorId: string; commissionAmount: number }>,
 ): Promise<ProductMediatorCommission[]> {
-  return apiClient<ProductMediatorCommission[]>(
-    `/api/commissions/product/${productId}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ commissions }),
-    },
-  );
+  return apiClient<ProductMediatorCommission[]>('/api/commissions', {
+    method: 'POST',
+    body: JSON.stringify({ productId, commissions }),
+  });
 }
 
 export async function applyBulkMediatorCommissions(payload: {
