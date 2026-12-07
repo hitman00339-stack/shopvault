@@ -10,12 +10,14 @@ import { useNavigate } from 'react-router-dom';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   ExternalLink,
   Eye,
   FileText,
   ImagePlus,
   Lock,
+  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -39,6 +41,20 @@ const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TEN_DIGIT_PHONE_REGEX = /^\d{10}$/;
+
+function truncateProductName(name: string, maxChars = 40): string {
+  const clean = name.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars).trimEnd()}...`;
+}
+
+function getOptionPriceText(item: Product): string {
+  const isComm = (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
+  if (isComm && item.offerPrice <= 0) {
+    return `Refund ${formatINR(item.actualPrice)}`;
+  }
+  return formatINR(item.offerPrice);
+}
 
 function formatRemainingHms(ms: number): string {
   if (ms <= 0) return '00h 00m 00s';
@@ -133,6 +149,7 @@ export function BuyNowSheet({
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sampleBtnRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const session = loadSession();
   const isMediator = session?.role === 'mediator';
   const isOpen = open ?? Boolean(product);
@@ -145,6 +162,8 @@ export function BuyNowSheet({
 
   const activeCatalog = products.filter((p) => p.status !== 'paused' && p.available > 0);
   const [selectedProductId, setSelectedProductId] = useState('');
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [productSearch, setProductSearch] = useState('');
   const activeProduct =
     product ??
     activeCatalog.find((p) => p.id === selectedProductId) ??
@@ -263,6 +282,8 @@ export function BuyNowSheet({
     setTouched(INITIAL_TOUCHED);
     setSubmitAttempted(false);
     setSubmittedOrder(null);
+    setProductPickerOpen(false);
+    setProductSearch('');
     setNowEpoch(now);
     setDeadlineEpoch(now + TWENTY_HOURS_MS);
 
@@ -301,6 +322,29 @@ export function BuyNowSheet({
       active = false;
     };
   }, [isOpen, activeProduct?.id, mediatorName, approvedMediators]);
+
+  useEffect(() => {
+    if (!productPickerOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        pickerRef.current &&
+        !pickerRef.current.contains(event.target as Node)
+      ) {
+        setProductPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [productPickerOpen]);
+
+  const filteredCatalog = activeCatalog.filter((item) => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.sourcePlatform.toLowerCase().includes(q)
+    );
+  });
 
   const markTouched = (field: keyof TouchedState) => {
     setTouched((prev) => ({ ...prev, [field]: true }));
@@ -528,42 +572,120 @@ export function BuyNowSheet({
             className="sv-checkout-form flex flex-col gap-5 pt-1"
           >
             {!product && activeCatalog.length > 0 && (
-              <div className="sv-input-wrap">
+              <div ref={pickerRef} className="sv-input-wrap sv-combobox">
                 <label htmlFor="sv-mediator-product" className="sv-label text-ink">
                   Select Product *
                 </label>
-                <select
+                <button
                   id="sv-mediator-product"
-                  value={activeProduct.id}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setSelectedProductId(nextId);
-                    const found = activeCatalog.find((p) => p.id === nextId);
-                    if (found) {
-                      const foundIsComm =
-                        (found.dealModel ?? found.adminEarningType) === 'COMMISSION';
-                      setOrderAmount(
-                        String(foundIsComm ? found.actualPrice : found.offerPrice),
-                      );
-                      setDealType(found.dealType === 'rating' ? 'rating' : 'review');
-                    }
-                  }}
-                  className="sv-select"
+                  type="button"
+                  role="combobox"
+                  aria-expanded={productPickerOpen}
+                  aria-controls="sv-mediator-product-listbox"
+                  onClick={() => setProductPickerOpen((prev) => !prev)}
+                  className="sv-combobox-trigger"
                 >
-                  {activeCatalog.map((item) => {
-                    const itemIsComm =
-                      (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
-                    return (
-                      <option key={item.id} value={item.id}>
-                        {item.name} (
-                        {itemIsComm
-                          ? `Full Refund · ${formatINR(item.actualPrice)}`
-                          : formatINR(item.offerPrice)}
-                        )
-                      </option>
-                    );
-                  })}
-                </select>
+                  <span className="sv-label font-medium text-ink truncate min-w-0">
+                    {truncateProductName(activeProduct.name, 40)}
+                  </span>
+                  <span className="inline-flex items-center gap-2 shrink-0">
+                    <span className="sv-label font-bold text-accent tabular-nums">
+                      {getOptionPriceText(activeProduct)}
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-ink-secondary transition-transform ${
+                        productPickerOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
+
+                {productPickerOpen && (
+                  <div
+                    id="sv-mediator-product-listbox"
+                    role="listbox"
+                    aria-label="Available deals"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setProductPickerOpen(false);
+                      }
+                    }}
+                    className="sv-combobox-panel"
+                  >
+                    <div className="sv-combobox-search">
+                      <Search
+                        className="w-4 h-4 text-ink-tertiary shrink-0"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={productSearch}
+                        onChange={(e) => setProductSearch(e.target.value)}
+                        placeholder="Search products..."
+                        aria-label="Search products in dropdown"
+                        className="sv-combobox-search-input"
+                        autoFocus
+                      />
+                    </div>
+                    <div className="sv-combobox-list">
+                      {filteredCatalog.length === 0 ? (
+                        <span className="sv-label text-ink-secondary px-3 py-2">
+                          No matching products.
+                        </span>
+                      ) : (
+                        filteredCatalog.map((item) => {
+                          const isSelected = item.id === activeProduct.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setSelectedProductId(item.id);
+                                const foundIsComm =
+                                  (item.dealModel ?? item.adminEarningType) ===
+                                  'COMMISSION';
+                                setOrderAmount(
+                                  String(
+                                    foundIsComm
+                                      ? item.actualPrice
+                                      : item.offerPrice,
+                                  ),
+                                );
+                                setDealType(
+                                  item.dealType === 'rating' ? 'rating' : 'review',
+                                );
+                                setProductPickerOpen(false);
+                                setProductSearch('');
+                              }}
+                              className={`sv-combobox-option ${
+                                isSelected ? 'sv-combobox-option--selected' : ''
+                              }`.trim()}
+                            >
+                              <span className="inline-flex items-center gap-2 min-w-0">
+                                {isSelected && (
+                                  <Check
+                                    className="w-4 h-4 text-accent shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="sv-label font-medium text-ink truncate">
+                                  {truncateProductName(item.name, 40)}
+                                </span>
+                              </span>
+                              <span className="sv-label font-bold text-accent tabular-nums shrink-0">
+                                {getOptionPriceText(item)}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
