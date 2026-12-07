@@ -13,9 +13,13 @@ const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
-  const istMillis = date.getTime() + 5.5 * 60 * 60 * 1000;
-  const istHour = new Date(istMillis).getUTCHours();
-  return istHour >= 18 && istHour < 22;
+  const istHourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(date);
+  const istHour = Number(istHourStr) % 24;
+  return istHour >= 18 && istHour <= 22;
 }
 
 export async function notifyAdminForExchangeOrder(orderId: string): Promise<void> {

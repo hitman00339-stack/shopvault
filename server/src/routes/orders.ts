@@ -20,7 +20,7 @@ const router = Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 2 * 1024 * 1024 },
+  limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/')) {
       cb(null, true);
@@ -76,9 +76,28 @@ type OrderRecordWithUser = {
     accountNumber: string | null;
     ifscCode: string | null;
   };
+  product?: Record<string, unknown> | null;
 };
 
+function sanitizeProductRelation(
+  product: Record<string, unknown> | null | undefined,
+  includeAdminFields: boolean,
+) {
+  if (!product) return undefined;
+  if (includeAdminFields) return product;
+  const sanitized = { ...product };
+  delete sanitized.adminProfit;
+  delete sanitized.sellerCommission;
+  delete sanitized.sellerDealAmount;
+  delete sanitized.dealFee;
+  return sanitized;
+}
+
 function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
+  const sanitizedProduct = sanitizeProductRelation(
+    o.product,
+    includeAdminFields,
+  );
   return {
     id: o.id,
     productId: o.productId,
@@ -148,6 +167,7 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
           ifscCode: o.user.ifscCode ?? undefined,
         }
       : undefined,
+    ...(sanitizedProduct ? { product: sanitizedProduct } : {}),
   };
 }
 

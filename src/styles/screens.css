@@ -1297,13 +1297,14 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-8);
-  padding: var(--space-4) var(--space-8);
+  min-height: var(--tap-mobile);
+  padding: var(--space-8) var(--space-12);
   border-radius: var(--r-full);
   border: var(--hairline) solid var(--line);
   background-color: var(--surface);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: var(--text-micro);
+  font-size: var(--text-label);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -1311,6 +1312,19 @@
     background-color var(--dur-chip) var(--ease-press),
     border-color var(--dur-chip) var(--ease-press),
     color var(--dur-chip) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-payout-toggle {
+    min-height: var(--tap-desktop);
+    padding: var(--space-4) var(--space-12);
+    font-size: var(--text-micro);
+  }
+}
+
+.sv-payout-toggle:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring-accent);
+  outline-offset: var(--focus-offset);
 }
 
 .sv-payout-toggle--paid {

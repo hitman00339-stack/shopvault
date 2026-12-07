@@ -42,7 +42,7 @@ const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TEN_DIGIT_PHONE_REGEX = /^\d{10}$/;
 
-function truncateProductName(name: string, maxChars = 40): string {
+function truncateProductName(name: string, maxChars = 45): string {
   const clean = name.trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, maxChars).trimEnd()}...`;
@@ -51,9 +51,9 @@ function truncateProductName(name: string, maxChars = 40): string {
 function getOptionPriceText(item: Product): string {
   const isComm = (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
   if (isComm && item.offerPrice <= 0) {
-    return `Refund ${formatINR(item.actualPrice)}`;
+    return `(Refund ${formatINR(item.actualPrice)})`;
   }
-  return formatINR(item.offerPrice);
+  return `(${formatINR(item.offerPrice)})`;
 }
 
 function formatRemainingHms(ms: number): string {
@@ -586,7 +586,7 @@ export function BuyNowSheet({
                   className="sv-combobox-trigger"
                 >
                   <span className="sv-label font-medium text-ink truncate min-w-0">
-                    {truncateProductName(activeProduct.name, 40)}
+                    {truncateProductName(activeProduct.name, 45)}
                   </span>
                   <span className="inline-flex items-center gap-2 shrink-0">
                     <span className="sv-label font-bold text-accent tabular-nums">
@@ -673,7 +673,7 @@ export function BuyNowSheet({
                                   />
                                 )}
                                 <span className="sv-label font-medium text-ink truncate">
-                                  {truncateProductName(item.name, 40)}
+                                  {truncateProductName(item.name, 45)}
                                 </span>
                               </span>
                               <span className="sv-label font-bold text-accent tabular-nums shrink-0">

@@ -70,7 +70,12 @@ function serializeProduct(
   };
 
   if (!isAdmin) {
-    return base;
+    const publicProduct = { ...base } as Record<string, unknown>;
+    delete publicProduct.adminProfit;
+    delete publicProduct.sellerCommission;
+    delete publicProduct.sellerDealAmount;
+    delete publicProduct.dealFee;
+    return publicProduct;
   }
 
   return {

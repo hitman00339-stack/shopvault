@@ -748,54 +748,54 @@ export function DashboardPage() {
 
         return (
           <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={sellerSt === 'PAID'}
-              onClick={() =>
-                handleToggleTripleStatus(row, 'sellerPaymentStatus', sellerSt)
-              }
-              className={`sv-payout-toggle ${
-                sellerSt === 'PAID'
-                  ? 'sv-payout-toggle--paid'
-                  : 'sv-payout-toggle--unpaid'
-              }`}
-            >
-              <span>Seller Paid</span>
-              <span>{sellerSt}</span>
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={userSt === 'PAID'}
-              onClick={() =>
-                handleToggleTripleStatus(row, 'userPayoutStatus', userSt)
-              }
-              className={`sv-payout-toggle ${
-                userSt === 'PAID'
-                  ? 'sv-payout-toggle--paid'
-                  : 'sv-payout-toggle--unpaid'
-              }`}
-            >
-              <span>User Paid</span>
-              <span>{userSt}</span>
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={medSt === 'PAID'}
-              onClick={() =>
-                handleToggleTripleStatus(row, 'mediatorPayoutStatus', medSt)
-              }
-              className={`sv-payout-toggle ${
-                medSt === 'PAID'
-                  ? 'sv-payout-toggle--paid'
-                  : 'sv-payout-toggle--unpaid'
-              }`}
-            >
-              <span>Mediator Paid</span>
-              <span>{medSt}</span>
-            </button>
+            {(
+              [
+                {
+                  key: 'sellerPaymentStatus' as const,
+                  label: 'Seller Paid',
+                  status: sellerSt,
+                },
+                {
+                  key: 'userPayoutStatus' as const,
+                  label: 'User Paid',
+                  status: userSt,
+                },
+                {
+                  key: 'mediatorPayoutStatus' as const,
+                  label: 'Mediator Paid',
+                  status: medSt,
+                },
+              ] as const
+            ).map((item) => {
+              const isPaid = item.status === 'PAID';
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="switch"
+                  aria-checked={isPaid}
+                  onClick={() =>
+                    handleToggleTripleStatus(row, item.key, item.status)
+                  }
+                  className={`sv-payout-toggle w-full ${
+                    isPaid ? 'sv-payout-toggle--paid' : 'sv-payout-toggle--unpaid'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  <span className="inline-flex items-center gap-2">
+                    <span>{item.status}</span>
+                    <span
+                      className={`sv-ios-switch-track ${
+                        isPaid ? 'sv-ios-switch-track--on' : ''
+                      }`.trim()}
+                      aria-hidden="true"
+                    >
+                      <span className="sv-ios-switch-thumb" />
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         );
       },
@@ -1435,67 +1435,61 @@ export function DashboardPage() {
                           </Button>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={sellerSt === 'PAID'}
-                            onClick={() =>
-                              handleToggleTripleStatus(
-                                row,
-                                'sellerPaymentStatus',
-                                sellerSt,
-                              )
-                            }
-                            className={`sv-payout-toggle ${
-                              sellerSt === 'PAID'
-                                ? 'sv-payout-toggle--paid'
-                                : 'sv-payout-toggle--unpaid'
-                            }`}
-                          >
-                            <span>Seller Paid</span>
-                            <span>{sellerSt}</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={userSt === 'PAID'}
-                            onClick={() =>
-                              handleToggleTripleStatus(
-                                row,
-                                'userPayoutStatus',
-                                userSt,
-                              )
-                            }
-                            className={`sv-payout-toggle ${
-                              userSt === 'PAID'
-                                ? 'sv-payout-toggle--paid'
-                                : 'sv-payout-toggle--unpaid'
-                            }`}
-                          >
-                            <span>User Paid</span>
-                            <span>{userSt}</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={medSt === 'PAID'}
-                            onClick={() =>
-                              handleToggleTripleStatus(
-                                row,
-                                'mediatorPayoutStatus',
-                                medSt,
-                              )
-                            }
-                            className={`sv-payout-toggle ${
-                              medSt === 'PAID'
-                                ? 'sv-payout-toggle--paid'
-                                : 'sv-payout-toggle--unpaid'
-                            }`}
-                          >
-                            <span>Mediator Paid</span>
-                            <span>{medSt}</span>
-                          </button>
+                        <div className="flex flex-col gap-2 pt-2 border-t border-line">
+                          {(
+                            [
+                              {
+                                key: 'sellerPaymentStatus' as const,
+                                label: 'Seller Paid',
+                                status: sellerSt,
+                              },
+                              {
+                                key: 'userPayoutStatus' as const,
+                                label: 'User Paid',
+                                status: userSt,
+                              },
+                              {
+                                key: 'mediatorPayoutStatus' as const,
+                                label: 'Mediator Paid',
+                                status: medSt,
+                              },
+                            ] as const
+                          ).map((item) => {
+                            const isPaid = item.status === 'PAID';
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                role="switch"
+                                aria-checked={isPaid}
+                                onClick={() =>
+                                  handleToggleTripleStatus(
+                                    row,
+                                    item.key,
+                                    item.status,
+                                  )
+                                }
+                                className={`sv-payout-toggle w-full ${
+                                  isPaid
+                                    ? 'sv-payout-toggle--paid'
+                                    : 'sv-payout-toggle--unpaid'
+                                }`}
+                              >
+                                <span>{item.label}</span>
+                                <span className="inline-flex items-center gap-2">
+                                  <span>{item.status}</span>
+                                  <span
+                                    className={`sv-ios-switch-track ${
+                                      isPaid ? 'sv-ios-switch-track--on' : ''
+                                    }`.trim()}
+                                    aria-hidden="true"
+                                  >
+                                    <span className="sv-ios-switch-thumb" />
+                                  </span>
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </Card>
                     );
