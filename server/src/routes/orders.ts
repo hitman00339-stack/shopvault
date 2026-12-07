@@ -98,7 +98,10 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
     o.product,
     includeAdminFields,
   );
-  return {
+  const rawOfferPrice =
+    typeof o.product?.offerPrice === 'number' ? o.product.offerPrice : undefined;
+
+  const basePayload = {
     id: o.id,
     productId: o.productId,
     userId: o.userId,
@@ -114,6 +117,7 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
     createdByRole: (o.createdByRole || 'user') as 'user' | 'mediator' | 'admin',
     orderDate: o.orderDate,
     orderAmount: o.orderAmount,
+    ...(rawOfferPrice !== undefined ? { offerPrice: rawOfferPrice } : {}),
     dealType: o.dealType as 'review' | 'rating',
     mediatorName: o.mediatorName,
     screenshotUrl: o.screenshotUrl,
@@ -169,6 +173,17 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = true) {
       : undefined,
     ...(sanitizedProduct ? { product: sanitizedProduct } : {}),
   };
+
+  if (!includeAdminFields) {
+    const cleanPayload = { ...basePayload } as Record<string, unknown>;
+    delete cleanPayload.adminProfit;
+    delete cleanPayload.sellerCommission;
+    delete cleanPayload.sellerDealAmount;
+    delete cleanPayload.dealFee;
+    return cleanPayload as typeof basePayload;
+  }
+
+  return basePayload;
 }
 
 router.post(
@@ -441,6 +456,9 @@ router.get(
             { userEmail: { equals: req.user.email, mode: 'insensitive' } },
           ],
         },
+        include: {
+          product: true,
+        },
         orderBy: { submittedAt: 'desc' },
       });
       res.json(orders.map((o) => serializeOrder(o, false)));
@@ -475,11 +493,13 @@ router.get(
                   },
                 ],
               },
+        include: {
+          product: true,
+        },
         orderBy: { submittedAt: 'desc' },
       });
-      res.json(
-        orders.map((o) => serializeOrder(o, req.user?.role === 'admin')),
-      );
+      const isAdminCaller = req.user.role.toLowerCase() === 'admin';
+      res.json(orders.map((o) => serializeOrder(o, isAdminCaller)));
     } catch (err) {
       console.error('Get mediator orders error:', err);
       res.status(500).json({ error: 'Failed to fetch mediator orders.' });

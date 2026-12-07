@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { CheckCircle2, Clock, IndianRupee, Wallet } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   BottomSheet,
@@ -58,6 +59,9 @@ function formatTickingCountdown(deadlineIso: string, nowMs: number): string {
 
 export function OrdersPage() {
   const navigate = useNavigate();
+  const shouldReduceMotion = useReducedMotion();
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 };
+  const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
   const [loading, setLoading] = useState(true);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -104,6 +108,37 @@ export function OrdersPage() {
       return acc;
     }, {});
   }, [products]);
+
+  const payoutSummary = useMemo(() => {
+    let totalEarned = 0;
+    let pendingPayouts = 0;
+    let paidCount = 0;
+
+    for (const order of orders) {
+      const product =
+        productById[order.productId] ??
+        (order.offerPrice !== undefined
+          ? { offerPrice: order.offerPrice }
+          : undefined);
+      const userPayout = calculateOrderFinances(
+        order,
+        product,
+        order.mediatorCommission ?? 0,
+      ).userPayout;
+      const isPaid =
+        order.userPayoutStatus === 'PAID' ||
+        order.payoutStatus === 'PAID_TO_USER';
+
+      if (isPaid) {
+        totalEarned += userPayout;
+        paidCount += 1;
+      } else {
+        pendingPayouts += userPayout;
+      }
+    }
+
+    return { totalEarned, pendingPayouts, paidCount };
+  }, [orders, productById]);
 
   const handleConfirmRefund = async () => {
     if (!refundTarget) return;
@@ -263,11 +298,11 @@ export function OrdersPage() {
             <span className="sv-label text-ink-secondary tabular-nums whitespace-nowrap">
               Order Amount: {formatINR(order.orderAmount)}
             </span>
-            <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
+            <span className="sv-body font-bold text-accent tabular-nums whitespace-nowrap">
               Your Payout: {formatINR(payoutAmount)}
             </span>
             <Chip tone={isPaid ? 'success' : 'warning'}>
-              {isPaid ? 'Payout Paid' : 'Payout Pending'}
+              {isPaid ? 'Payout Received' : 'Payout Pending'}
             </Chip>
           </div>
         );
@@ -325,7 +360,7 @@ export function OrdersPage() {
   ];
 
   return (
-    <AppShell variant="user" title="Order History">
+    <AppShell variant="user" title="My Orders & Payouts">
       <div className="sv-shop-container mx-auto flex flex-col gap-8">
         <OrderTrackingSearchBar
           loading={trackingLoading}
@@ -333,11 +368,66 @@ export function OrdersPage() {
         />
 
         <header className="flex flex-col gap-1">
-          <h1 className="sv-h1 text-ink">Order History</h1>
+          <h1 className="sv-h1 text-ink">My Orders &amp; Payouts</h1>
           <p className="sv-body text-ink-secondary m-0">
-            Track escrow verification, 15-day review unlock timers, refunds, and final review proofs.
+            Track your earned payouts, pending settlements, escrow timers, and review proofs.
           </p>
         </header>
+
+        {/* Financial Summary Cards */}
+        <section
+          aria-label="User payout summary"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+        >
+          {[
+            {
+              label: 'Total Earned (₹)',
+              value: formatINR(payoutSummary.totalEarned),
+              badgeClass: 'sv-kpi-icon-badge--success',
+              icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="success">Received</Chip>,
+            },
+            {
+              label: 'Pending Payouts (₹)',
+              value: formatINR(payoutSummary.pendingPayouts),
+              badgeClass: 'sv-kpi-icon-badge--warning',
+              icon: <Wallet className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="warning">Pending</Chip>,
+            },
+            {
+              label: 'Settled Orders',
+              value: `${payoutSummary.paidCount} / ${orders.length}`,
+              badgeClass: 'sv-kpi-icon-badge--accent',
+              icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="neutral">Escrow</Chip>,
+            },
+          ].map((card, idx) => (
+            <motion.div
+              key={card.label}
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.28, delay: idx * 0.08 }}
+              className="flex"
+            >
+              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`sv-kpi-icon-badge ${card.badgeClass}`}>
+                      {card.icon}
+                    </span>
+                    <span className="sv-label text-ink-secondary truncate">
+                      {card.label}
+                    </span>
+                  </div>
+                  {card.chip}
+                </div>
+                <span className="sv-h1 font-bold text-ink tabular-nums">
+                  {card.value}
+                </span>
+              </Card>
+            </motion.div>
+          ))}
+        </section>
 
         {loading ? (
           <div
@@ -434,12 +524,15 @@ export function OrdersPage() {
                           Order Amount: {formatINR(order.orderAmount)}
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="sv-h2 font-semibold text-ink tabular-nums">
+                          <span className="sv-h2 font-bold text-accent tabular-nums">
                             Your Payout:{' '}
                             {formatINR(
                               calculateOrderFinances(
                                 order,
-                                product,
+                                product ??
+                                  (order.offerPrice !== undefined
+                                    ? { offerPrice: order.offerPrice }
+                                    : undefined),
                                 order.mediatorCommission ?? 0,
                               ).userPayout,
                             )}
@@ -454,7 +547,7 @@ export function OrdersPage() {
                           >
                             {order.userPayoutStatus === 'PAID' ||
                             order.payoutStatus === 'PAID_TO_USER'
-                              ? 'Payout Paid'
+                              ? 'Payout Received'
                               : 'Payout Pending'}
                           </Chip>
                         </div>

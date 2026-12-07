@@ -83,6 +83,7 @@ export interface OrderSubmission {
   createdByRole?: 'user' | 'mediator' | 'admin';
   orderDate: string;
   orderAmount: number;
+  offerPrice?: number;
   dealType: DealType;
   mediatorName: string;
   screenshotUrl: string;

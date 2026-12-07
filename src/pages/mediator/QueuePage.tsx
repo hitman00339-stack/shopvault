@@ -3,10 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
-  Clock,
+  IndianRupee,
   MoreVertical,
   Plus,
-  ShieldAlert,
+  Wallet,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
@@ -53,19 +53,6 @@ const SubmitReviewSheet = lazy(() =>
     default: m.SubmitReviewSheet,
   })),
 );
-
-function buildSparklinePoints(values: number[]): string {
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(max - min, 1);
-  return values
-    .map((v, idx) => {
-      const x = (idx / Math.max(values.length - 1, 1)) * 120;
-      const y = 24 - ((v - min) / span) * 18;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-}
 
 export function QueuePage() {
   const navigate = useNavigate();
@@ -145,29 +132,48 @@ export function QueuePage() {
     const verifiedCount = assignedOrders.filter(
       (o) => o.mediatorVerification.status === 'verified',
     ).length;
-    const totalValue = assignedOrders.reduce((sum, o) => sum + o.orderAmount, 0);
+    let totalCommissionPaid = 0;
+    let pendingCommission = 0;
+
+    for (const o of assignedOrders) {
+      const commission = o.mediatorCommission ?? 0;
+      const isPaid =
+        o.mediatorPayoutStatus === 'PAID' ||
+        o.payoutStatus === 'COMMISSION_PAID';
+      if (isPaid) {
+        totalCommissionPaid += commission;
+      } else {
+        pendingCommission += commission;
+      }
+    }
 
     return [
       {
-        label: 'Pending verification',
-        value: String(pendingCount),
-        tone: 'warning' as const,
-        stroke: 'var(--warning)',
-        sparkline: [5, 4, 6, 3, 4, 3, 2, Math.max(pendingCount, 1)],
-      },
-      {
-        label: 'Verified orders',
-        value: String(verifiedCount),
+        label: 'Total Commission (₹)',
+        value: formatINR(totalCommissionPaid),
+        subtext: `${verifiedCount} verified orders`,
         tone: 'success' as const,
-        stroke: 'var(--success)',
-        sparkline: [2, 3, 4, 5, 5, 6, 7, Math.max(verifiedCount, 1)],
+        chipLabel: 'Paid',
+        badgeClass: 'sv-kpi-icon-badge--success',
+        icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
       },
       {
-        label: 'Assigned volume',
-        value: formatINR(totalValue),
-        tone: 'danger' as const,
-        stroke: 'var(--accent)',
-        sparkline: [12, 16, 15, 19, 22, 24, 27, Math.max(assignedOrders.length * 4, 4)],
+        label: 'Pending Commission (₹)',
+        value: formatINR(pendingCommission),
+        subtext: `${pendingCount} awaiting verification`,
+        tone: 'warning' as const,
+        chipLabel: 'Pending',
+        badgeClass: 'sv-kpi-icon-badge--warning',
+        icon: <Wallet className="w-4 h-4" aria-hidden="true" />,
+      },
+      {
+        label: 'Active Queue',
+        value: `${assignedOrders.length} orders`,
+        subtext: `${pendingCount} pending · ${verifiedCount} verified`,
+        tone: 'neutral' as const,
+        chipLabel: 'Live',
+        badgeClass: 'sv-kpi-icon-badge--accent',
+        icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
       },
     ];
   }, [assignedOrders]);
@@ -261,11 +267,11 @@ export function QueuePage() {
           row.payoutStatus === 'COMMISSION_PAID';
         return (
           <div className="flex flex-col items-end gap-1">
-            <span className="sv-body font-semibold text-ink tabular-nums">
-              Your Commission: {formatINR(commission)}
-            </span>
             <span className="sv-micro text-ink-secondary tabular-nums">
-              Order: {formatINR(row.orderAmount)}
+              Order Amount: {formatINR(row.orderAmount)}
+            </span>
+            <span className="sv-body font-bold text-accent tabular-nums">
+              Your Commission: {formatINR(commission)}
             </span>
             <Chip tone={isPaid ? 'success' : 'warning'}>
               {isPaid ? 'Commission Paid' : 'Commission Pending'}
@@ -333,7 +339,7 @@ export function QueuePage() {
   ];
 
   return (
-    <AppShell variant="mediator" title="Verification Queue">
+    <AppShell variant="mediator" title="Commissions & Queue">
       <div className="flex flex-col gap-6 pb-24 md:pb-16">
         <OrderTrackingSearchBar
           loading={trackingLoading}
@@ -342,13 +348,13 @@ export function QueuePage() {
 
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex flex-col gap-2">
-            <h1 className="sv-h1 text-ink">Verification Queue</h1>
+            <h1 className="sv-h1 text-ink">Commissions &amp; Queue</h1>
             <p className="sv-body text-ink-secondary m-0">
-              Active user orders assigned to{' '}
+              Commission tracking and active user orders for{' '}
               <strong className="font-semibold text-ink">
                 {currentMediator?.name ?? 'Mediator'}
               </strong>
-              . Place orders for users, track 15-day review timers, and verify proofs.
+              . Place orders for users, monitor payouts, and verify proofs.
             </p>
           </div>
 
@@ -362,9 +368,9 @@ export function QueuePage() {
           </Button>
         </header>
 
-        {/* Three Semantic Metric Cards */}
+        {/* Three Semantic Commission & Queue Summary Cards */}
         <section
-          aria-label="Queue metrics"
+          aria-label="Mediator commission and queue summary"
           className="grid grid-cols-1 sm:grid-cols-3 gap-4"
         >
           {metrics.map((metric, idx) => (
@@ -372,42 +378,27 @@ export function QueuePage() {
               key={metric.label}
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.4, delay: 0.1 + idx * 0.08 }}
+              transition={{ duration: 0.3, delay: idx * 0.08 }}
               className="flex"
             >
-              <Card className="w-full flex flex-col gap-3">
+              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    {idx === 0 ? (
-                      <Clock className="w-4 h-4 text-warning shrink-0" aria-hidden="true" />
-                    ) : idx === 1 ? (
-                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
-                    ) : (
-                      <ShieldAlert className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                    )}
+                    <span className={`sv-kpi-icon-badge ${metric.badgeClass}`}>
+                      {metric.icon}
+                    </span>
                     <span className="sv-label text-ink-secondary truncate">
                       {metric.label}
                     </span>
                   </div>
-                  <Chip tone={metric.tone}>Live</Chip>
+                  <Chip tone={metric.tone}>{metric.chipLabel}</Chip>
                 </div>
-                <span className="sv-h1 text-ink">{metric.value}</span>
-                <svg
-                  viewBox="0 0 120 28"
-                  role="img"
-                  aria-label={`${metric.label} trend`}
-                  className="w-full h-7 block"
-                >
-                  <polyline
-                    fill="none"
-                    stroke={metric.stroke}
-                    strokeOpacity="0.6"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={buildSparklinePoints(metric.sparkline)}
-                  />
-                </svg>
+                <span className="sv-h1 font-bold text-ink tabular-nums">
+                  {metric.value}
+                </span>
+                <span className="sv-micro text-ink-secondary">
+                  {metric.subtext}
+                </span>
               </Card>
             </motion.div>
           ))}
@@ -496,13 +487,13 @@ export function QueuePage() {
                         <span className="truncate">
                           {customerLabel} · {row.orderDate}
                         </span>
-                        <span className="font-semibold text-ink shrink-0 tabular-nums">
-                          {formatINR(row.orderAmount)}
+                        <span className="text-ink-secondary shrink-0 tabular-nums">
+                          Order Amount: {formatINR(row.orderAmount)}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
-                        <span className="sv-label font-semibold text-ink tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                        <span className="sv-label font-bold text-accent tabular-nums">
                           Your Commission: {formatINR(row.mediatorCommission ?? 0)}
                         </span>
                         <Chip
