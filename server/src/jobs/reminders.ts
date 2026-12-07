@@ -3,11 +3,14 @@ import {
   sendAdminExchangeOrderEmail,
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
-import { sendVoiceAlert } from '../utils/voiceOtp';
+import { triggerHindiVoiceCall } from '../utils/voiceOtp';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+const ADMIN_EXCHANGE_HINDI_MESSAGE =
+  'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
   const istMillis = date.getTime() + 5.5 * 60 * 60 * 1000;
@@ -47,22 +50,19 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
 
   await prisma.order.update({
     where: { id: order.id },
-    data: { adminNotifiedAt: new Date() },
+    data: {
+      adminNotifiedAt: new Date(),
+      pendingAdminCall: false,
+    },
   });
 
   const tasks: Array<Promise<unknown>> = [];
   if (adminPhone) {
     tasks.push(
-      sendVoiceAlert(
-        adminPhone,
-        'You have a new empty/exchange order. Please check the dashboard.',
-        {
-          orderId: order.id,
-          orderRef,
-          dealCategory: category,
-        },
-      ).catch((err) => {
-        console.warn('Admin exchange voice call warning:', err);
+      triggerHindiVoiceCall(adminPhone, ADMIN_EXCHANGE_HINDI_MESSAGE, {
+        orderId: order.id,
+        orderRef,
+        dealCategory: category,
       }),
     );
   }
@@ -84,33 +84,48 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
   await Promise.allSettled(tasks);
 }
 
-async function processPendingAdminExchangeFollowups(): Promise<void> {
+export async function processPendingAdminExchangeFollowups(): Promise<number> {
+  if (!isWithinEveningCallWindowIST()) return 0;
+
   const oneHourAgo = new Date(Date.now() - ONE_HOUR_MS);
   const dueOrders = await prisma.order.findMany({
     where: {
       sentToSeller: false,
-      adminNotifiedAt: { lte: oneHourAgo },
       product: {
         dealCategory: { in: ['EXCHANGE', 'EMPTY_BOX'] },
       },
+      OR: [
+        { pendingAdminCall: true },
+        { adminNotifiedAt: { lte: oneHourAgo } },
+      ],
     },
     select: { id: true },
     take: 20,
   });
 
+  let processed = 0;
   for (const item of dueOrders) {
     await notifyAdminForExchangeOrder(item.id).catch((err) => {
-      console.warn(`Admin 1h retry failed for order ${item.id}:`, err);
+      console.warn(`Admin follow-up call failed for order ${item.id}:`, err);
     });
+    processed += 1;
   }
+  return processed;
 }
 
-async function processMediatorFifteenDayReminders(): Promise<void> {
+export async function processMediatorFifteenDayReminders(): Promise<{
+  remindedCount: number;
+  orderIds: string[];
+}> {
   const candidates = await prisma.order.findMany({
     where: {
-      finalReviewScreenshotUrl: null,
+      OR: [
+        { finalReviewScreenshotUrl: null },
+        { finalReviewScreenshotUrl: '' },
+      ],
       mediatorReminderSentAt: null,
       reviewApprovalStatus: { not: 'APPROVED' },
+      mediatorName: { not: '' },
     },
     include: {
       product: { select: { name: true } },
@@ -119,6 +134,8 @@ async function processMediatorFifteenDayReminders(): Promise<void> {
   });
 
   const now = Date.now();
+  const remindedIds: string[] = [];
+
   for (const order of candidates) {
     const orderTimestamp = Date.parse(order.orderDate);
     const baseline = Number.isFinite(orderTimestamp)
@@ -126,15 +143,16 @@ async function processMediatorFifteenDayReminders(): Promise<void> {
       : order.submittedAt.getTime();
     if (baseline + FIFTEEN_DAYS_MS >= now) continue;
 
-    const mediatorUser = order.mediatorName.trim()
-      ? await prisma.user.findFirst({
-          where: {
-            name: { equals: order.mediatorName.trim(), mode: 'insensitive' },
-            role: { in: ['mediator', 'MEDIATOR'] },
-          },
-          select: { phone: true, email: true },
-        })
-      : null;
+    const cleanMedName = order.mediatorName.trim();
+    if (!cleanMedName) continue;
+
+    const mediatorUser = await prisma.user.findFirst({
+      where: {
+        name: { equals: cleanMedName, mode: 'insensitive' },
+        role: { in: ['mediator', 'MEDIATOR'] },
+      },
+      select: { id: true, name: true, phone: true, email: true },
+    });
 
     await prisma.order.update({
       where: { id: order.id },
@@ -143,16 +161,17 @@ async function processMediatorFifteenDayReminders(): Promise<void> {
 
     const orderRef = order.orderId || order.id.slice(-6);
     const productName = order.product?.name || 'ShopVault Deal';
+    const mediatorDisplayName = mediatorUser?.name || cleanMedName;
+    const targetPhone = mediatorUser?.phone || order.whatsappNumber || '';
+    const hindiMessage = `नमस्ते ${mediatorDisplayName}। शॉपवॉल्ट से आपके एक ऑर्डर का 15 दिन पूरा हो गया है। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
 
     const tasks: Array<Promise<unknown>> = [];
-    if (mediatorUser?.phone) {
+    if (targetPhone) {
       tasks.push(
-        sendVoiceAlert(
-          mediatorUser.phone,
-          'Your order from ShopVault needs a review/rating upload. Please submit it now.',
-          { orderId: order.id, orderRef },
-        ).catch((err) => {
-          console.warn('Mediator review voice reminder warning:', err);
+        triggerHindiVoiceCall(targetPhone, hindiMessage, {
+          orderId: order.id,
+          orderRef,
+          mediatorId: mediatorUser?.id,
         }),
       );
     }
@@ -171,7 +190,13 @@ async function processMediatorFifteenDayReminders(): Promise<void> {
     }
 
     await Promise.allSettled(tasks);
+    remindedIds.push(order.id);
   }
+
+  return {
+    remindedCount: remindedIds.length,
+    orderIds: remindedIds,
+  };
 }
 
 export async function runScheduledReminders(): Promise<void> {
@@ -188,7 +213,6 @@ export function startReminderScheduler(): void {
   schedulerHandle = setInterval(() => {
     void runScheduledReminders();
   }, CHECK_INTERVAL_MS);
-  // Run an initial check shortly after startup without blocking boot.
   setTimeout(() => {
     void runScheduledReminders();
   }, 15_000);

@@ -108,3 +108,34 @@ export async function sendVoiceAlert(
     'Voice Alert',
   );
 }
+
+/**
+ * Triggers an OmniDimension voice call in Hindi without crashing the caller on failure.
+ */
+export async function triggerHindiVoiceCall(
+  phoneNumber: string,
+  messageContext: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<boolean> {
+  if (!phoneNumber || !phoneNumber.replace(/\D/g, '')) {
+    console.warn('Skipping Hindi voice call: missing phone number.');
+    return false;
+  }
+  try {
+    await dispatchVoiceCall(
+      phoneNumber,
+      {
+        message: messageContext,
+        message_context: messageContext,
+        language: 'hi',
+        spoken_language: 'Hindi',
+        ...extraContext,
+      },
+      'Hindi Voice Call',
+    );
+    return true;
+  } catch (err) {
+    console.warn('triggerHindiVoiceCall handled error:', err);
+    return false;
+  }
+}

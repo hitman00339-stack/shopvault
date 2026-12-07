@@ -336,6 +336,11 @@ router.post(
         }
       }
 
+      const isExchangeOrEmptyBox =
+        productMeta?.dealCategory === 'EXCHANGE' ||
+        productMeta?.dealCategory === 'EMPTY_BOX';
+      const isEveningWindow = isWithinEveningCallWindowIST();
+
       const created = await prisma.order.create({
         data: {
           productId,
@@ -362,15 +367,12 @@ router.post(
           payoutStatus: 'PENDING',
           refundStatus: 'NONE',
           reviewApprovalStatus: 'NONE',
+          pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
           userReviewText,
         },
       });
 
-      if (
-        (productMeta?.dealCategory === 'EXCHANGE' ||
-          productMeta?.dealCategory === 'EMPTY_BOX') &&
-        isWithinEveningCallWindowIST()
-      ) {
+      if (isExchangeOrEmptyBox && isEveningWindow) {
         void notifyAdminForExchangeOrder(created.id).catch((err) => {
           console.warn('Immediate exchange order alert warning:', err);
         });
@@ -1229,9 +1231,13 @@ router.patch(
     try {
       const id = String(req.params.id);
       const { sentToSeller } = req.body as { sentToSeller?: boolean };
+      const nextSent = Boolean(sentToSeller ?? true);
       const updated = await prisma.order.update({
         where: { id },
-        data: { sentToSeller: Boolean(sentToSeller ?? true) },
+        data: {
+          sentToSeller: nextSent,
+          ...(nextSent ? { pendingAdminCall: false } : {}),
+        },
         include: {
           user: {
             select: {

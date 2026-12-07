@@ -13,6 +13,7 @@ import usersRouter from './routes/users';
 import supportRouter from './routes/support';
 import notificationsRouter from './routes/notifications';
 import commissionsRouter from './routes/commissions';
+import cronRouter from './routes/cron';
 import { ensureAdminExists } from './seed';
 import { startReminderScheduler } from './jobs/reminders';
 
@@ -51,6 +52,7 @@ app.use('/api/users', usersRouter);
 app.use('/api/support', supportRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/commissions', commissionsRouter);
+app.use('/api/cron', cronRouter);
 
 // Catch-all 404 handler (MUST BE THE VERY LAST MIDDLEWARE)
 app.use((req, res) => {

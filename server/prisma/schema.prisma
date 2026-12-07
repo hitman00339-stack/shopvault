@@ -108,6 +108,7 @@ model Order {
   reviewSubmittedAt        DateTime?
   reviewApprovalStatus     String    @default("NONE")
   sentToSeller             Boolean   @default(false)
+  pendingAdminCall         Boolean   @default(false)
   adminNotifiedAt          DateTime?
   mediatorReminderSentAt   DateTime?
   createdAt                DateTime  @default(now())
