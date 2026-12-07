@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, IndianRupee, RotateCcw } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  IndianRupee,
+  RotateCcw,
+} from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   Avatar,
@@ -25,12 +30,30 @@ import {
   fetchProducts,
   saveProductMediatorCommissions,
 } from '../../lib/api';
-import { formatINR } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
+import { formatINR } from '../../lib/utils';
 
 const EMPTY_PRODUCTS: Product[] = [];
 const EMPTY_MEDIATORS: MediatorProfile[] = [];
 const EMPTY_COMMISSIONS: ProductMediatorCommission[] = [];
+
+function truncateProductTitle(name: string, maxLength = 40): string {
+  const clean = name.trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength).trimEnd()}...`;
+}
+
+function formatProductDealMeta(prod: Product): string {
+  const model = prod.dealModel ?? prod.adminEarningType ?? 'MARGIN';
+  if (model === 'COMMISSION') {
+    return `Commission - Fee ${formatINR(prod.dealFee ?? 0)}`;
+  }
+  return `Margin - Cashback ${formatINR(prod.offerPrice)}`;
+}
+
+function formatProductCompactLabel(prod: Product): string {
+  return `${truncateProductTitle(prod.name)} (${formatProductDealMeta(prod)})`;
+}
 
 export function CommissionsPage() {
   const queryClient = useQueryClient();
@@ -57,9 +80,7 @@ export function CommissionsPage() {
 
   const {
     data: commissions = EMPTY_COMMISSIONS,
-    isLoading: commissionsLoading,
     isError: commissionsError,
-    error: commissionsErrorObj,
   } = useQuery({
     queryKey: queryKeys.commissions,
     queryFn: fetchAllProductMediatorCommissions,
@@ -68,29 +89,67 @@ export function CommissionsPage() {
   const mediators = useMemo(
     () =>
       rawMediators
-        .filter((m) => m.status !== 'rejected')
+        .filter((m) => m.status.toLowerCase() !== 'rejected')
         .sort((a, b) => {
-          if (a.status === 'approved' && b.status !== 'approved') return -1;
-          if (a.status !== 'approved' && b.status === 'approved') return 1;
+          const aApproved = a.status.toLowerCase() === 'approved';
+          const bApproved = b.status.toLowerCase() === 'approved';
+          if (aApproved && !bApproved) return -1;
+          if (!aApproved && bApproved) return 1;
           return a.name.localeCompare(b.name);
         }),
     [rawMediators],
   );
 
-  const loading = productsLoading || mediatorsLoading || commissionsLoading;
-  const hasLoadError = productsError || mediatorsError || commissionsError;
+  const loading = productsLoading || mediatorsLoading;
+  const hasLoadError = productsError || mediatorsError;
   const loadError = hasLoadError
-    ? ([productsErrorObj, mediatorsErrorObj, commissionsErrorObj]
+    ? ([productsErrorObj, mediatorsErrorObj]
         .find((err): err is Error => err instanceof Error && Boolean(err.message))
-        ?.message ?? 'Failed to load products. Server might be waking up.')
+        ?.message ?? 'Failed to load products or mediators. Please retry.')
     : null;
 
   const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [productSearch, setProductSearch] = useState('');
   const [bulkAmount, setBulkAmount] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (commissionsError) {
+      setToastTone('danger');
+      setToast('Could not load saved commission history. Showing default values.');
+    }
+  }, [commissionsError]);
+
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const handleOutsideClick = (event: PointerEvent) => {
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(event.target as Node)
+      ) {
+        setDropdownOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDropdownOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [dropdownOpen]);
 
   const handleRetryLoad = () => {
     void queryClient.refetchQueries({ queryKey: queryKeys.products });
@@ -109,6 +168,17 @@ export function CommissionsPage() {
     () => products.find((p) => p.id === activeProductId) ?? null,
     [products, activeProductId],
   );
+
+  const filteredProducts = useMemo(() => {
+    const query = productSearch.trim().toLowerCase();
+    if (!query) return products;
+    return products.filter(
+      (prod) =>
+        prod.name.toLowerCase().includes(query) ||
+        prod.sourcePlatform.toLowerCase().includes(query) ||
+        formatProductDealMeta(prod).toLowerCase().includes(query),
+    );
+  }, [productSearch, products]);
 
   const savedForSelectedProduct = useMemo(() => {
     const map = new Map<string, number>();
@@ -143,13 +213,21 @@ export function CommissionsPage() {
     return count;
   }, [drafts, mediators, savedForSelectedProduct]);
 
+  const handleSelectProduct = (prodId: string) => {
+    setSelectedProductId(prodId);
+    setBulkAmount('');
+    setProductSearch('');
+    setDropdownOpen(false);
+    triggerRef.current?.focus();
+  };
+
   const handleBulkApply = () => {
     if (!selectedProduct) return;
     const raw = bulkAmount.trim();
     const parsed = Number(raw);
     if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
       setToastTone('danger');
-      setToast('Enter a valid non-negative amount (e.g., 50) to bulk apply.');
+      setToast('Enter a valid non-negative amount (e.g., 50) to apply.');
       return;
     }
 
@@ -212,9 +290,9 @@ export function CommissionsPage() {
       );
       setToastTone('success');
       setToast(
-        `Saved commissions for ${selectedProduct.name} (${payload.length} mediator${
-          payload.length === 1 ? '' : 's'
-        }).`,
+        `Saved commissions for ${truncateProductTitle(selectedProduct.name)} (${
+          payload.length
+        } mediator${payload.length === 1 ? '' : 's'}).`,
       );
     } catch (err) {
       setToastTone('danger');
@@ -237,10 +315,10 @@ export function CommissionsPage() {
         <div className="flex items-center gap-2.5 min-w-0">
           <Avatar name={med.name} size="sm" />
           <div className="flex items-center gap-2 min-w-0">
-            <span className="sv-body font-medium text-ink truncate">
+            <span className="sv-body font-semibold text-ink truncate">
               {med.name}
             </span>
-            {med.status !== 'approved' && (
+            {med.status.toLowerCase() !== 'approved' && (
               <Chip tone="warning">Pending</Chip>
             )}
           </div>
@@ -259,7 +337,7 @@ export function CommissionsPage() {
     },
     {
       key: 'current',
-      header: 'Current Commission (₹)',
+      header: 'Current Commission',
       align: 'right',
       render: (med) => {
         const saved = savedForSelectedProduct.get(med.id);
@@ -299,7 +377,7 @@ export function CommissionsPage() {
 
   return (
     <AppShell variant="admin" title="Commission Assignment">
-      <div className="flex flex-col gap-3 pb-20 md:pb-8">
+      <div className="flex flex-col gap-3 pb-28 md:pb-6">
         <header className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="sv-h2 text-ink truncate">Mediator Commissions</h1>
@@ -316,37 +394,108 @@ export function CommissionsPage() {
           )}
         </header>
 
-        {/* STEP 1: Prominent Product Selector Dropdown */}
-        <Card className="p-3 sm:p-4 flex flex-col gap-1.5">
+        {/* PHASE 1: Compact Searchable Product Dropdown */}
+        <Card className="p-3 sm:p-4 flex flex-col gap-2 relative z-20">
           <label
-            htmlFor="commission-product-select"
+            htmlFor="commission-product-trigger"
             className="sv-label font-semibold text-ink"
           >
-            Select Product to assign commissions
+            Select Product
           </label>
-          <select
-            id="commission-product-select"
-            value={activeProductId}
-            onChange={(e) => {
-              setSelectedProductId(e.target.value);
-              setBulkAmount('');
-            }}
-            disabled={loading || products.length === 0}
-            className="sv-select w-full"
-          >
-            {products.length === 0 ? (
-              <option value="">No products available</option>
-            ) : (
-              products.map((prod) => (
-                <option key={prod.id} value={prod.id}>
-                  {prod.name} ·{' '}
-                  {(prod.dealModel ?? prod.adminEarningType) === 'COMMISSION'
-                    ? `Commission (Fee ${formatINR(prod.dealFee ?? 0)})`
-                    : `Margin (Cashback ${formatINR(prod.offerPrice)})`}
-                </option>
-              ))
+          <div ref={dropdownRef} className="sv-combobox-wrap">
+            <button
+              ref={triggerRef}
+              id="commission-product-trigger"
+              type="button"
+              disabled={loading || products.length === 0}
+              aria-haspopup="listbox"
+              aria-expanded={dropdownOpen}
+              aria-controls="commission-product-listbox"
+              onClick={() => setDropdownOpen((open) => !open)}
+              className="sv-combobox-trigger"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-2 min-w-0 flex-1">
+                <span className="sv-body font-medium text-ink truncate">
+                  {selectedProduct
+                    ? truncateProductTitle(selectedProduct.name)
+                    : products.length === 0
+                      ? 'No products available'
+                      : 'Choose a product'}
+                </span>
+                {selectedProduct && (
+                  <span className="sv-micro text-ink-secondary shrink-0">
+                    ({formatProductDealMeta(selectedProduct)})
+                  </span>
+                )}
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-ink-secondary shrink-0 transition-transform ${
+                  dropdownOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {dropdownOpen && products.length > 0 && (
+              <div className="sv-combobox-menu">
+                <div className="sv-combobox-search">
+                  <Input
+                    type="search"
+                    autoFocus
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    onClear={() => setProductSearch('')}
+                    placeholder="Search product (e.g. DOORMAT)..."
+                    aria-label="Search products"
+                  />
+                </div>
+
+                <div
+                  id="commission-product-listbox"
+                  role="listbox"
+                  aria-label="Available products"
+                  className="sv-combobox-list"
+                >
+                  {filteredProducts.length === 0 ? (
+                    <p className="sv-label text-ink-secondary px-3 py-3">
+                      No matching products found.
+                    </p>
+                  ) : (
+                    filteredProducts.map((prod) => {
+                      const isSelected = prod.id === activeProductId;
+                      return (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => handleSelectProduct(prod.id)}
+                          className={`sv-combobox-option ${
+                            isSelected ? 'sv-combobox-option--active' : ''
+                          }`}
+                        >
+                          <div className="flex flex-col min-w-0 flex-1">
+                            <span className="sv-body font-medium text-ink truncate">
+                              {truncateProductTitle(prod.name)}
+                            </span>
+                            <span className="sv-micro text-ink-secondary truncate">
+                              ({formatProductDealMeta(prod)})
+                            </span>
+                          </div>
+                          {isSelected && (
+                            <Check
+                              className="w-4 h-4 text-accent shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
             )}
-          </select>
+          </div>
         </Card>
 
         {loading ? (
@@ -376,45 +525,62 @@ export function CommissionsPage() {
             description="Mediators will appear here once accounts register or are approved."
           />
         ) : (
-          <div className="flex flex-col gap-3">
-            {/* STEP 2 Toolbar: Selected Product Info + Right-Aligned Bulk Apply */}
-            <Card className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <section
+            aria-label="Mediator commission matrix"
+            className="sv-commissions-panel"
+          >
+            {/* Bulk Apply Header Toolbar */}
+            <div className="sv-commissions-toolbar">
               <div className="flex flex-col gap-0.5 min-w-0">
                 <span className="sv-micro text-ink-secondary">
                   Commission Matrix
                 </span>
-                <span className="sv-body font-semibold text-ink truncate">
-                  {selectedProduct?.name}
+                <span
+                  className="sv-body font-semibold text-ink truncate"
+                  title={selectedProduct?.name}
+                >
+                  {selectedProduct
+                    ? formatProductCompactLabel(selectedProduct)
+                    : ''}
                 </span>
               </div>
 
-              <div className="flex items-end justify-end gap-2 shrink-0">
-                <div className="w-36 sm:w-44">
+              <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                <label
+                  htmlFor="bulk-apply-amount"
+                  className="sv-label text-ink-secondary"
+                >
+                  Apply ₹
+                </label>
+                <div className="w-24">
                   <Input
-                    label="Bulk Apply (₹)"
+                    id="bulk-apply-amount"
                     type="number"
                     min={0}
                     step={1}
                     inputMode="numeric"
                     value={bulkAmount}
                     onChange={(e) => setBulkAmount(e.target.value)}
-                    placeholder="e.g. 50"
-                    leftIcon={<IndianRupee className="w-4 h-4" />}
+                    placeholder="50"
+                    aria-label="Bulk commission amount in rupees"
                   />
                 </div>
+                <span className="sv-label text-ink-secondary hidden sm:inline">
+                  to all mediators
+                </span>
                 <Button
                   type="button"
                   variant="secondary"
-                  size="md"
+                  size="sm"
                   disabled={!selectedProduct || mediators.length === 0}
                   onClick={handleBulkApply}
                 >
                   Bulk Apply
                 </Button>
               </div>
-            </Card>
+            </div>
 
-            {/* Spreadsheet Table (Desktop) */}
+            {/* Desktop Table */}
             <Table
               ariaLabel="Mediator commissions assignment matrix"
               columns={columns}
@@ -422,52 +588,59 @@ export function CommissionsPage() {
               keyExtractor={(med) => med.id}
             />
 
-            {/* Stacked Cards (Mobile 320px Safe) */}
-            <div className="sv-mobile-cards">
-              {mediators.map((med) => {
-                const saved = savedForSelectedProduct.get(med.id);
-                return (
-                  <Card key={med.id} className="p-3 flex flex-col gap-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Avatar name={med.name} size="sm" />
-                        <div className="flex flex-col min-w-0">
-                          <span className="sv-body font-medium text-ink truncate">
-                            {med.name}
+            {/* Mobile Stacked Cards (< md) */}
+            <div className="sv-commissions-mobile-wrap">
+              <div className="sv-mobile-cards">
+                {mediators.map((med) => {
+                  const saved = savedForSelectedProduct.get(med.id);
+                  return (
+                    <div key={med.id} className="sv-commissions-mobile-card">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar name={med.name} size="sm" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="sv-body font-semibold text-ink truncate">
+                              {med.name}
+                            </span>
+                            <span className="sv-label text-ink-secondary truncate">
+                              {med.email}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className="sv-micro text-ink-secondary">
+                            Current
                           </span>
-                          <span className="sv-micro text-ink-secondary truncate">
-                            {med.email}
-                          </span>
+                          {saved !== undefined ? (
+                            <Chip tone="neutral">{formatINR(saved)}</Chip>
+                          ) : (
+                            <Chip tone="neutral">Not set</Chip>
+                          )}
                         </div>
                       </div>
-                      {saved !== undefined ? (
-                        <Chip tone="neutral">{formatINR(saved)}</Chip>
-                      ) : (
-                        <Chip tone="neutral">Not set</Chip>
-                      )}
-                    </div>
 
-                    <Input
-                      label="Update Commission (₹)"
-                      type="number"
-                      min={0}
-                      step={1}
-                      inputMode="numeric"
-                      value={drafts[med.id] ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDrafts((prev) => ({ ...prev, [med.id]: val }));
-                      }}
-                      placeholder="0"
-                      leftIcon={<IndianRupee className="w-4 h-4" />}
-                    />
-                  </Card>
-                );
-              })}
+                      <Input
+                        label="Update Commission (₹)"
+                        type="number"
+                        min={0}
+                        step={1}
+                        inputMode="numeric"
+                        value={drafts[med.id] ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDrafts((prev) => ({ ...prev, [med.id]: val }));
+                        }}
+                        placeholder="0"
+                        leftIcon={<IndianRupee className="w-4 h-4" />}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Bottom Action Bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            {/* Bottom Save Bar: Sticky on mobile, right-aligned on desktop */}
+            <div className="sv-commissions-save-bar">
               <div className="flex items-center gap-2">
                 <Chip tone={modifiedCount > 0 ? 'warning' : 'success'}>
                   {modifiedCount > 0
@@ -499,7 +672,7 @@ export function CommissionsPage() {
                 Save All Commissions
               </Button>
             </div>
-          </div>
+          </section>
         )}
       </div>
 

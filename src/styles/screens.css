@@ -1617,3 +1617,185 @@
   outline-offset: 2px;
 }
 
+/* Searchable Product Combobox & Admin Commissions Matrix */
+.sv-combobox-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.sv-combobox-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: var(--tap-mobile);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--r-sm);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-press) var(--ease-press),
+    box-shadow var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-combobox-trigger {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-combobox-trigger:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.sv-combobox-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--focus-width) var(--focus-ring-accent);
+}
+
+.sv-combobox-menu {
+  position: absolute;
+  top: calc(100% + var(--space-4));
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background-color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-2);
+  overflow: hidden;
+}
+
+.sv-combobox-search {
+  padding: var(--space-8);
+  border-bottom: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+}
+
+.sv-combobox-list {
+  max-height: calc(var(--space-64) * 4 + var(--space-32));
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.sv-combobox-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-height: var(--tap-mobile);
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-radius: var(--r-sm);
+  background-color: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-label);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-combobox-option {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-combobox-option:hover,
+.sv-combobox-option--active {
+  background-color: var(--accent-soft);
+}
+
+.sv-commissions-panel {
+  background-color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+  overflow: hidden;
+}
+
+.sv-commissions-panel .sv-table-wrap {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sv-commissions-toolbar {
+  padding: var(--space-12) var(--space-16);
+  border-bottom: var(--hairline) solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+@media (min-width: 768px) {
+  .sv-commissions-toolbar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+.sv-commissions-mobile-wrap {
+  padding: var(--space-12);
+}
+
+@media (min-width: 768px) {
+  .sv-commissions-mobile-wrap {
+    display: none;
+  }
+}
+
+.sv-commissions-mobile-card {
+  background-color: var(--canvas);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  padding: var(--space-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.sv-commissions-save-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--bottom-bar-height) + env(safe-area-inset-bottom));
+  z-index: 25;
+  padding: var(--space-12) var(--space-16);
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  border-top: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+@media (min-width: 768px) {
+  .sv-commissions-save-bar {
+    position: static;
+    padding: var(--space-12) var(--space-16);
+    background-color: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+}
+
