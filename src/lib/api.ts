@@ -464,6 +464,9 @@ export interface PublicMediatorOrderRow {
   orderRef: string;
   orderDate: string;
   submittedAt: string;
+  reviewerName: string;
+  orderAmount: number;
+  screenshotUrl: string;
   productId: string;
   productName: string;
   productImageUrl: string;
@@ -553,6 +556,7 @@ export async function fetchPublicMediatorReport(
     ...res,
     orders: res.orders.map((row) => ({
       ...row,
+      screenshotUrl: resolveAssetUrl(row.screenshotUrl),
       productImageUrl: resolveAssetUrl(row.productImageUrl),
     })),
   };

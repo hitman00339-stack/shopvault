@@ -1443,6 +1443,9 @@
 .sv-med-table-shell {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   background-color: var(--canvas);
   border: var(--hairline) solid var(--line);
   border-radius: var(--r-md);
@@ -1489,4 +1492,97 @@
   justify-content: space-between;
   gap: var(--space-8);
   min-height: var(--tap-mobile);
+}
+
+/* Horizontally Scrollable Spreadsheet Table (Mobile & Desktop) */
+.sv-sheet-scroll {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: calc(var(--space-64) * 9);
+  -webkit-overflow-scrolling: touch;
+}
+
+.sv-sheet-scroll--modal {
+  max-height: calc(var(--space-64) * 6 + var(--space-32));
+}
+
+.sv-spreadsheet-table {
+  width: 100%;
+  min-width: calc(var(--space-64) * 13);
+  border-collapse: collapse;
+  text-align: left;
+  font-size: var(--text-label);
+  line-height: var(--lh-label);
+}
+
+.sv-spreadsheet-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  border-bottom: var(--hairline) solid var(--line);
+  padding: var(--space-8) var(--space-12);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  letter-spacing: var(--ls-micro);
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.sv-spreadsheet-table tbody tr {
+  border-bottom: var(--hairline) solid var(--line);
+  transition: background-color 120ms var(--ease-press);
+}
+
+.sv-spreadsheet-table tbody tr:last-child {
+  border-bottom: none;
+}
+
+@media (hover: hover) {
+  .sv-spreadsheet-table tbody tr:hover {
+    background-color: var(--surface-elevated);
+  }
+}
+
+.sv-spreadsheet-table tbody td {
+  padding: var(--space-8) var(--space-12);
+  vertical-align: middle;
+  font-size: var(--text-label);
+  border-right: var(--hairline) solid var(--line);
+}
+
+.sv-spreadsheet-table tbody td:last-child,
+.sv-spreadsheet-table thead th:last-child {
+  border-right: none;
+}
+
+.sv-spreadsheet-table thead th {
+  border-right: var(--hairline) solid var(--line);
+}
+
+.sv-proof-thumb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--space-32);
+  color: var(--accent);
+  font-size: var(--text-label);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sv-proof-thumb-link img {
+  width: var(--space-32);
+  height: var(--space-32);
+  border-radius: var(--r-sm);
+  border: var(--hairline) solid var(--line);
+  object-fit: cover;
+  display: block;
+  background-color: var(--surface);
 }

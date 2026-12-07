@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Check,
-  ChevronRight,
   Clock,
   Copy,
   Layers,
@@ -22,19 +21,18 @@ import {
   Chip,
   EmptyState,
   Input,
+  MediatorOrdersSpreadsheet,
   Skeleton,
-  Table,
   Toast,
   type ChipTone,
-  type TableColumn,
+  type MediatorSpreadsheetRow,
 } from '../ui';
 import { DealDetailModal } from './DealDetailModal';
-import {
-  DEFAULT_PRODUCT_IMAGE,
-  type Brand,
-  type OrderSubmission,
-  type Product,
-  type TriplePayoutStatus,
+import type {
+  Brand,
+  OrderSubmission,
+  Product,
+  TriplePayoutStatus,
 } from '../../data/products';
 import {
   approveOrderReview,
@@ -450,117 +448,34 @@ export function MediatorDetailModal({
     window.setTimeout(() => setCopiedUrl(false), 2000);
   };
 
-  const columns: TableColumn<AdminMediatorDetailsOrder>[] = [
-    {
-      key: 'orderRef',
-      header: 'Order & Date',
-      align: 'left',
-      render: (row) => (
-        <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="sv-label font-semibold text-ink tabular-nums">
-            #{row.orderId || row.id.slice(-6)}
-          </span>
-          <span className="sv-micro text-ink-secondary tabular-nums whitespace-nowrap">
-            {row.orderDate || row.submittedAt.slice(0, 10)}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'product',
-      header: 'Product',
-      align: 'left',
-      render: (row) => (
-        <div className="flex items-center gap-3 min-w-0 max-w-xs">
-          <div className="sv-ledger-thumb">
-            <img
-              src={row.product?.imageUrl || DEFAULT_PRODUCT_IMAGE}
-              alt={row.product?.name || 'Product'}
-              loading="lazy"
-              decoding="async"
-            />
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span
-              className="sv-label font-semibold text-ink truncate"
-              title={row.product?.name}
-            >
-              {row.product?.name || 'Shop Product'}
-            </span>
-            <span className="sv-micro text-ink-secondary truncate">
-              {row.brandName}
-            </span>
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: 'customer',
-      header: 'Customer',
-      align: 'left',
-      render: (row) => (
-        <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="sv-label text-ink truncate">
-            {row.forUserName || row.reviewerProfileName || row.userEmail || 'Member'}
-          </span>
-          <span className="sv-micro text-ink-secondary truncate">
-            {row.createdByRole === 'mediator' ? 'Mediator Order' : 'Direct User'}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'orderAmount',
-      header: 'Amount',
-      align: 'right',
-      render: (row) => (
-        <span className="sv-label font-semibold text-ink tabular-nums">
-          {formatINR(row.orderAmount)}
-        </span>
-      ),
-    },
-    {
-      key: 'commission',
-      header: 'Commission',
-      align: 'right',
-      render: (row) => {
+  const spreadsheetRows: MediatorSpreadsheetRow[] = useMemo(
+    () =>
+      filteredOrders.map((row) => {
+        const escrow = deriveEscrowOrderState(row);
         const isPaid =
           row.mediatorPayoutStatus === 'PAID' ||
           row.payoutStatus === 'COMMISSION_PAID';
-        return (
-          <div className="flex flex-col items-end gap-0.5">
-            <span className="sv-label font-semibold text-ink tabular-nums">
-              {formatINR(row.mediatorCommission ?? 0)}
-            </span>
-            <span
-              className={`sv-micro font-medium ${
-                isPaid ? 'text-success' : 'text-warning'
-              }`}
-            >
-              {isPaid ? 'Paid' : 'Unpaid'}
-            </span>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      align: 'left',
-      render: (row) => {
-        const escrow = deriveEscrowOrderState(row);
-        return (
-          <div className="flex items-center justify-between gap-2">
-            <Chip tone={escrow.tone}>{escrow.label}</Chip>
-            <ChevronRight
-              className="w-4 h-4 text-ink-tertiary shrink-0"
-              aria-hidden="true"
-            />
-          </div>
-        );
-      },
-    },
-  ];
+        return {
+          id: row.id,
+          orderDate: row.orderDate || row.submittedAt.slice(0, 10),
+          orderRef: row.orderId || row.id.slice(-6),
+          reviewerName:
+            row.forUserName ||
+            row.reviewerProfileName ||
+            row.userEmail ||
+            'Member',
+          productName: row.product?.name || 'Shop Product',
+          brandName: row.brandName,
+          orderAmount: row.orderAmount,
+          commission: row.mediatorCommission ?? 0,
+          commissionPaid: isPaid,
+          statusLabel: escrow.label,
+          statusTone: escrow.tone,
+          screenshotUrl: row.screenshotUrl,
+        };
+      }),
+    [filteredOrders],
+  );
 
   const mediator = data?.mediator;
   const stats = data?.stats ?? {
@@ -626,7 +541,7 @@ export function MediatorDetailModal({
               aria-modal="true"
               aria-label={`${displayName} profile and orders`}
               onKeyDown={handlePanelKeyDown}
-              className="sv-med-modal-panel flex flex-col gap-5"
+              className="sv-med-modal-panel min-w-0 flex flex-col gap-5"
               initial={
                 shouldReduceMotion
                   ? { opacity: 0 }
@@ -918,81 +833,15 @@ export function MediatorDetailModal({
                     />
                   ) : (
                     <section
-                      aria-label="Mediator orders ledger"
-                      className="sv-med-table-shell sv-med-table-shell--modal"
+                      aria-label="Mediator orders spreadsheet"
+                      className="sv-med-table-shell"
                     >
-                      <Table
+                      <MediatorOrdersSpreadsheet
                         ariaLabel={`${displayName} orders`}
-                        columns={columns}
-                        rows={filteredOrders}
-                        keyExtractor={(row) => row.id}
+                        rows={spreadsheetRows}
+                        modalScroll
                         onRowClick={(row) => setSelectedOrderId(row.id)}
                       />
-
-                      <div className="sv-mobile-cards p-3">
-                        {filteredOrders.map((row) => {
-                          const escrow = deriveEscrowOrderState(row);
-                          const isPaid =
-                            row.mediatorPayoutStatus === 'PAID' ||
-                            row.payoutStatus === 'COMMISSION_PAID';
-
-                          return (
-                            <Card
-                              key={row.id}
-                              tappable
-                              onClick={() => setSelectedOrderId(row.id)}
-                              className="flex flex-col gap-3 p-3"
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <div className="sv-ledger-thumb">
-                                    <img
-                                      src={
-                                        row.product?.imageUrl ||
-                                        DEFAULT_PRODUCT_IMAGE
-                                      }
-                                      alt={row.product?.name || 'Product'}
-                                      loading="lazy"
-                                      decoding="async"
-                                    />
-                                  </div>
-                                  <div className="flex flex-col min-w-0">
-                                    <span className="sv-body font-semibold text-ink truncate">
-                                      {row.product?.name || 'Shop Product'}
-                                    </span>
-                                    <span className="sv-micro text-ink-secondary truncate">
-                                      {row.brandName} · #
-                                      {row.orderId || row.id.slice(-6)} ·{' '}
-                                      {row.orderDate ||
-                                        row.submittedAt.slice(0, 10)}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-col items-end shrink-0">
-                                  <span className="sv-label font-semibold text-ink tabular-nums">
-                                    {formatINR(row.mediatorCommission ?? 0)}
-                                  </span>
-                                  <span
-                                    className={`sv-micro font-medium ${
-                                      isPaid ? 'text-success' : 'text-warning'
-                                    }`}
-                                  >
-                                    {isPaid ? 'Paid' : 'Unpaid'}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                                <Chip tone={escrow.tone}>{escrow.label}</Chip>
-                                <span className="sv-label text-ink-secondary tabular-nums">
-                                  Order: {formatINR(row.orderAmount)}
-                                </span>
-                              </div>
-                            </Card>
-                          );
-                        })}
-                      </div>
                     </section>
                   )}
                 </>

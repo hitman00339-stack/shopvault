@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -16,16 +17,12 @@ import {
   Chip,
   EmptyState,
   Logo,
+  MediatorOrdersSpreadsheet,
   Skeleton,
-  Table,
   type ChipTone,
-  type TableColumn,
+  type MediatorSpreadsheetRow,
 } from '../../components/ui';
-import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
-import {
-  fetchPublicMediatorReport,
-  type PublicMediatorOrderRow,
-} from '../../lib/api';
+import { fetchPublicMediatorReport } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { useTheme } from '../../lib/theme';
 import { formatINR } from '../../lib/utils';
@@ -58,78 +55,24 @@ export function SharedMediatorPage() {
 
   const rows = data?.orders ?? [];
 
-  const columns: TableColumn<PublicMediatorOrderRow>[] = [
-    {
-      key: 'orderDate',
-      header: 'Order Date',
-      align: 'left',
-      render: (row) => (
-        <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="sv-label font-medium text-ink tabular-nums whitespace-nowrap">
-            {row.orderDate || row.submittedAt.slice(0, 10)}
-          </span>
-          <span className="sv-micro text-ink-secondary tabular-nums">
-            #{row.orderRef}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'product',
-      header: 'Product',
-      align: 'left',
-      render: (row) => (
-        <div className="flex items-center gap-3 min-w-0 max-w-sm">
-          <div className="sv-ledger-thumb">
-            <img
-              src={row.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-              alt={row.productName}
-              loading="lazy"
-              decoding="async"
-            />
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span
-              className="sv-body font-semibold text-ink truncate"
-              title={row.productName}
-            >
-              {row.productName}
-            </span>
-            <span className="sv-micro text-ink-secondary truncate">
-              {row.brandName}
-            </span>
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      align: 'left',
-      render: (row) => (
-        <Chip tone={row.statusTone}>{row.statusLabel}</Chip>
-      ),
-    },
-    {
-      key: 'commission',
-      header: 'Commission',
-      align: 'right',
-      render: (row) => (
-        <div className="flex flex-col items-end gap-0.5">
-          <span className="sv-body font-semibold text-ink tabular-nums">
-            {formatINR(row.commission)}
-          </span>
-          <span
-            className={`sv-micro font-medium ${
-              row.commissionPaid ? 'text-success' : 'text-warning'
-            }`}
-          >
-            {row.commissionPaid ? 'Paid' : 'Pending'}
-          </span>
-        </div>
-      ),
-    },
-  ];
+  const spreadsheetRows: MediatorSpreadsheetRow[] = useMemo(
+    () =>
+      rows.map((row) => ({
+        id: row.id,
+        orderDate: row.orderDate || row.submittedAt.slice(0, 10),
+        orderRef: row.orderRef,
+        reviewerName: row.reviewerName,
+        productName: row.productName,
+        brandName: row.brandName,
+        orderAmount: row.orderAmount,
+        commission: row.commission,
+        commissionPaid: row.commissionPaid,
+        statusLabel: row.statusLabel,
+        statusTone: row.statusTone,
+        screenshotUrl: row.screenshotUrl,
+      })),
+    [rows],
+  );
 
   const fadeInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 };
   const fadeAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
@@ -164,7 +107,7 @@ export function SharedMediatorPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 md:px-10 py-6 flex flex-col gap-6">
+      <main className="flex-1 w-full min-w-0 max-w-6xl mx-auto px-4 sm:px-6 md:px-10 py-6 flex flex-col gap-6">
         {isLoading ? (
           <div className="flex flex-col gap-4" aria-busy="true">
             <Card className="p-5 flex items-center gap-4">
@@ -205,7 +148,7 @@ export function SharedMediatorPage() {
               duration: shouldReduceMotion ? 0.16 : 0.28,
               ease: [0.2, 0.8, 0.2, 1],
             }}
-            className="flex flex-col gap-6"
+            className="flex flex-col gap-6 min-w-0"
           >
             {/* Mediator Profile Summary Header Card */}
             <Card className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -309,60 +252,13 @@ export function SharedMediatorPage() {
               />
             ) : (
               <section
-                aria-label="Mediator orders report"
+                aria-label="Mediator orders spreadsheet"
                 className="sv-med-table-shell"
               >
-                <Table
+                <MediatorOrdersSpreadsheet
                   ariaLabel={`${data.mediator.name} read-only orders report`}
-                  columns={columns}
-                  rows={rows}
-                  keyExtractor={(row) => row.id}
+                  rows={spreadsheetRows}
                 />
-
-                <div className="sv-mobile-cards p-3">
-                  {rows.map((row) => (
-                    <Card key={row.id} className="flex flex-col gap-3 p-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="sv-ledger-thumb">
-                            <img
-                              src={row.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                              alt={row.productName}
-                              loading="lazy"
-                              decoding="async"
-                            />
-                          </div>
-                          <div className="flex flex-col min-w-0">
-                            <span className="sv-body font-semibold text-ink truncate">
-                              {row.productName}
-                            </span>
-                            <span className="sv-micro text-ink-secondary truncate">
-                              {row.brandName} · #{row.orderRef} ·{' '}
-                              {row.orderDate || row.submittedAt.slice(0, 10)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className="sv-label font-semibold text-ink tabular-nums">
-                            {formatINR(row.commission)}
-                          </span>
-                          <span
-                            className={`sv-micro font-medium ${
-                              row.commissionPaid ? 'text-success' : 'text-warning'
-                            }`}
-                          >
-                            {row.commissionPaid ? 'Paid' : 'Pending'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
-                        <Chip tone={row.statusTone}>{row.statusLabel}</Chip>
-                      </div>
-                    </Card>
-                  ))}
-                </div>
               </section>
             )}
           </motion.div>

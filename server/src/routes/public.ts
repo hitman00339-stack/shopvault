@@ -121,6 +121,10 @@ router.get(
           productId: true,
           orderDate: true,
           submittedAt: true,
+          orderAmount: true,
+          reviewerProfileName: true,
+          forUserName: true,
+          screenshotUrl: true,
           mediatorCommission: true,
           adminVerificationStatus: true,
           reviewApprovalStatus: true,
@@ -128,6 +132,11 @@ router.get(
           mediatorPayoutStatus: true,
           refundStatus: true,
           finalReviewScreenshotUrl: true,
+          user: {
+            select: {
+              name: true,
+            },
+          },
           product: {
             select: {
               id: true,
@@ -161,12 +170,17 @@ router.get(
         }
 
         const state = derivePublicOrderState(o);
+        const reviewerName =
+          o.forUserName || o.reviewerProfileName || o.user?.name || 'Member';
 
         return {
           id: o.id,
           orderRef: o.orderId || o.id.slice(-6),
           orderDate: o.orderDate,
           submittedAt: o.submittedAt.toISOString(),
+          reviewerName,
+          orderAmount: o.orderAmount,
+          screenshotUrl: o.screenshotUrl,
           productId: o.productId,
           productName: o.product?.name ?? 'Shop Product',
           productImageUrl: `/api/products/${o.productId}/image?v=${
