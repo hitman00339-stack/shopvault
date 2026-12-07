@@ -37,6 +37,7 @@ import {
   loadSession,
   submitOrder,
 } from '../../lib/api';
+import { getCommissionRefundDisplay } from '../../lib/utils';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
@@ -444,6 +445,10 @@ export function BuyNowSheet({
       ? Math.max(0, activeProduct?.dealFee ?? checkoutProcessingFee)
       : 0;
 
+  const activeNetRefund = activeProduct
+    ? getCommissionRefundDisplay(activeProduct, activeDealFee).netRefund
+    : 0;
+
   const canSubmit = allFieldsValid && confirmed;
 
   const emailError =
@@ -716,10 +721,12 @@ export function BuyNowSheet({
                     {activeProduct.name}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="sv-label font-semibold text-accent">
+                    <span className="sv-label font-semibold text-accent tabular-nums">
                       {(activeProduct.dealModel ?? activeProduct.adminEarningType) ===
                       'COMMISSION'
-                        ? `Get Full Refund · ${formatINR(activeProduct.actualPrice)}`
+                        ? activeDealFee > 0
+                          ? `Get ${formatINR(activeNetRefund)} Refund · Order ${formatINR(activeProduct.actualPrice)}`
+                          : `Get Full Refund · ${formatINR(activeProduct.actualPrice)}`
                         : formatINR(activeProduct.offerPrice)}
                     </span>
                     <a
@@ -1032,9 +1039,12 @@ export function BuyNowSheet({
                   aria-hidden="true"
                 />
                 <p className="sv-label text-ink m-0">
-                  Note: A Deal Processing Fee of ₹
-                  {activeDealFee.toLocaleString('en-IN')} applies to this order.
-                  This will be deducted from your final payout.
+                  Note: A Deal Processing Fee of {formatINR(activeDealFee)}{' '}
+                  applies to this order. Your net refund will be{' '}
+                  <strong className="font-semibold text-accent tabular-nums">
+                    {formatINR(activeNetRefund)}
+                  </strong>
+                  .
                 </p>
               </div>
             )}

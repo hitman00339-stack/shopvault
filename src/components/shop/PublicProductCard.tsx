@@ -4,6 +4,7 @@ import { SourceBadge } from './SourceBadge';
 import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
+import { getCommissionRefundDisplay } from '../../lib/utils';
 
 export interface PublicProductCardProps {
   product: Product;
@@ -73,14 +74,26 @@ export function PublicProductCard({
           aria-hidden={!isLoggedIn || undefined}
         >
           {(product.dealModel ?? product.adminEarningType) === 'COMMISSION' ? (
-            <>
-              <span className="sv-h2 font-semibold text-accent">
-                Get Full Refund
-              </span>
-              <span className="sv-micro text-ink-secondary tabular-nums">
-                Order {formatINR(product.actualPrice)}
-              </span>
-            </>
+            (() => {
+              const refund = getCommissionRefundDisplay(product);
+              return (
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="sv-h2 font-semibold text-accent tabular-nums">
+                      {refund.headline}
+                    </span>
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      Order {formatINR(product.actualPrice)}
+                    </span>
+                  </div>
+                  {refund.dealFee > 0 && (
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      ({formatINR(refund.dealFee)} fee deducted)
+                    </span>
+                  )}
+                </div>
+              );
+            })()
           ) : (
             <>
               <span className="sv-h2 font-semibold text-ink tabular-nums">

@@ -4,6 +4,7 @@ import { Clock, ExternalLink, Heart } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
 import { SourceBadge } from './SourceBadge';
 import { formatINR } from '../../lib/api';
+import { getCommissionRefundDisplay } from '../../lib/utils';
 import type { Product } from '../../data/products';
 
 const FIVE_HOURS_MINUS_ONE_SEC = 4 * 3600 + 59 * 60 + 59; // 04:59:59
@@ -147,20 +148,32 @@ export function ProductCard({
           {/* Price */}
           <div className="flex flex-wrap items-baseline gap-2 pt-1">
             {(product.dealModel ?? product.adminEarningType) === 'COMMISSION' ? (
-              <>
-                <span className="sv-h2 font-semibold text-accent">
-                  Get Full Refund
-                </span>
-                <span className="sv-micro text-ink-secondary">
-                  Order {formatINR(product.actualPrice)}
-                </span>
-              </>
+              (() => {
+                const refund = getCommissionRefundDisplay(product);
+                return (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="sv-h2 font-semibold text-accent tabular-nums">
+                        {refund.headline}
+                      </span>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Order {formatINR(product.actualPrice)}
+                      </span>
+                    </div>
+                    {refund.dealFee > 0 && (
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        ({formatINR(refund.dealFee)} fee deducted)
+                      </span>
+                    )}
+                  </div>
+                );
+              })()
             ) : (
               <>
-                <span className="sv-h2 font-semibold text-ink">
+                <span className="sv-h2 font-semibold text-ink tabular-nums">
                   {formatINR(product.offerPrice)}
                 </span>
-                <span className="sv-micro text-ink-tertiary line-through">
+                <span className="sv-micro text-ink-tertiary line-through tabular-nums">
                   {formatINR(product.actualPrice)}
                 </span>
               </>

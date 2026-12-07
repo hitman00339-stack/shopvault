@@ -84,3 +84,27 @@ export function calculateAdminOrderProfit(
   return calculateOrderFinances({ orderAmount }, product, mediatorCommission)
     .adminProfit;
 }
+
+/**
+ * Computes net user refund display values for Commission deals,
+ * accounting for optional Deal Processing Fee deductions.
+ */
+export function getCommissionRefundDisplay(
+  product: {
+    offerPrice: number;
+    actualPrice: number;
+    dealFee?: number;
+  },
+  overrideDealFee?: number,
+): { dealFee: number; netRefund: number; headline: string } {
+  const dealFee = Math.max(0, overrideDealFee ?? product.dealFee ?? 0);
+  const grossBase =
+    product.offerPrice > 0 ? product.offerPrice : product.actualPrice;
+  const netRefund = Math.max(0, grossBase - dealFee);
+  return {
+    dealFee,
+    netRefund,
+    headline:
+      dealFee > 0 ? `Get ${formatINR(netRefund)} Refund` : 'Get Full Refund',
+  };
+}
