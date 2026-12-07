@@ -32,6 +32,7 @@ model User {
   supportTickets      SupportTicket[]
   notifications       Notification[]
   mediatorCommissions ProductMediatorCommission[]
+  abandonedCarts      AbandonedCart[]
 }
 
 model Brand {
@@ -71,6 +72,7 @@ model Product {
   updatedAt           DateTime @updatedAt
   orders              Order[]
   mediatorCommissions ProductMediatorCommission[]
+  abandonedCarts      AbandonedCart[]
 
   @@index([brandId])
   @@index([dealCategory])
@@ -166,4 +168,19 @@ model ProductMediatorCommission {
   @@unique([productId, mediatorId])
   @@index([mediatorId])
   @@index([productId])
+}
+
+model AbandonedCart {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  isCalled    Boolean  @default(false)
+  isConverted Boolean  @default(false)
+
+  @@index([userId])
+  @@index([productId])
+  @@index([isCalled, isConverted, createdAt])
 }

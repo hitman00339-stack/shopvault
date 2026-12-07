@@ -133,11 +133,11 @@ export function ProductCard({
           </div>
         }
       >
-        <div className="flex flex-col gap-2 flex-1">
+        <div className="flex flex-col gap-1.5 sm:gap-2 flex-1">
           {/* Deal Category tag for Exchange / Empty Box */}
           {(product.dealCategory === 'EXCHANGE' ||
             product.dealCategory === 'EMPTY_BOX') && (
-            <div>
+            <div className="hidden sm:block">
               <Chip tone="info">
                 {product.dealCategory === 'EXCHANGE'
                   ? 'Exchange Deal'
@@ -149,8 +149,8 @@ export function ProductCard({
           {/* Title */}
           <h3 className="sv-product-title text-ink">{product.name}</h3>
 
-          {/* Stock & Custom Deal Timer */}
-          <div className="flex flex-col gap-1">
+          {/* Stock & Custom Deal Timer (hidden on mobile for compact Blinkit density) */}
+          <div className="hidden sm:flex flex-col gap-1">
             <span className="sv-micro text-ink-secondary">
               {isSoldOut ? 'Out of stock' : `${product.available} slots left`}
             </span>
@@ -170,9 +170,9 @@ export function ProductCard({
             )}
           </div>
 
-          {/* Price */}
-          <div className="flex flex-wrap items-baseline gap-2 pt-1">
-            <span className="sv-h2 font-semibold text-accent tabular-nums">
+          {/* Bold Price */}
+          <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">
+            <span className="sv-body sm:sv-h2 font-bold text-accent tabular-nums">
               {formatINR(netCost)}
             </span>
             <span className="sv-micro text-ink-tertiary line-through tabular-nums">
@@ -190,14 +190,15 @@ export function ProductCard({
           )}
 
           {/* Actions pinned at bottom */}
-          <div className="mt-auto pt-2 flex flex-col gap-1">
+          <div className="mt-auto pt-1 sm:pt-2 flex flex-col gap-1">
             {isSoldOut ? (
-              <Button variant="secondary" fullWidth disabled>
+              <Button variant="secondary" size="sm" fullWidth disabled>
                 Sold out
               </Button>
             ) : (
               <Button
                 variant="primary"
+                size="sm"
                 fullWidth
                 onClick={() => onBuyNow?.(product)}
               >
@@ -209,7 +210,7 @@ export function ProductCard({
               href={product.sourceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="sv-card-ext-link"
+              className="sv-card-ext-link hidden sm:inline-flex"
             >
               <span>View product</span>
               <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />

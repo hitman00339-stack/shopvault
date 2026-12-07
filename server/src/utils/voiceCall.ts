@@ -8,6 +8,11 @@ export function buildMediatorReminderHindiMessage(mediatorName: string): string 
   return `नमस्ते ${cleanName}। ShopVault से आपके एक ऑर्डर के 10 दिन पूरे हो गए हैं। कृपया अपना रिव्यू और स्क्रीनशॉट अपलोड करें।`;
 }
 
+export function buildAbandonedCartHindiMessage(productName: string): string {
+  const cleanProduct = productName.trim() || 'यह प्रोडक्ट';
+  return `नमस्ते सर, आपने ShopVault पर ${cleanProduct} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी।`;
+}
+
 /**
  * Triggers an OmniDimension voice call in Hindi without crashing the caller on failure.
  */
@@ -59,6 +64,18 @@ export async function triggerMediatorReminderCall(
   return triggerHindiVoiceCall(
     phoneNumber,
     buildMediatorReminderHindiMessage(mediatorName),
+    extraContext,
+  );
+}
+
+export async function triggerAbandonedCartCall(
+  phoneNumber: string,
+  productName: string,
+  extraContext: Record<string, unknown> = {},
+): Promise<boolean> {
+  return triggerHindiVoiceCall(
+    phoneNumber,
+    buildAbandonedCartHindiMessage(productName),
     extraContext,
   );
 }

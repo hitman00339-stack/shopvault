@@ -21,4 +21,5 @@ export const queryKeys = {
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,
   commissions: ['commissions'] as const,
+  abandonedCarts: ['orders', 'abandoned'] as const,
 };

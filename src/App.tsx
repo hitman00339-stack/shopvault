@@ -47,6 +47,14 @@ export function App() {
             path="/user"
             element={
               <ProtectedRoute allowedRoles={['user']}>
+                <Navigate to="/user/discover" replace />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/dashboard"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
                 <UserDashboardPage />
               </ProtectedRoute>
             }
@@ -133,6 +141,16 @@ export function App() {
           />
 
           {/* Mediator Portal (Protected for Mediator role + Admin approval gate) */}
+          <Route
+            path="/mediator"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <Navigate to="/mediator/queue" replace />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/mediator/queue"
             element={

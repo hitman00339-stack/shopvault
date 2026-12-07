@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import {
+  processAbandonedCarts,
   processMediatorTenDayReminders,
   processPendingAdminExchangeFollowups,
 } from '../jobs/reminders';
@@ -20,9 +21,10 @@ router.get('/mediator-reminders', async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const [mediatorResult, adminFollowups] = await Promise.all([
+    const [mediatorResult, adminFollowups, abandonedResult] = await Promise.all([
       processMediatorTenDayReminders(),
       processPendingAdminExchangeFollowups(),
+      processAbandonedCarts(),
     ]);
 
     res.json({
@@ -30,10 +32,25 @@ router.get('/mediator-reminders', async (req: Request, res: Response): Promise<v
       remindedCount: mediatorResult.remindedCount,
       orderIds: mediatorResult.orderIds,
       adminCallsTriggered: adminFollowups,
+      abandonedCallsTriggered: abandonedResult.calledCount,
     });
   } catch (err) {
     console.error('Cron mediator-reminders error:', err);
     res.status(500).json({ error: 'Failed to process mediator reminders.' });
+  }
+});
+
+router.get('/abandoned-carts', async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!isAuthorizedCron(req)) {
+      res.status(401).json({ error: 'Unauthorized cron trigger.' });
+      return;
+    }
+    const result = await processAbandonedCarts();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('Cron abandoned-carts error:', err);
+    res.status(500).json({ error: 'Failed to process abandoned carts.' });
   }
 });
 

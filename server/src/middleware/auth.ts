@@ -25,6 +25,29 @@ export function signToken(payload: AuthPayload): string {
   return jwt.sign(normalizedPayload, getJwtSecret(), { expiresIn: '7d' });
 }
 
+export function signSignupVerificationToken(email: string): string {
+  return jwt.sign(
+    { email: email.trim().toLowerCase(), purpose: 'signup-otp' },
+    getJwtSecret(),
+    { expiresIn: '15m' },
+  );
+}
+
+export function verifySignupVerificationToken(token: string): string | null {
+  try {
+    const decoded = jwt.verify(token, getJwtSecret()) as {
+      email?: string;
+      purpose?: string;
+    };
+    if (decoded.purpose !== 'signup-otp' || typeof decoded.email !== 'string') {
+      return null;
+    }
+    return decoded.email.trim().toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 export function authenticate(
   req: AuthenticatedRequest,
   res: Response,

@@ -275,6 +275,8 @@ export async function signupUser(input: {
   phone?: string;
   password: string;
   role?: 'user' | 'mediator' | 'USER' | 'MEDIATOR';
+  otp?: string;
+  verificationToken?: string;
 }): Promise<AuthSession> {
   const data = await apiClient<AuthResponse>('/api/auth/signup', {
     method: 'POST',
@@ -284,11 +286,32 @@ export async function signupUser(input: {
       ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
       password: input.password,
       role: input.role ?? 'USER',
+      ...(input.otp?.trim() ? { otp: input.otp.trim() } : {}),
+      ...(input.verificationToken
+        ? { verificationToken: input.verificationToken }
+        : {}),
     }),
   });
   setAuthToken(data.token);
   saveSession(data.user);
   return data.user;
+}
+
+export async function verifySignupOtp(input: {
+  email: string;
+  otp: string;
+}): Promise<{ verificationToken?: string }> {
+  const data = await apiClient<AuthResponse & { verificationToken?: string }>(
+    '/api/auth/verify-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: input.email.trim(),
+        otp: input.otp.trim(),
+      }),
+    },
+  );
+  return { verificationToken: data.verificationToken };
 }
 
 export async function sendOtp(input: {
@@ -545,11 +568,38 @@ export async function deleteProduct(id: string): Promise<void> {
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
 }
 
+export interface AbandonedCartRecord {
+  id: string;
+  userId: string;
+  productId: string;
+  userName: string;
+  userPhone: string;
+  userEmail: string;
+  productName: string;
+  createdAt: string;
+  isCalled: boolean;
+  isConverted: boolean;
+}
+
+export async function trackAbandonedCart(productId: string): Promise<void> {
+  if (!getAuthToken() || !productId) return;
+  await apiClient<{ ok: boolean; id: string }>('/api/orders/abandoned', {
+    method: 'POST',
+    body: JSON.stringify({ productId }),
+  });
+}
+
+export async function fetchAbandonedCarts(): Promise<AbandonedCartRecord[]> {
+  if (!getAuthToken()) return [];
+  return apiClient<AbandonedCartRecord[]>('/api/orders/abandoned');
+}
+
 export async function submitOrder(formData: FormData): Promise<OrderSubmission> {
   const created = await apiClient<OrderSubmission>('/api/orders', {
     method: 'POST',
     body: formData,
   });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.abandonedCarts });
   return normalizeOrder(created);
 }
 

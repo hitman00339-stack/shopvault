@@ -23,7 +23,7 @@ export function getHomeRouteForRole(role?: string | null): string {
   const normalized = (role ?? '').trim().toUpperCase();
   if (normalized === 'ADMIN') return '/admin/dashboard';
   if (normalized === 'MEDIATOR') return '/mediator/queue';
-  return '/user';
+  return '/user/discover';
 }
 
 interface AuthContextValue {

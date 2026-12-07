@@ -49,13 +49,6 @@ interface NavItem {
 const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
   user: [
     {
-      to: '/user',
-      label: 'Dashboard',
-      shortLabel: 'Dashboard',
-      end: true,
-      icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
-    },
-    {
       to: '/user/discover',
       label: 'Available Deals',
       shortLabel: 'Shop',
@@ -66,6 +59,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Order History',
       shortLabel: 'Orders',
       icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/user/dashboard',
+      label: 'Dashboard',
+      shortLabel: 'Dashboard',
+      icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/user/deals',
@@ -184,13 +183,6 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
 
 const USER_MOBILE_TABS: NavItem[] = [
   {
-    to: '/user',
-    label: 'Dashboard',
-    shortLabel: 'Dashboard',
-    end: true,
-    icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
-  },
-  {
     to: '/user/discover',
     label: 'Available Deals',
     shortLabel: 'Shop',
@@ -203,6 +195,12 @@ const USER_MOBILE_TABS: NavItem[] = [
     icon: <ShoppingBag className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
+    to: '/user/dashboard',
+    label: 'Dashboard',
+    shortLabel: 'Dashboard',
+    icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
     to: '/user/profile',
     label: 'Profile',
     shortLabel: 'Profile',
@@ -211,7 +209,7 @@ const USER_MOBILE_TABS: NavItem[] = [
 ];
 
 const DEV_PORTAL_TARGETS: Record<PortalVariant, string> = {
-  user: '/user',
+  user: '/user/discover',
   mediator: '/mediator/queue',
   admin: '/admin/dashboard',
 };
@@ -231,10 +229,29 @@ export function AppShell({ variant, children }: AppShellProps) {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
+  const [headerHidden, setHeaderHidden] = useState(false);
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    setHeaderHidden(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    let lastY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      if (currentY <= 48) {
+        setHeaderHidden(false);
+      } else if (currentY > lastY + 8 && currentY > 64) {
+        setHeaderHidden(true);
+      } else if (currentY < lastY - 6) {
+        setHeaderHidden(false);
+      }
+      lastY = currentY;
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   useEffect(() => {
     if (!session) {
@@ -489,8 +506,12 @@ export function AppShell({ variant, children }: AppShellProps) {
 
       {/* Main Column */}
       <div className="flex flex-col flex-1 min-w-0">
-        {/* Mobile (<768) Sticky Glass Top Bar: ShopVault left, search + theme right */}
-        <header className="sv-mobile-topbar sv-glass">
+        {/* Mobile (<768) Sticky Glass Top Bar: hides on scroll down, shows on scroll up */}
+        <header
+          className={`sv-mobile-topbar sv-glass ${
+            headerHidden ? 'sv-mobile-topbar--hidden' : ''
+          }`.trim()}
+        >
           <Link
             to="/"
             className="sv-tap-link gap-2 min-w-0 no-underline text-ink"

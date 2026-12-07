@@ -36,6 +36,7 @@ import {
   formatINR,
   loadSession,
   submitOrder,
+  trackAbandonedCart,
 } from '../../lib/api';
 import { getCommissionRefundDisplay } from '../../lib/utils';
 
@@ -150,6 +151,7 @@ export function BuyNowSheet({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sampleBtnRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
+  const trackedCartKeyRef = useRef<string>('');
   const session = loadSession();
   const isMediator = session?.role === 'mediator';
   const isOpen = open ?? Boolean(product);
@@ -233,6 +235,19 @@ export function BuyNowSheet({
       active = false;
     };
   }, [isOpen, isMediator]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      trackedCartKeyRef.current = '';
+      return;
+    }
+    if (!activeProduct || !session || isMediator || session.role === 'admin') {
+      return;
+    }
+    if (trackedCartKeyRef.current === activeProduct.id) return;
+    trackedCartKeyRef.current = activeProduct.id;
+    void trackAbandonedCart(activeProduct.id).catch(() => {});
+  }, [isOpen, activeProduct?.id, isMediator, session?.role]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Link,
   useLocation,
@@ -8,19 +8,21 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Clock,
   Eye,
   EyeOff,
   Lock,
+  Mail,
   Moon,
   ShieldCheck,
   Sun,
   Zap,
 } from 'lucide-react';
-import { Button, Input, Logo, Toast } from '../components/ui';
+import { Button, Input, Logo, OtpInput, Toast } from '../components/ui';
 import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
-import { signupUser } from '../lib/api';
+import { sendOtp, signupUser, verifySignupOtp } from '../lib/api';
 import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
@@ -48,6 +50,7 @@ export function SignupPage() {
   const initialRole: 'USER' | 'MEDIATOR' =
     stateRole === 'MEDIATOR' || paramRole === 'MEDIATOR' ? 'MEDIATOR' : 'USER';
 
+  const [step, setStep] = useState<'details' | 'otp'>('details');
   const [role, setRole] = useState<'USER' | 'MEDIATOR'>(initialRole);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -55,12 +58,24 @@ export function SignupPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  const [otp, setOtp] = useState('');
+  const [resendSeconds, setResendSeconds] = useState(0);
+
   const [submitted, setSubmitted] = useState(false);
+  const [otpSubmitted, setOtpSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
   const [accountExistsBanner, setAccountExistsBanner] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | undefined>();
+
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendSeconds((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendSeconds]);
 
   const cleanPhoneDigits = phone.replace(/\D/g, '');
 
@@ -82,6 +97,11 @@ export function SignupPage() {
   const passwordError =
     submitted && password.length < 6
       ? 'Password must be at least 6 characters.'
+      : undefined;
+
+  const otpError =
+    otpSubmitted && otp.trim().length !== 6
+      ? 'Enter the 6-digit verification code sent to your email.'
       : undefined;
 
   const applyCaughtError = (err: unknown, fallback: string) => {
@@ -107,12 +127,34 @@ export function SignupPage() {
     setApiError(message);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setSubmitted(true);
+  const dispatchSignupOtp = async (): Promise<boolean> => {
     setApiError(undefined);
     setWakeUpNotice(undefined);
     setAccountExistsBanner(false);
+    setSubmitting(true);
+    try {
+      const res = await sendOtp({
+        email: email.trim(),
+        phone: cleanPhoneDigits,
+        name: name.trim(),
+        role: role === 'MEDIATOR' ? 'mediator' : 'user',
+        method: 'email',
+        type: 'signup',
+      });
+      setToastMessage(res.message);
+      setResendSeconds(30);
+      return true;
+    } catch (err) {
+      applyCaughtError(err, 'Failed to send verification OTP.');
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSendOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
 
     if (
       name.trim().length < 2 ||
@@ -123,19 +165,44 @@ export function SignupPage() {
       return;
     }
 
+    const ok = await dispatchSignupOtp();
+    if (ok) {
+      setOtp('');
+      setOtpSubmitted(false);
+      setStep('otp');
+    }
+  };
+
+  const handleVerifyAndCreateAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setOtpSubmitted(true);
+    setApiError(undefined);
+    setWakeUpNotice(undefined);
+
+    const cleanOtp = otp.trim();
+    if (cleanOtp.length !== 6) {
+      return;
+    }
+
     setSubmitting(true);
     try {
+      const { verificationToken } = await verifySignupOtp({
+        email: email.trim(),
+        otp: cleanOtp,
+      });
       const session = await signupUser({
         name: name.trim(),
         email: email.trim(),
         phone: cleanPhoneDigits,
         password,
         role,
+        otp: cleanOtp,
+        verificationToken,
       });
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
-      applyCaughtError(err, 'Failed to create account.');
+      applyCaughtError(err, 'OTP verification failed. Please check your code.');
     } finally {
       setSubmitting(false);
     }
@@ -178,7 +245,8 @@ export function SignupPage() {
             Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Create your ShopVault account to claim deals as a Member or verify claims as a Mediator.
+            Verify your email once to join ShopVault as a Member or apply as a
+            Mediator.
           </p>
         </div>
 
@@ -314,151 +382,255 @@ export function SignupPage() {
               )}
             </AnimatePresence>
 
-            <motion.div
-              {...cardMotion}
-              transition={{ duration: 0.25 }}
-              className="flex flex-col gap-4"
-            >
-              <header className="flex flex-col gap-1">
-                <h2 className="sv-h1 font-bold text-ink">Create account</h2>
-                <p className="sv-label text-ink-secondary m-0">
-                  Choose your role and complete your details.
-                </p>
-              </header>
-
-              {/* Role Pill Segmented Control: Member | Mediator */}
-              <div className="flex flex-col gap-1.5">
-                <div
-                  role="group"
-                  aria-label="Account role"
-                  className="sv-segmented-control"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="sv-segmented-slider"
-                    style={{
-                      width: 'calc((100% - var(--space-8)) / 2)',
-                      transform: `translateX(${roleIndex * 100}%)`,
-                    }}
-                  />
-                  {SIGNUP_ROLES.map((item) => {
-                    const selected = role === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setRole(item.id)}
-                        aria-pressed={selected}
-                        className={`sv-segmented-option ${
-                          selected ? 'sv-segmented-option--active' : ''
-                        }`.trim()}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {role === 'MEDIATOR' && (
-                  <span className="sv-micro text-ink-secondary">
-                    Mediator accounts start as Pending until approved by an Admin.
-                  </span>
-                )}
-              </div>
-
-              <form
-                onSubmit={handleSubmit}
-                noValidate
-                className="flex flex-col gap-3.5"
+            {step === 'details' ? (
+              <motion.div
+                key="signup-step-1"
+                {...cardMotion}
+                transition={{ duration: 0.25 }}
+                className="flex flex-col gap-4"
               >
-                <Input
-                  size="lg"
-                  label="Full Name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Enter your full name"
-                  error={nameError}
-                  required
-                />
+                <header className="flex flex-col gap-1">
+                  <span className="sv-micro text-accent">Step 1 of 2</span>
+                  <h2 className="sv-h1 font-bold text-ink">Create account</h2>
+                  <p className="sv-label text-ink-secondary m-0">
+                    Choose your role and enter your details to receive an email OTP.
+                  </p>
+                </header>
 
-                <Input
-                  size="lg"
-                  type="email"
-                  label="Email address"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (accountExistsBanner) setAccountExistsBanner(false);
-                  }}
-                  placeholder="name@example.com"
-                  error={emailError}
-                  required
-                />
+                {/* Role Pill Segmented Control: Member | Mediator */}
+                <div className="flex flex-col gap-1.5">
+                  <div
+                    role="group"
+                    aria-label="Account role"
+                    className="sv-segmented-control"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="sv-segmented-slider"
+                      style={{
+                        width: 'calc((100% - var(--space-8)) / 2)',
+                        transform: `translateX(${roleIndex * 100}%)`,
+                      }}
+                    />
+                    {SIGNUP_ROLES.map((item) => {
+                      const selected = role === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setRole(item.id)}
+                          aria-pressed={selected}
+                          className={`sv-segmented-option ${
+                            selected ? 'sv-segmented-option--active' : ''
+                          }`.trim()}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {role === 'MEDIATOR' && (
+                    <span className="sv-micro text-ink-secondary">
+                      Mediator accounts start as Pending until approved by an Admin.
+                    </span>
+                  )}
+                </div>
 
-                <Input
-                  size="lg"
-                  type="tel"
-                  label="Phone Number"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="10-digit mobile number"
-                  error={phoneError}
-                  required
-                />
+                <form
+                  onSubmit={handleSendOtp}
+                  noValidate
+                  className="flex flex-col gap-3.5"
+                >
+                  <Input
+                    size="lg"
+                    label="Full Name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Enter your full name"
+                    error={nameError}
+                    required
+                  />
 
-                <Input
-                  size="lg"
-                  type={showPassword ? 'text' : 'password'}
-                  label="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  error={passwordError}
-                  rightElement={
+                  <Input
+                    size="lg"
+                    type="email"
+                    label="Email address"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (accountExistsBanner) setAccountExistsBanner(false);
+                    }}
+                    placeholder="name@example.com"
+                    error={emailError}
+                    required
+                  />
+
+                  <Input
+                    size="lg"
+                    type="tel"
+                    label="Phone Number"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    error={phoneError}
+                    required
+                  />
+
+                  <Input
+                    size="lg"
+                    type={showPassword ? 'text' : 'password'}
+                    label="Password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    error={passwordError}
+                    rightElement={
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="sv-input-clear"
+                        aria-label={
+                          showPassword ? 'Hide password' : 'Show password'
+                        }
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    }
+                    required
+                  />
+
+                  <AnimatePresence mode="wait">
+                    {apiError && (
+                      <motion.span
+                        key={apiError}
+                        {...alertMotion}
+                        transition={{ duration: 0.2 }}
+                        className="sv-label text-danger"
+                        role="alert"
+                      >
+                        {apiError}
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    loading={submitting}
+                    className="sv-btn-lift mt-1"
+                    rightIcon={<ArrowRight className="w-4 h-4" />}
+                  >
+                    {submitting ? 'Sending OTP...' : 'Send OTP'}
+                  </Button>
+                </form>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="signup-step-2"
+                {...cardMotion}
+                transition={{ duration: 0.25 }}
+                className="flex flex-col gap-4"
+              >
+                <header className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="sv-micro text-accent">Step 2 of 2</span>
                     <button
                       type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="sv-input-clear"
-                      aria-label={
-                        showPassword ? 'Hide password' : 'Show password'
-                      }
+                      onClick={() => {
+                        setStep('details');
+                        setApiError(undefined);
+                      }}
+                      className="sv-tap-link sv-label text-ink-secondary"
                     >
-                      {showPassword ? (
-                        <EyeOff className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-4 h-4" aria-hidden="true" />
-                      )}
+                      <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                      <span>Edit details</span>
                     </button>
-                  }
-                  required
-                />
+                  </div>
+                  <h2 className="sv-h1 font-bold text-ink">Verify your email</h2>
+                  <p className="sv-label text-ink-secondary m-0">
+                    Enter the 6-digit verification code sent to{' '}
+                    <strong className="text-ink">{email.trim()}</strong>.
+                  </p>
+                </header>
 
-                <AnimatePresence mode="wait">
-                  {apiError && (
-                    <motion.span
-                      key={apiError}
-                      {...alertMotion}
-                      transition={{ duration: 0.2 }}
-                      className="sv-label text-danger"
-                      role="alert"
-                    >
-                      {apiError}
-                    </motion.span>
-                  )}
-                </AnimatePresence>
+                <div className="bg-canvas p-3 rounded-sm border border-line flex items-center gap-2.5">
+                  <Mail className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                  <span className="sv-label text-ink-secondary truncate">
+                    {role === 'MEDIATOR'
+                      ? 'Mediator account (Admin approval required after verification)'
+                      : 'Member account'}
+                  </span>
+                </div>
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={submitting}
-                  className="sv-btn-lift mt-1"
-                  rightIcon={<ArrowRight className="w-4 h-4" />}
+                <form
+                  onSubmit={handleVerifyAndCreateAccount}
+                  noValidate
+                  className="flex flex-col gap-4"
                 >
-                  {submitting ? 'Creating Account...' : 'Create Account'}
-                </Button>
-              </form>
-            </motion.div>
+                  <OtpInput
+                    value={otp}
+                    onChange={(val) => {
+                      setOtp(val);
+                      if (apiError) setApiError(undefined);
+                    }}
+                    label="6-Digit OTP"
+                    error={otpError}
+                    disabled={submitting}
+                  />
+
+                  <AnimatePresence mode="wait">
+                    {apiError && (
+                      <motion.span
+                        key={apiError}
+                        {...alertMotion}
+                        transition={{ duration: 0.2 }}
+                        className="sv-label text-danger"
+                        role="alert"
+                      >
+                        {apiError}
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    loading={submitting}
+                    className="sv-btn-lift"
+                    rightIcon={<ArrowRight className="w-4 h-4" />}
+                  >
+                    {submitting
+                      ? 'Verifying & Creating...'
+                      : 'Verify & Create Account'}
+                  </Button>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="sv-label text-ink-secondary">
+                      Didn&apos;t receive the code?
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={resendSeconds > 0 || submitting}
+                      onClick={() => void dispatchSignupOtp()}
+                    >
+                      {resendSeconds > 0
+                        ? `Resend in ${resendSeconds}s`
+                        : 'Resend OTP'}
+                    </Button>
+                  </div>
+                </form>
+              </motion.div>
+            )}
 
             <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
               <span className="sv-label text-ink-secondary">

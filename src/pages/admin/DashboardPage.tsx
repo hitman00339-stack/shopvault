@@ -32,6 +32,7 @@ import type {
 import {
   addBrandFunds,
   deriveEscrowOrderState,
+  fetchAbandonedCarts,
   fetchAllOrders,
   fetchAllUsers,
   fetchBrands,
@@ -40,6 +41,7 @@ import {
   markOrderSentToSeller,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
+  type AbandonedCartRecord,
 } from '../../lib/api';
 import { calculateOrderFinances, formatINR } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
@@ -55,7 +57,8 @@ type AdminTab =
   | 'Financials'
   | 'Seller Ledger'
   | 'Brand View'
-  | 'Mediator View';
+  | 'Mediator View'
+  | 'Abandoned Carts';
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
@@ -63,6 +66,7 @@ const ADMIN_TABS: AdminTab[] = [
   'Seller Ledger',
   'Brand View',
   'Mediator View',
+  'Abandoned Carts',
 ];
 
 type OrderCategoryFilter = 'ALL' | DealCategory;
@@ -154,6 +158,17 @@ export function DashboardPage() {
   } = useQuery({
     queryKey: queryKeys.adminUsers,
     queryFn: fetchAllUsers,
+  });
+
+  const {
+    data: abandonedCarts = [],
+    isLoading: abandonedLoading,
+    isError: abandonedError,
+    error: abandonedErrorObj,
+    refetch: refetchAbandoned,
+  } = useQuery({
+    queryKey: queryKeys.abandonedCarts,
+    queryFn: fetchAbandonedCarts,
   });
 
   const loading =
@@ -1130,6 +1145,82 @@ export function DashboardPage() {
     },
   ];
 
+  const abandonedColumns: TableColumn<AbandonedCartRecord>[] = [
+    {
+      key: 'userName',
+      header: 'User Name',
+      align: 'left',
+      render: (row) => (
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Avatar name={row.userName} size="sm" />
+          <span className="sv-body font-medium text-ink truncate">
+            {row.userName}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'phone',
+      header: 'Phone',
+      align: 'left',
+      render: (row) => (
+        <span className="sv-label text-ink-secondary tabular-nums">
+          {row.userPhone}
+        </span>
+      ),
+    },
+    {
+      key: 'productName',
+      header: 'Product Name',
+      align: 'left',
+      render: (row) => (
+        <span
+          className="sv-body text-ink truncate block max-w-xs"
+          title={row.productName}
+        >
+          {row.productName.length > 42
+            ? `${row.productName.slice(0, 42).trimEnd()}...`
+            : row.productName}
+        </span>
+      ),
+    },
+    {
+      key: 'createdAt',
+      header: 'Time Viewed',
+      align: 'left',
+      render: (row) => (
+        <span className="sv-label text-ink-secondary tabular-nums">
+          {new Date(row.createdAt).toLocaleString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </span>
+      ),
+    },
+    {
+      key: 'isCalled',
+      header: 'Call Status',
+      align: 'left',
+      render: (row) => (
+        <Chip tone={row.isCalled ? 'success' : 'warning'}>
+          {row.isCalled ? 'Called' : 'Not Called'}
+        </Chip>
+      ),
+    },
+    {
+      key: 'isConverted',
+      header: 'Converted',
+      align: 'right',
+      render: (row) => (
+        <Chip tone={row.isConverted ? 'success' : 'neutral'}>
+          {row.isConverted ? 'Yes' : 'No'}
+        </Chip>
+      ),
+    },
+  ];
+
   return (
     <AppShell variant="admin" title="Dashboard">
       <div className="flex flex-col gap-3">
@@ -1841,6 +1932,90 @@ export function DashboardPage() {
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
                         <Chip tone="success">{row.verifiedCount} verified</Chip>
                         <Chip tone="warning">{row.pendingCount} pending</Chip>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {activeTab === 'Abandoned Carts' && (
+          <section
+            aria-label="Abandoned carts tracking"
+            className="sv-tab-panel flex flex-col gap-4"
+          >
+            {abandonedLoading ? (
+              <Card className="p-4 flex flex-col gap-3" aria-busy="true">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+                <Skeleton variant="text" />
+              </Card>
+            ) : abandonedError ? (
+              <EmptyState
+                title="Unable to load abandoned carts"
+                description={
+                  abandonedErrorObj instanceof Error
+                    ? abandonedErrorObj.message
+                    : 'Please retry loading abandoned cart events.'
+                }
+                action={{
+                  label: 'Retry',
+                  onClick: () => void refetchAbandoned(),
+                }}
+              />
+            ) : abandonedCarts.length === 0 ? (
+              <EmptyState
+                title="No abandoned carts yet"
+                description="Users who open Buy Now without placing an order will appear here."
+              />
+            ) : (
+              <>
+                <Table
+                  ariaLabel="Abandoned carts and Hindi AI call tracking"
+                  columns={abandonedColumns}
+                  rows={abandonedCarts}
+                  keyExtractor={(r) => r.id}
+                />
+                <div className="sv-mobile-cards">
+                  {abandonedCarts.map((row) => (
+                    <Card key={row.id} className="flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar name={row.userName} size="sm" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="sv-body font-semibold text-ink truncate">
+                              {row.userName}
+                            </span>
+                            <span className="sv-label text-ink-secondary tabular-nums">
+                              {row.userPhone}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="sv-micro text-ink-secondary tabular-nums shrink-0">
+                          {new Date(row.createdAt).toLocaleString('en-IN', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+
+                      <span className="sv-body text-ink font-medium">
+                        {row.productName.length > 60
+                          ? `${row.productName.slice(0, 60).trimEnd()}...`
+                          : row.productName}
+                      </span>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                        <Chip tone={row.isCalled ? 'success' : 'warning'}>
+                          {row.isCalled ? 'Called' : 'Not Called'}
+                        </Chip>
+                        <Chip tone={row.isConverted ? 'success' : 'neutral'}>
+                          Converted: {row.isConverted ? 'Yes' : 'No'}
+                        </Chip>
                       </div>
                     </Card>
                   ))}

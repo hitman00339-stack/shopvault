@@ -413,6 +413,15 @@ router.post(
               userReviewText,
             },
           });
+          await prisma.abandonedCart.updateMany({
+            where: {
+              userId: req.user.userId,
+              productId,
+              isConverted: false,
+            },
+            data: { isConverted: true },
+          });
+
           res.status(200).json(serializeOrder(updated, req.user.role === 'admin'));
           return;
         }
@@ -494,10 +503,113 @@ router.post(
         console.warn('Admin order details email warning:', err);
       });
 
+      await prisma.abandonedCart.updateMany({
+        where: {
+          userId: req.user.userId,
+          productId,
+          isConverted: false,
+        },
+        data: { isConverted: true },
+      });
+
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
     } catch (err) {
       console.error('Create order error:', err);
       res.status(500).json({ error: 'Failed to submit order.' });
+    }
+  },
+);
+
+router.post(
+  '/abandoned',
+  authenticate,
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const productId = String((req.body as { productId?: string })?.productId ?? '').trim();
+      if (!productId) {
+        res.status(400).json({ error: 'productId is required.' });
+        return;
+      }
+
+      const product = await prisma.product.findUnique({
+        where: { id: productId },
+        select: { id: true },
+      });
+      if (!product) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const existing = await prisma.abandonedCart.findFirst({
+        where: {
+          userId: req.user.userId,
+          productId,
+          isConverted: false,
+          createdAt: { gte: recentCutoff },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+
+      if (existing) {
+        res.status(200).json({ ok: true, id: existing.id });
+        return;
+      }
+
+      const created = await prisma.abandonedCart.create({
+        data: {
+          userId: req.user.userId,
+          productId,
+        },
+        select: { id: true },
+      });
+
+      res.status(201).json({ ok: true, id: created.id });
+    } catch (err) {
+      console.error('Track abandoned cart error:', err);
+      res.status(500).json({ error: 'Failed to track cart.' });
+    }
+  },
+);
+
+router.get(
+  '/abandoned',
+  authenticate,
+  requireRole('admin'),
+  async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const carts = await prisma.abandonedCart.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: {
+          user: { select: { name: true, phone: true, email: true } },
+          product: { select: { name: true } },
+        },
+      });
+
+      res.json(
+        carts.map((cart) => ({
+          id: cart.id,
+          userId: cart.userId,
+          productId: cart.productId,
+          userName: cart.user?.name ?? 'User',
+          userPhone: cart.user?.phone ?? 'Not set',
+          userEmail: cart.user?.email ?? '',
+          productName: cart.product?.name ?? 'Product',
+          createdAt: cart.createdAt.toISOString(),
+          isCalled: Boolean(cart.isCalled),
+          isConverted: Boolean(cart.isConverted),
+        })),
+      );
+    } catch (err) {
+      console.error('Fetch abandoned carts error:', err);
+      res.status(500).json({ error: 'Failed to load abandoned carts.' });
     }
   },
 );

@@ -4,7 +4,9 @@ import { prisma } from '../prisma';
 import {
   authenticate,
   requireRole,
+  signSignupVerificationToken,
   signToken,
+  verifySignupVerificationToken,
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { sendEmailOtp } from '../utils/mailer';
@@ -86,15 +88,13 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
         res.status(400).json({ error: 'Full name is required (min 2 characters).' });
         return;
       }
+      if (cleanPhone.replace(/\D/g, '').length < 10) {
+        res.status(400).json({ error: 'A valid 10-digit phone number is required.' });
+        return;
+      }
       if (existing && existing.isVerified && existing.password) {
         res.status(409).json({
           error: 'An account with this email already exists. Please sign in.',
-        });
-        return;
-      }
-      if (otpMethod === 'voice' && cleanPhone.replace(/\D/g, '').length < 10) {
-        res.status(400).json({
-          error: 'A valid 10-digit phone number is required for voice call OTP.',
         });
         return;
       }
@@ -228,6 +228,7 @@ router.post('/verify-otp', async (req, res: Response): Promise<void> => {
 
     res.json({
       token,
+      verificationToken: signSignupVerificationToken(updated.email),
       user: formatUserResponse(updated),
     });
   } catch (err) {
@@ -283,6 +284,7 @@ router.post('/set-password', async (req, res: Response): Promise<void> => {
 
     res.json({
       token,
+      verificationToken: signSignupVerificationToken(updated.email),
       user: formatUserResponse(updated),
     });
   } catch (err) {
@@ -293,16 +295,21 @@ router.post('/set-password', async (req, res: Response): Promise<void> => {
 
 router.post('/signup', async (req, res: Response): Promise<void> => {
   try {
-    const { name, email, password, role, phone } = req.body as {
-      name?: string;
-      email?: string;
-      password?: string;
-      role?: string;
-      phone?: string;
-    };
+    const { name, email, password, role, phone, otp, verificationToken } =
+      req.body as {
+        name?: string;
+        email?: string;
+        password?: string;
+        role?: string;
+        phone?: string;
+        otp?: string;
+        verificationToken?: string;
+      };
 
     const cleanName = (name ?? '').trim();
     const cleanEmail = (email ?? '').trim().toLowerCase();
+    const cleanPhone = (phone ?? '').trim();
+    const cleanOtp = (otp ?? '').trim();
     const rawPassword = password ?? '';
     const isMediatorSignup =
       String(role ?? '').trim().toUpperCase() === 'MEDIATOR';
@@ -322,36 +329,62 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
     }
 
     const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
-    if (existing) {
+    if (!existing) {
+      res.status(403).json({
+        error: 'Email verification is required. Request an OTP code first.',
+      });
+      return;
+    }
+    if (existing.isVerified && existing.password) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
     }
 
+    const verifiedTokenEmail = verificationToken
+      ? verifySignupVerificationToken(verificationToken)
+      : null;
+    const hasVerifiedSessionProof =
+      existing.isVerified && verifiedTokenEmail === cleanEmail;
+    const hasMatchingPendingOtp =
+      Boolean(cleanOtp) &&
+      Boolean(existing.otpCode) &&
+      Boolean(existing.otpExpiresAt) &&
+      existing.otpCode === cleanOtp &&
+      existing.otpExpiresAt!.getTime() >= Date.now();
+
+    if (!hasVerifiedSessionProof && !hasMatchingPendingOtp) {
+      res.status(403).json({
+        error: 'Please verify your 6-digit OTP before creating your account.',
+      });
+      return;
+    }
+
     const hashedPassword = await bcrypt.hash(rawPassword, 10);
-    const created = await prisma.user.create({
+    const updated = await prisma.user.update({
+      where: { id: existing.id },
       data: {
         name: cleanName,
-        email: cleanEmail,
-        phone: phone?.trim() || null,
+        phone: cleanPhone || existing.phone || null,
         password: hashedPassword,
         role: requestedRole,
         mediatorStatus: isMediatorSignup ? 'PENDING' : null,
-        trustScore: 80,
         isVerified: true,
+        otpCode: null,
+        otpExpiresAt: null,
       },
     });
 
     const token = signToken({
-      userId: created.id,
-      email: created.email,
-      name: created.name,
-      role: created.role as 'user' | 'mediator' | 'admin',
-      mediatorStatus: created.mediatorStatus,
+      userId: updated.id,
+      email: updated.email,
+      name: updated.name,
+      role: updated.role as 'user' | 'mediator' | 'admin',
+      mediatorStatus: updated.mediatorStatus,
     });
 
     res.status(201).json({
       token,
-      user: formatUserResponse(created),
+      user: formatUserResponse(updated),
     });
   } catch (err) {
     console.error('Signup error:', err);

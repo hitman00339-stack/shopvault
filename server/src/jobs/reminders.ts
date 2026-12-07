@@ -4,10 +4,12 @@ import {
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
 import {
+  triggerAbandonedCartCall,
   triggerAdminExchangeAlertCall,
   triggerMediatorReminderCall,
 } from '../utils/voiceCall';
 
+const TEN_MINUTES_MS = 10 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
@@ -208,10 +210,62 @@ export async function processMediatorTenDayReminders(): Promise<{
   };
 }
 
+export async function processAbandonedCarts(): Promise<{
+  calledCount: number;
+  cartIds: string[];
+}> {
+  const cutoff = new Date(Date.now() - TEN_MINUTES_MS);
+  const dueCarts = await prisma.abandonedCart.findMany({
+    where: {
+      isCalled: false,
+      isConverted: false,
+      createdAt: { lte: cutoff },
+    },
+    include: {
+      user: { select: { id: true, name: true, phone: true } },
+      product: { select: { id: true, name: true } },
+    },
+    take: 50,
+  });
+
+  const calledIds: string[] = [];
+  for (const cart of dueCarts) {
+    const targetPhone = cart.user?.phone?.trim() || '';
+    const productName = cart.product?.name?.trim() || 'ShopVault Deal';
+
+    await prisma.abandonedCart.update({
+      where: { id: cart.id },
+      data: { isCalled: true },
+    });
+
+    if (targetPhone) {
+      await triggerAbandonedCartCall(targetPhone, productName, {
+        abandonedCartId: cart.id,
+        productId: cart.productId,
+        userId: cart.userId,
+      }).catch((err) => {
+        console.warn(`Abandoned cart AI call failed for ${cart.id}:`, err);
+      });
+    } else {
+      console.warn(
+        `Abandoned cart AI call skipped for ${cart.id}: user ${cart.userId} has no phone number.`,
+      );
+    }
+
+    calledIds.push(cart.id);
+  }
+
+  return {
+    calledCount: calledIds.length,
+    cartIds: calledIds,
+  };
+}
+
 export async function runScheduledReminders(): Promise<void> {
   await Promise.allSettled([
     processPendingAdminExchangeFollowups(),
     processMediatorTenDayReminders(),
+    processAbandonedCarts(),
   ]);
 }
 
