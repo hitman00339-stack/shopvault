@@ -153,3 +153,58 @@ export async function sendSupportTicketUpdatedEmail(
     throw new Error(result.error.message || 'Failed to send support update email.');
   }
 }
+
+export async function sendApprovalEmail(
+  email: string,
+  role: 'USER' | 'MEDIATOR',
+  productName: string,
+  amount: number,
+): Promise<void> {
+  const resend = getResendClient();
+  const fromEmail =
+    process.env.RESEND_FROM_EMAIL || 'shopvault@niranshtechnologies.com';
+  const formattedAmount = amount.toLocaleString('en-IN');
+
+  const bodyText =
+    role === 'USER'
+      ? `Your review for ${productName} has been approved! Your payout of ₹${formattedAmount} is being processed.`
+      : `The order for ${productName} has been approved. Your commission of ₹${formattedAmount} is being processed.`;
+
+  const html = `
+    <div style="background-color:#f5f5f7;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1d1d1f;">
+      <div style="max-width:480px;margin:0 auto;background-color:#ffffff;border-radius:16px;border:1px solid rgba(0,0,0,0.08);padding:32px;">
+        <div style="display:inline-block;background-color:#e8f3ec;color:#1a7f4b;font-weight:700;font-size:12px;letter-spacing:0.04em;text-transform:uppercase;padding:6px 12px;border-radius:999px;margin-bottom:20px;">
+          ShopVault Payout
+        </div>
+        <h1 style="margin:0 0 12px 0;font-size:20px;font-weight:600;color:#1d1d1f;">
+          Approval Confirmed
+        </h1>
+        <p style="margin:0 0 20px 0;font-size:15px;line-height:1.5;color:#1d1d1f;">
+          ${bodyText}
+        </p>
+        <div style="background-color:#e8f3ec;border-radius:12px;padding:16px;text-align:center;">
+          <div style="font-size:12px;text-transform:uppercase;color:#1a7f4b;margin-bottom:4px;">
+            ${role === 'USER' ? 'Approved Payout' : 'Approved Commission'}
+          </div>
+          <div style="font-size:24px;font-weight:700;color:#1a7f4b;">
+            ₹${formattedAmount}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const result = await resend.emails.send({
+    from: `ShopVault <${fromEmail}>`,
+    to: [email],
+    subject:
+      role === 'USER'
+        ? `Payout Approved: ₹${formattedAmount} for ${productName}`
+        : `Commission Approved: ₹${formattedAmount} for ${productName}`,
+    html,
+  });
+
+  if (result.error) {
+    throw new Error(result.error.message || 'Failed to send approval email.');
+  }
+}

@@ -217,13 +217,28 @@ export function OrdersPage() {
     },
     {
       key: 'amount',
-      header: 'AMOUNT',
+      header: 'PAYOUT & AMOUNT',
       align: 'right',
-      render: (order) => (
-        <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
-          {formatINR(order.orderAmount)}
-        </span>
-      ),
+      render: (order) => {
+        const product = productById[order.productId];
+        const payoutAmount = product?.offerPrice ?? order.orderAmount;
+        const isPaid =
+          order.userPayoutStatus === 'PAID' ||
+          order.payoutStatus === 'PAID_TO_USER';
+        return (
+          <div className="flex flex-col items-end gap-1">
+            <span className="sv-label text-ink-secondary tabular-nums whitespace-nowrap">
+              Order Amount: {formatINR(order.orderAmount)}
+            </span>
+            <span className="sv-body font-semibold text-ink tabular-nums whitespace-nowrap">
+              Your Payout: {formatINR(payoutAmount)}
+            </span>
+            <Chip tone={isPaid ? 'success' : 'warning'}>
+              {isPaid ? 'Payout Paid' : 'Payout Pending'}
+            </Chip>
+          </div>
+        );
+      },
     },
     {
       key: 'action',
@@ -362,13 +377,28 @@ export function OrdersPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
-                      <div className="flex flex-col">
-                        <span className="sv-micro text-ink-tertiary">
-                          ORDER AMOUNT
+                      <div className="flex flex-col gap-1">
+                        <span className="sv-label text-ink-secondary tabular-nums">
+                          Order Amount: {formatINR(order.orderAmount)}
                         </span>
-                        <span className="sv-h2 font-semibold text-ink tabular-nums">
-                          {formatINR(order.orderAmount)}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="sv-h2 font-semibold text-ink tabular-nums">
+                            Your Payout: {formatINR(product?.offerPrice ?? order.orderAmount)}
+                          </span>
+                          <Chip
+                            tone={
+                              order.userPayoutStatus === 'PAID' ||
+                              order.payoutStatus === 'PAID_TO_USER'
+                                ? 'success'
+                                : 'warning'
+                            }
+                          >
+                            {order.userPayoutStatus === 'PAID' ||
+                            order.payoutStatus === 'PAID_TO_USER'
+                              ? 'Payout Paid'
+                              : 'Payout Pending'}
+                          </Chip>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">

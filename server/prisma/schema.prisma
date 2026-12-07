@@ -28,6 +28,7 @@ model User {
   updatedAt      DateTime        @updatedAt
   orders         Order[]
   supportTickets SupportTicket[]
+  notifications  Notification[]
 }
 
 model Brand {
@@ -87,6 +88,9 @@ model Order {
   mediatorCommission       Float     @default(0)
   adminVerificationStatus  String    @default("PENDING")
   payoutStatus             String    @default("PENDING")
+  userPayoutStatus         String    @default("UNPAID")
+  mediatorPayoutStatus     String    @default("UNPAID")
+  sellerPaymentStatus      String    @default("UNPAID")
   refundStatus             String    @default("NONE")
   amountReceived           Boolean   @default(false)
   reviewLink               String?
@@ -107,4 +111,15 @@ model SupportTicket {
   attachmentUrl String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  title     String
+  message   String
+  type      String   @default("INFO")
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
 }

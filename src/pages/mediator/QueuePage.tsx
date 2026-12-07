@@ -206,13 +206,29 @@ export function QueuePage() {
     },
     {
       key: 'amount',
-      header: 'Order Amount',
+      header: 'Commission & Amount',
       align: 'right',
-      render: (row) => (
-        <span className="sv-body font-semibold text-ink tabular-nums">
-          {formatINR(row.orderAmount)}
-        </span>
-      ),
+      render: (row) => {
+        const prod = productById[row.productId];
+        const commission =
+          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+        const isPaid =
+          row.mediatorPayoutStatus === 'PAID' ||
+          row.payoutStatus === 'COMMISSION_PAID';
+        return (
+          <div className="flex flex-col items-end gap-1">
+            <span className="sv-body font-semibold text-ink tabular-nums">
+              Your Commission: {formatINR(commission)}
+            </span>
+            <span className="sv-micro text-ink-secondary tabular-nums">
+              Order: {formatINR(row.orderAmount)}
+            </span>
+            <Chip tone={isPaid ? 'success' : 'warning'}>
+              {isPaid ? 'Commission Paid' : 'Commission Pending'}
+            </Chip>
+          </div>
+        );
+      },
     },
     {
       key: 'date',
@@ -413,13 +429,37 @@ export function QueuePage() {
                         </button>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 text-ink-secondary sv-label">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-ink-secondary sv-label">
                         <span className="truncate">
                           {customerLabel} · {row.orderDate}
                         </span>
-                        <span className="font-semibold text-ink shrink-0">
+                        <span className="font-semibold text-ink shrink-0 tabular-nums">
                           {formatINR(row.orderAmount)}
                         </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
+                        <span className="sv-label font-semibold text-ink tabular-nums">
+                          Your Commission:{' '}
+                          {formatINR(
+                            row.mediatorCommission ??
+                              prod?.mediatorCommission ??
+                              0,
+                          )}
+                        </span>
+                        <Chip
+                          tone={
+                            row.mediatorPayoutStatus === 'PAID' ||
+                            row.payoutStatus === 'COMMISSION_PAID'
+                              ? 'success'
+                              : 'warning'
+                          }
+                        >
+                          {row.mediatorPayoutStatus === 'PAID' ||
+                          row.payoutStatus === 'COMMISSION_PAID'
+                            ? 'Commission Paid'
+                            : 'Commission Pending'}
+                        </Chip>
                       </div>
 
                       <div className="flex flex-wrap gap-2">

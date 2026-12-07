@@ -11,6 +11,7 @@ import brandsRouter from './routes/brands';
 import ordersRouter from './routes/orders';
 import usersRouter from './routes/users';
 import supportRouter from './routes/support';
+import notificationsRouter from './routes/notifications';
 import { ensureAdminExists } from './seed';
 
 dotenv.config();
@@ -46,6 +47,7 @@ app.use('/api/brands', brandsRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/support', supportRouter);
+app.use('/api/notifications', notificationsRouter);
 
 // Catch-all 404 handler (MUST BE THE VERY LAST MIDDLEWARE)
 app.use((req, res) => {

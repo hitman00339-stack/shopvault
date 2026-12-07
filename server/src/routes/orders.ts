@@ -8,6 +8,7 @@ import {
   requireRole,
   type AuthenticatedRequest,
 } from '../middleware/auth';
+import { sendApprovalEmail } from '../utils/mailer';
 
 const router = Router();
 
@@ -62,6 +63,9 @@ type OrderRecordWithUser = {
   mediatorCommission: number;
   adminVerificationStatus: string;
   payoutStatus: string;
+  userPayoutStatus: string;
+  mediatorPayoutStatus: string;
+  sellerPaymentStatus: string;
   refundStatus: string;
   amountReceived: boolean;
   reviewLink: string | null;
@@ -113,6 +117,9 @@ function serializeOrder(o: OrderRecordWithUser) {
       | 'PENDING'
       | 'PAID_TO_USER'
       | 'COMMISSION_PAID',
+    userPayoutStatus: (o.userPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
+    mediatorPayoutStatus: (o.mediatorPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
+    sellerPaymentStatus: (o.sellerPaymentStatus || 'UNPAID') as 'UNPAID' | 'PAID',
     refundStatus: o.refundStatus as
       | 'NONE'
       | 'REQUESTED'
@@ -532,8 +539,87 @@ router.patch(
               ifscCode: true,
             },
           },
+          product: {
+            select: {
+              name: true,
+              offerPrice: true,
+              mediatorCommission: true,
+            },
+          },
         },
       });
+
+      if (decision === 'APPROVED') {
+        const productName = updated.product?.name ?? 'ShopVault Deal';
+        const userPayoutAmount =
+          updated.product?.offerPrice ?? updated.orderAmount;
+        const mediatorCommissionAmount =
+          updated.mediatorCommission || updated.product?.mediatorCommission || 0;
+        const userRecipientEmail =
+          updated.user?.email || updated.userEmail || '';
+
+        const notificationTasks: Array<Promise<unknown>> = [
+          prisma.notification.create({
+            data: {
+              userId: updated.userId,
+              title: 'Review Approved',
+              message: `Your review for ${productName} has been approved! Your payout of ₹${userPayoutAmount.toLocaleString('en-IN')} is being processed.`,
+              type: 'PAYOUT',
+            },
+          }),
+        ];
+
+        if (userRecipientEmail) {
+          notificationTasks.push(
+            sendApprovalEmail(
+              userRecipientEmail,
+              'USER',
+              productName,
+              userPayoutAmount,
+            ).catch((err) => {
+              console.warn('User approval email warning:', err);
+            }),
+          );
+        }
+
+        const mediatorNameTrimmed = updated.mediatorName.trim();
+        if (mediatorNameTrimmed) {
+          const mediatorUser = await prisma.user.findFirst({
+            where: {
+              name: { equals: mediatorNameTrimmed, mode: 'insensitive' },
+              role: { in: ['mediator', 'MEDIATOR'] },
+            },
+          });
+
+          if (mediatorUser) {
+            notificationTasks.push(
+              prisma.notification.create({
+                data: {
+                  userId: mediatorUser.id,
+                  title: 'Order Approved',
+                  message: `The order for ${productName} has been approved. Your commission of ₹${mediatorCommissionAmount.toLocaleString('en-IN')} is being processed.`,
+                  type: 'COMMISSION',
+                },
+              }),
+            );
+
+            if (mediatorUser.email) {
+              notificationTasks.push(
+                sendApprovalEmail(
+                  mediatorUser.email,
+                  'MEDIATOR',
+                  productName,
+                  mediatorCommissionAmount,
+                ).catch((err) => {
+                  console.warn('Mediator approval email warning:', err);
+                }),
+              );
+            }
+          }
+        }
+
+        await Promise.allSettled(notificationTasks);
+      }
 
       res.json(serializeOrder(updated));
     } catch (err) {
@@ -714,6 +800,74 @@ router.patch(
     } catch (err) {
       console.error('Update financials error:', err);
       res.status(500).json({ error: 'Failed to update order financials.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/payout-status',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const { userPayoutStatus, mediatorPayoutStatus, sellerPaymentStatus } =
+        req.body as {
+          userPayoutStatus?: string;
+          mediatorPayoutStatus?: string;
+          sellerPaymentStatus?: string;
+        };
+
+      const data: Record<string, unknown> = {};
+      const valid = new Set(['UNPAID', 'PAID']);
+
+      if (userPayoutStatus && valid.has(userPayoutStatus.toUpperCase())) {
+        const nextUser = userPayoutStatus.toUpperCase();
+        data.userPayoutStatus = nextUser;
+        if (nextUser === 'PAID') {
+          data.payoutStatus = 'PAID_TO_USER';
+        }
+      }
+
+      if (mediatorPayoutStatus && valid.has(mediatorPayoutStatus.toUpperCase())) {
+        const nextMed = mediatorPayoutStatus.toUpperCase();
+        data.mediatorPayoutStatus = nextMed;
+        if (nextMed === 'PAID' && !data.payoutStatus) {
+          data.payoutStatus = 'COMMISSION_PAID';
+        }
+      }
+
+      if (sellerPaymentStatus && valid.has(sellerPaymentStatus.toUpperCase())) {
+        const nextSeller = sellerPaymentStatus.toUpperCase();
+        data.sellerPaymentStatus = nextSeller;
+        data.amountReceived = nextSeller === 'PAID';
+      }
+
+      if (Object.keys(data).length === 0) {
+        res.status(400).json({ error: 'Provide at least one valid UNPAID/PAID payout status.' });
+        return;
+      }
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data,
+        include: {
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+        },
+      });
+
+      res.json(serializeOrder(updated));
+    } catch (err) {
+      console.error('Update payout status error:', err);
+      res.status(500).json({ error: 'Failed to update payout status.' });
     }
   },
 );

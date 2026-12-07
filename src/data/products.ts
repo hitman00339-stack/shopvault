@@ -33,6 +33,7 @@ export type DealType = 'review' | 'rating';
 export type VerificationStatus = 'pending' | 'verified' | 'rejected';
 export type AdminVerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 export type PayoutStatus = 'PENDING' | 'PAID_TO_USER' | 'COMMISSION_PAID';
+export type TriplePayoutStatus = 'UNPAID' | 'PAID';
 export type RefundStatus = 'NONE' | 'REQUESTED' | 'APPROVED' | 'REJECTED';
 export type ReviewApprovalStatus = 'NONE' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -75,6 +76,9 @@ export interface OrderSubmission {
   mediatorCommission?: number;
   adminVerificationStatus?: AdminVerificationStatus;
   payoutStatus?: PayoutStatus;
+  userPayoutStatus?: TriplePayoutStatus;
+  mediatorPayoutStatus?: TriplePayoutStatus;
+  sellerPaymentStatus?: TriplePayoutStatus;
   refundStatus?: RefundStatus;
   amountReceived?: boolean;
   reviewLink?: string;

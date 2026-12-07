@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Bell,
   Briefcase,
   ClipboardList,
   Compass,
@@ -23,8 +24,14 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { Avatar, Logo } from '../ui';
+import { Avatar, BottomSheet, Button, Chip, EmptyState, Logo } from '../ui';
 import { useAuth } from '../../context/AuthContext';
+import {
+  fetchMyNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  type InAppNotification,
+} from '../../lib/api';
 import { useTheme } from '../../lib/theme';
 
 export type PortalVariant = 'user' | 'mediator' | 'admin';
@@ -213,10 +220,54 @@ export function AppShell({ variant, children }: AppShellProps) {
   const { user: session, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<InAppNotification[]>([]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!session) {
+      setNotifications([]);
+      return;
+    }
+    let active = true;
+    fetchMyNotifications()
+      .then((list) => {
+        if (active) setNotifications(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [session, location.pathname]);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications],
+  );
+
+  const handleMarkOneRead = async (item: InAppNotification) => {
+    if (item.isRead) return;
+    try {
+      const updated = await markNotificationRead(item.id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === updated.id ? updated : n)),
+      );
+    } catch {
+      // Ignore transient error
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    } catch {
+      // Ignore transient error
+    }
+  };
 
   const navItems = PORTAL_NAV[variant];
 
@@ -278,18 +329,37 @@ export function AppShell({ variant, children }: AppShellProps) {
 
           <div className="flex items-center gap-1 shrink-0">
             {!railCollapsed && (
-              <button
-                type="button"
-                onClick={toggle}
-                className="sv-icon-btn sv-icon-btn--dark"
-                aria-label={themeLabel}
-              >
-                {theme === 'dark' ? (
-                  <Sun className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Moon className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen(true)}
+                  className="sv-icon-btn sv-icon-btn--dark sv-notif-btn"
+                  aria-label={
+                    unreadCount > 0
+                      ? `Notifications (${unreadCount} unread)`
+                      : 'Notifications'
+                  }
+                >
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                  {unreadCount > 0 && (
+                    <span className="sv-notif-badge">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggle}
+                  className="sv-icon-btn sv-icon-btn--dark"
+                  aria-label={themeLabel}
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Moon className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -437,6 +507,24 @@ export function AppShell({ variant, children }: AppShellProps) {
 
             <button
               type="button"
+              onClick={() => setNotifOpen(true)}
+              className="sv-icon-btn sv-notif-btn"
+              aria-label={
+                unreadCount > 0
+                  ? `Notifications (${unreadCount} unread)`
+                  : 'Notifications'
+              }
+            >
+              <Bell className="w-5 h-5" aria-hidden="true" />
+              {unreadCount > 0 && (
+                <span className="sv-notif-badge">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={toggle}
               className="sv-icon-btn"
               aria-label={themeLabel}
@@ -488,6 +576,60 @@ export function AppShell({ variant, children }: AppShellProps) {
           </NavLink>
         ))}
       </nav>
+
+      <BottomSheet
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        title="Notifications"
+      >
+        <div className="flex flex-col gap-4">
+          {unreadCount > 0 && (
+            <div className="flex justify-end">
+              <Button variant="ghost" size="sm" onClick={handleMarkAllRead}>
+                Mark all as read
+              </Button>
+            </div>
+          )}
+
+          {notifications.length === 0 ? (
+            <EmptyState
+              title="All caught up"
+              description="Approval alerts, payout updates, and system messages will appear here."
+            />
+          ) : (
+            <div className="flex flex-col divide-y divide-line">
+              {notifications.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleMarkOneRead(item)}
+                  className="py-3 first:pt-0 last:pb-0 text-left bg-transparent border-0 cursor-pointer flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="sv-body font-semibold text-ink">
+                      {item.title}
+                    </span>
+                    <Chip tone={item.isRead ? 'neutral' : 'success'}>
+                      {item.isRead ? 'Read' : 'New'}
+                    </Chip>
+                  </div>
+                  <p className="sv-label text-ink-secondary m-0">
+                    {item.message}
+                  </p>
+                  <span className="sv-micro text-ink-tertiary">
+                    {new Date(item.createdAt).toLocaleString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </BottomSheet>
     </div>
   );
 }

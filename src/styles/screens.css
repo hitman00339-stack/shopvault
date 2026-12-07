@@ -1262,6 +1262,62 @@
   z-index: 65;
 }
 
+.sv-notif-btn {
+  position: relative;
+}
+
+.sv-notif-badge {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  min-width: var(--space-16);
+  height: var(--space-16);
+  padding: 0 var(--space-4);
+  border-radius: var(--r-full);
+  background-color: var(--danger);
+  color: var(--on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.sv-payout-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--r-full);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-chip) var(--ease-press),
+    border-color var(--dur-chip) var(--ease-press),
+    color var(--dur-chip) var(--ease-press);
+}
+
+.sv-payout-toggle--paid {
+  background-color: var(--success-tint);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.sv-payout-toggle--unpaid {
+  background-color: var(--warning-tint);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
 @media (min-width: 768px) {
   .sv-landing-hero {
     padding: var(--space-64) var(--space-48);

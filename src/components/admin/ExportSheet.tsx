@@ -3,18 +3,14 @@ import { Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { BottomSheet, Button, Card, Chip, Input } from '../ui';
-import {
-  AVAILABLE_MEDIATORS,
-  type Brand,
-  type OrderSubmission,
-  type Product,
-} from '../../data/products';
+import type { Brand, OrderSubmission, Product } from '../../data/products';
 import {
   fetchAllOrders,
   fetchBrands,
   fetchMediators,
   fetchProducts,
 } from '../../lib/api';
+import { formatINR } from '../../lib/utils';
 
 export interface ExportSheetProps {
   open: boolean;
@@ -22,15 +18,11 @@ export interface ExportSheetProps {
   onExported?: (message: string) => void;
 }
 
+type PayoutFilter = 'All' | 'PAID' | 'UNPAID';
+
 function escapeCsvCell(value: string): string {
   const escaped = value.replace(/"/g, '""');
   return `"${escaped}"`;
-}
-
-function verificationLabel(status: string): string {
-  if (status === 'verified') return 'Verified';
-  if (status === 'rejected') return 'Rejected';
-  return 'Pending Verification';
 }
 
 export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
@@ -43,6 +35,10 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const [endDate, setEndDate] = useState('');
   const [brandFilter, setBrandFilter] = useState('All');
   const [mediatorFilter, setMediatorFilter] = useState('All');
+  const [sellerStatusFilter, setSellerStatusFilter] = useState<PayoutFilter>('All');
+  const [userPayoutFilter, setUserPayoutFilter] = useState<PayoutFilter>('All');
+  const [mediatorPayoutFilter, setMediatorPayoutFilter] =
+    useState<PayoutFilter>('All');
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -54,7 +50,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
-  const [mediators, setMediators] = useState<string[]>([...AVAILABLE_MEDIATORS]);
+  const [mediators, setMediators] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,8 +65,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       setBrands(b);
       setProducts(p);
       setOrders(o);
-      const dynamic = m.map((item) => item.name);
-      setMediators(Array.from(new Set([...AVAILABLE_MEDIATORS, ...dynamic])));
+      setMediators(Array.from(new Set(m.map((item) => item.name))));
     });
     return () => {
       active = false;
@@ -92,11 +87,34 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
         const product = productById.get(order.productId);
         const brandId = product?.brandId ?? '';
         const brandName = brandById.get(brandId) ?? 'Unassigned Brand';
+        const userPayout = product?.offerPrice ?? order.orderAmount;
+        const mediatorPayout =
+          order.mediatorCommission ?? product?.mediatorCommission ?? 0;
+        const adminCommission = order.orderAmount - userPayout - mediatorPayout;
+        const sellerStatus: 'PAID' | 'UNPAID' =
+          order.sellerPaymentStatus === 'PAID' || order.amountReceived
+            ? 'PAID'
+            : 'UNPAID';
+        const userStatus: 'PAID' | 'UNPAID' =
+          order.userPayoutStatus === 'PAID' ||
+          order.payoutStatus === 'PAID_TO_USER'
+            ? 'PAID'
+            : 'UNPAID';
+        const mediatorStatus: 'PAID' | 'UNPAID' =
+          order.mediatorPayoutStatus === 'PAID' ||
+          order.payoutStatus === 'COMMISSION_PAID'
+            ? 'PAID'
+            : 'UNPAID';
+
         return {
           order,
           productName: product?.name ?? 'Shop Product',
           brandId,
           brandName,
+          adminCommission,
+          sellerStatus,
+          userStatus,
+          mediatorStatus,
         };
       })
       .filter((row) => {
@@ -105,31 +123,56 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
           return false;
         if (startDate && row.order.orderDate < startDate) return false;
         if (endDate && row.order.orderDate > endDate) return false;
+        if (
+          sellerStatusFilter !== 'All' &&
+          row.sellerStatus !== sellerStatusFilter
+        )
+          return false;
+        if (userPayoutFilter !== 'All' && row.userStatus !== userPayoutFilter)
+          return false;
+        if (
+          mediatorPayoutFilter !== 'All' &&
+          row.mediatorStatus !== mediatorPayoutFilter
+        )
+          return false;
         return true;
       });
-  }, [orders, productById, brandById, brandFilter, mediatorFilter, startDate, endDate]);
+  }, [
+    orders,
+    productById,
+    brandById,
+    brandFilter,
+    mediatorFilter,
+    startDate,
+    endDate,
+    sellerStatusFilter,
+    userPayoutFilter,
+    mediatorPayoutFilter,
+  ]);
 
   const handleDownloadCsv = () => {
     const headers = [
-      'Brand Name',
+      'Order Date',
+      'Order Number',
+      'Order Amount',
       'Product Name',
-      'Order ID',
-      'Mediator Name',
-      'Verification Status',
-      'Date',
-      'User Review Text',
+      'Reviewer Name',
+      "Commission (Admin's cut)",
+      'Review Link',
+      'Seller Payment Status',
     ];
     const lines = [
       headers.map(escapeCsvCell).join(','),
-      ...exportRows.map(({ order, brandName, productName }) =>
+      ...exportRows.map(({ order, productName, adminCommission, sellerStatus }) =>
         [
-          brandName,
-          productName,
-          order.orderId,
-          order.mediatorName,
-          verificationLabel(order.mediatorVerification.status),
           order.orderDate,
-          order.userReviewText || '',
+          order.orderId || order.id,
+          String(order.orderAmount),
+          productName,
+          order.forUserName || order.reviewerProfileName || 'Shopper',
+          String(adminCommission),
+          order.reviewLink || '',
+          sellerStatus,
         ]
           .map(escapeCsvCell)
           .join(','),
@@ -142,7 +185,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = 'shapvault-orders-export.csv';
+    anchor.download = 'shopvault-orders-export.csv';
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -155,11 +198,13 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const handleDownloadPdf = () => {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
     doc.setFontSize(16);
-    doc.text('ShopVault — Verified Order Export', 40, 42);
+    doc.text('ShopVault — Financial & Order Export', 40, 42);
 
     doc.setFontSize(10);
     const brandLabel =
-      brandFilter === 'All' ? 'All Brands' : (brandById.get(brandFilter) ?? 'Selected Brand');
+      brandFilter === 'All'
+        ? 'All Brands'
+        : (brandById.get(brandFilter) ?? 'Selected Brand');
     const dateLabel =
       startDate || endDate
         ? `${startDate || 'Start'} to ${endDate || 'Present'}`
@@ -170,44 +215,39 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       60,
     );
 
-    const body = exportRows.map(({ order, brandName, productName }) => [
-      brandName,
-      productName,
-      order.orderId,
-      order.mediatorName,
-      verificationLabel(order.mediatorVerification.status),
-      order.orderDate,
-      order.userReviewText || '-',
-    ]);
+    const body = exportRows.map(
+      ({ order, productName, adminCommission, sellerStatus }) => [
+        order.orderDate,
+        order.orderId || order.id.slice(-6),
+        formatINR(order.orderAmount),
+        productName,
+        order.forUserName || order.reviewerProfileName || 'Shopper',
+        formatINR(adminCommission),
+        order.reviewLink || '-',
+        sellerStatus,
+      ],
+    );
 
     autoTable(doc, {
       startY: 76,
       head: [
         [
-          'Brand Name',
+          'Order Date',
+          'Order Number',
+          'Order Amount',
           'Product Name',
-          'Order ID',
-          'Mediator Name',
-          'Verification Status',
-          'Date',
-          'User Review Text',
+          'Reviewer Name',
+          'Admin Cut',
+          'Review Link',
+          'Seller Payment',
         ],
       ],
       body,
       styles: { fontSize: 8.5, cellPadding: 5, overflow: 'linebreak' },
       headStyles: { fillColor: [26, 127, 75], textColor: 255 },
-      columnStyles: {
-        0: { cellWidth: 70 },
-        1: { cellWidth: 140 },
-        2: { cellWidth: 95 },
-        3: { cellWidth: 85 },
-        4: { cellWidth: 85 },
-        5: { cellWidth: 65 },
-        6: { cellWidth: 'auto' },
-      },
     });
 
-    doc.save('shapvault-orders-export.pdf');
+    doc.save('shopvault-orders-export.pdf');
     onExported?.(`Downloaded PDF (${exportRows.length} orders).`);
     onClose();
   };
@@ -271,6 +311,62 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
                   {m}
                 </option>
               ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="sv-input-wrap">
+            <label htmlFor="sv-export-seller-status" className="sv-label text-ink">
+              Seller Payment Status
+            </label>
+            <select
+              id="sv-export-seller-status"
+              value={sellerStatusFilter}
+              onChange={(e) =>
+                setSellerStatusFilter(e.target.value as PayoutFilter)
+              }
+              className="sv-select"
+            >
+              <option value="All">All</option>
+              <option value="PAID">Paid</option>
+              <option value="UNPAID">Unpaid</option>
+            </select>
+          </div>
+
+          <div className="sv-input-wrap">
+            <label htmlFor="sv-export-user-payout" className="sv-label text-ink">
+              User Payout Status
+            </label>
+            <select
+              id="sv-export-user-payout"
+              value={userPayoutFilter}
+              onChange={(e) =>
+                setUserPayoutFilter(e.target.value as PayoutFilter)
+              }
+              className="sv-select"
+            >
+              <option value="All">All</option>
+              <option value="PAID">Paid</option>
+              <option value="UNPAID">Unpaid</option>
+            </select>
+          </div>
+
+          <div className="sv-input-wrap">
+            <label htmlFor="sv-export-med-payout" className="sv-label text-ink">
+              Mediator Payout Status
+            </label>
+            <select
+              id="sv-export-med-payout"
+              value={mediatorPayoutFilter}
+              onChange={(e) =>
+                setMediatorPayoutFilter(e.target.value as PayoutFilter)
+              }
+              className="sv-select"
+            >
+              <option value="All">All</option>
+              <option value="PAID">Paid</option>
+              <option value="UNPAID">Unpaid</option>
             </select>
           </div>
         </div>

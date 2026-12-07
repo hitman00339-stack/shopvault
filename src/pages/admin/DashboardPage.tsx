@@ -15,15 +15,14 @@ import {
   EmptyState,
   Table,
   Toast,
-  type ChipTone,
   type TableColumn,
 } from '../../components/ui';
 import type { MediatorProfile } from '../../data/mediator';
 import type {
   Brand,
   OrderSubmission,
-  PayoutStatus,
   Product,
+  TriplePayoutStatus,
 } from '../../data/products';
 import {
   deriveEscrowOrderState,
@@ -33,9 +32,10 @@ import {
   fetchMediators,
   fetchProducts,
   updateOrderFinancials,
+  updateOrderTriplePayoutStatus,
   type AdminDirectoryUser,
 } from '../../lib/api';
-import { calculateAdminOrderProfit, formatINR } from '../../lib/utils';
+import { formatINR } from '../../lib/utils';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -65,27 +65,6 @@ interface MediatorAggregate {
   verifiedCount: number;
   pendingCount: number;
   revenue: number;
-}
-
-function payoutTone(status: PayoutStatus | undefined): ChipTone {
-  switch (status) {
-    case 'PAID_TO_USER':
-    case 'COMMISSION_PAID':
-      return 'success';
-    default:
-      return 'warning';
-  }
-}
-
-function payoutLabel(status: PayoutStatus | undefined): string {
-  switch (status) {
-    case 'PAID_TO_USER':
-      return 'Paid (User)';
-    case 'COMMISSION_PAID':
-      return 'Paid (Mediator)';
-    default:
-      return 'Pending';
-  }
 }
 
 export function DashboardPage() {
@@ -201,15 +180,25 @@ export function DashboardPage() {
     }
   };
 
-  const handlePayoutChange = async (
+  const handleToggleTripleStatus = async (
     order: OrderSubmission,
-    payoutStatus: PayoutStatus,
+    field: 'sellerPaymentStatus' | 'userPayoutStatus' | 'mediatorPayoutStatus',
+    current: TriplePayoutStatus,
   ) => {
+    const next: TriplePayoutStatus = current === 'PAID' ? 'UNPAID' : 'PAID';
     try {
-      const updated = await updateOrderFinancials(order.id, { payoutStatus });
+      const updated = await updateOrderTriplePayoutStatus(order.id, {
+        [field]: next,
+      });
       replaceOrderInState(updated);
+      const label =
+        field === 'sellerPaymentStatus'
+          ? 'Seller Payment'
+          : field === 'userPayoutStatus'
+            ? 'User Payout'
+            : 'Mediator Payout';
       setToast(
-        `Payout marked as ${payoutLabel(payoutStatus)} for #${order.orderId || order.id.slice(-6)}.`,
+        `${label} marked ${next} for #${order.orderId || order.id.slice(-6)}.`,
       );
     } catch (err) {
       setToast(
@@ -266,8 +255,9 @@ export function DashboardPage() {
     const totalGmv = orders.reduce((sum, o) => sum + o.orderAmount, 0);
     const totalAdminProfit = orders.reduce((sum, o) => {
       const prod = productById.get(o.productId);
+      const userPayout = prod?.offerPrice ?? o.orderAmount;
       const medComm = o.mediatorCommission ?? prod?.mediatorCommission ?? 0;
-      return sum + calculateAdminOrderProfit(o.orderAmount, medComm, prod);
+      return sum + (o.orderAmount - userPayout - medComm);
     }, 0);
 
     return [
@@ -389,16 +379,20 @@ export function DashboardPage() {
 
   const financialColumns: TableColumn<OrderSubmission>[] = [
     {
-      key: 'orderId',
-      header: 'Order ID',
+      key: 'orderIdDate',
+      header: 'Order ID & Date',
       align: 'left',
       render: (row) => (
         <div className="flex flex-col min-w-0">
           <span className="sv-body font-semibold text-ink tabular-nums">
             #{row.orderId || row.id.slice(-6)}
           </span>
-          <span className="sv-micro text-ink-secondary">
-            {row.mediatorName || 'Direct'} · {row.orderDate}
+          <span className="sv-micro text-ink-secondary tabular-nums">
+            {row.orderDate} ·{' '}
+            {new Date(row.submittedAt).toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
           </span>
         </div>
       ),
@@ -415,15 +409,16 @@ export function DashboardPage() {
               {prod?.name ?? 'Shop Product'}
             </span>
             <span className="sv-micro text-ink-secondary">
-              {row.forUserName || row.reviewerProfileName}
+              {row.forUserName || row.reviewerProfileName} ·{' '}
+              {row.mediatorName || 'Direct'}
             </span>
           </div>
         );
       },
     },
     {
-      key: 'userPaid',
-      header: 'User Paid',
+      key: 'orderAmount',
+      header: 'Order Amount',
       align: 'right',
       render: (row) => (
         <span className="sv-body font-semibold text-ink tabular-nums">
@@ -432,14 +427,28 @@ export function DashboardPage() {
       ),
     },
     {
-      key: 'mediatorGets',
-      header: 'Mediator Gets',
+      key: 'userPayout',
+      header: 'User Payout',
+      align: 'right',
+      render: (row) => {
+        const prod = productById.get(row.productId);
+        const userPayout = prod?.offerPrice ?? row.orderAmount;
+        return (
+          <span className="sv-body font-medium text-ink tabular-nums">
+            {formatINR(userPayout)}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'mediatorPayout',
+      header: 'Mediator Payout',
       align: 'left',
       render: (row) => {
         const prod = productById.get(row.productId);
-        const val =
-          commissionDrafts[row.id] ??
-          String(row.mediatorCommission ?? prod?.mediatorCommission ?? 0);
+        const medComm =
+          row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
+        const val = commissionDrafts[row.id] ?? String(medComm);
         return (
           <div className="inline-flex items-center gap-2">
             <input
@@ -452,8 +461,8 @@ export function DashboardPage() {
                   [row.id]: e.target.value,
                 }))
               }
-              aria-label={`Mediator gets for order ${row.orderId || row.id}`}
-              className="sv-select w-28"
+              aria-label={`Mediator payout for order ${row.orderId || row.id}`}
+              className="sv-select w-24"
             />
             <Button
               variant="secondary"
@@ -467,53 +476,92 @@ export function DashboardPage() {
       },
     },
     {
-      key: 'adminGets',
-      header: 'Admin Gets',
+      key: 'adminProfit',
+      header: 'Admin Profit',
       align: 'right',
       render: (row) => {
         const prod = productById.get(row.productId);
+        const userPayout = prod?.offerPrice ?? row.orderAmount;
         const medComm =
           row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
-        const adminGets = calculateAdminOrderProfit(
-          row.orderAmount,
-          medComm,
-          prod,
-        );
-        const typeLabel =
-          prod?.adminEarningType === 'COMMISSION' ? 'Commission' : 'Margin';
+        const adminProfit = row.orderAmount - userPayout - medComm;
         return (
-          <div className="flex flex-col items-end">
-            <span className="sv-body font-semibold text-success tabular-nums">
-              {formatINR(adminGets)}
-            </span>
-            <span className="sv-micro text-ink-secondary">{typeLabel}</span>
-          </div>
+          <span
+            className={`sv-body font-semibold tabular-nums ${
+              adminProfit < 0 ? 'text-danger' : 'text-success'
+            }`}
+          >
+            {formatINR(adminProfit)}
+          </span>
         );
       },
     },
     {
-      key: 'payout',
-      header: 'Payout Status',
+      key: 'payoutStatuses',
+      header: 'Payout Statuses',
       align: 'left',
-      render: (row) => (
-        <div className="inline-flex items-center gap-2">
-          <Chip tone={payoutTone(row.payoutStatus)}>
-            {payoutLabel(row.payoutStatus)}
-          </Chip>
-          <select
-            aria-label={`Payout status for order ${row.orderId || row.id}`}
-            value={row.payoutStatus ?? 'PENDING'}
-            onChange={(e) =>
-              handlePayoutChange(row, e.target.value as PayoutStatus)
-            }
-            className="sv-select"
-          >
-            <option value="PENDING">Pending</option>
-            <option value="PAID_TO_USER">Paid (User)</option>
-            <option value="COMMISSION_PAID">Paid (Mediator)</option>
-          </select>
-        </div>
-      ),
+      render: (row) => {
+        const sellerSt: TriplePayoutStatus =
+          row.sellerPaymentStatus === 'PAID' || row.amountReceived
+            ? 'PAID'
+            : 'UNPAID';
+        const userSt: TriplePayoutStatus =
+          row.userPayoutStatus === 'PAID' || row.payoutStatus === 'PAID_TO_USER'
+            ? 'PAID'
+            : 'UNPAID';
+        const medSt: TriplePayoutStatus =
+          row.mediatorPayoutStatus === 'PAID' ||
+          row.payoutStatus === 'COMMISSION_PAID'
+            ? 'PAID'
+            : 'UNPAID';
+
+        return (
+          <div className="flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                handleToggleTripleStatus(row, 'sellerPaymentStatus', sellerSt)
+              }
+              className={`sv-payout-toggle ${
+                sellerSt === 'PAID'
+                  ? 'sv-payout-toggle--paid'
+                  : 'sv-payout-toggle--unpaid'
+              }`}
+            >
+              <span>Seller</span>
+              <span>{sellerSt}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleToggleTripleStatus(row, 'userPayoutStatus', userSt)
+              }
+              className={`sv-payout-toggle ${
+                userSt === 'PAID'
+                  ? 'sv-payout-toggle--paid'
+                  : 'sv-payout-toggle--unpaid'
+              }`}
+            >
+              <span>User</span>
+              <span>{userSt}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleToggleTripleStatus(row, 'mediatorPayoutStatus', medSt)
+              }
+              className={`sv-payout-toggle ${
+                medSt === 'PAID'
+                  ? 'sv-payout-toggle--paid'
+                  : 'sv-payout-toggle--unpaid'
+              }`}
+            >
+              <span>Mediator</span>
+              <span>{medSt}</span>
+            </button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -893,15 +941,27 @@ export function DashboardPage() {
                 <div className="sv-mobile-cards">
                   {orders.map((row) => {
                     const prod = productById.get(row.productId);
+                    const userPayout = prod?.offerPrice ?? row.orderAmount;
                     const medComm =
                       row.mediatorCommission ?? prod?.mediatorCommission ?? 0;
                     const val =
                       commissionDrafts[row.id] ?? String(medComm);
-                    const adminGets = calculateAdminOrderProfit(
-                      row.orderAmount,
-                      medComm,
-                      prod,
-                    );
+                    const adminProfit = row.orderAmount - userPayout - medComm;
+                    const sellerSt: TriplePayoutStatus =
+                      row.sellerPaymentStatus === 'PAID' || row.amountReceived
+                        ? 'PAID'
+                        : 'UNPAID';
+                    const userSt: TriplePayoutStatus =
+                      row.userPayoutStatus === 'PAID' ||
+                      row.payoutStatus === 'PAID_TO_USER'
+                        ? 'PAID'
+                        : 'UNPAID';
+                    const medSt: TriplePayoutStatus =
+                      row.mediatorPayoutStatus === 'PAID' ||
+                      row.payoutStatus === 'COMMISSION_PAID'
+                        ? 'PAID'
+                        : 'UNPAID';
+
                     return (
                       <Card key={row.id} className="flex flex-col gap-3">
                         <div className="flex items-start justify-between gap-2">
@@ -909,31 +969,38 @@ export function DashboardPage() {
                             <span className="sv-body font-semibold text-ink truncate">
                               {prod?.name ?? 'Shop Product'}
                             </span>
-                            <span className="sv-micro text-ink-secondary">
-                              #{row.orderId || row.id.slice(-6)} ·{' '}
-                              {row.mediatorName || 'Direct'}
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              #{row.orderId || row.id.slice(-6)} · {row.orderDate}
                             </span>
                           </div>
-                          <Chip tone={payoutTone(row.payoutStatus)}>
-                            {payoutLabel(row.payoutStatus)}
-                          </Chip>
+                          <span className="sv-body font-semibold text-ink tabular-nums">
+                            {formatINR(row.orderAmount)}
+                          </span>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line">
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
                           <div className="flex flex-col">
                             <span className="sv-micro text-ink-secondary">
-                              User Paid
+                              User Payout
                             </span>
-                            <span className="sv-body font-semibold text-ink tabular-nums">
-                              {formatINR(row.orderAmount)}
+                            <span className="sv-label font-semibold text-ink tabular-nums">
+                              {formatINR(userPayout)}
+                            </span>
+                          </div>
+                          <div className="flex flex-col">
+                            <span className="sv-micro text-ink-secondary">
+                              Mediator
+                            </span>
+                            <span className="sv-label font-semibold text-ink tabular-nums">
+                              {formatINR(medComm)}
                             </span>
                           </div>
                           <div className="flex flex-col items-end">
                             <span className="sv-micro text-ink-secondary">
-                              Admin Gets
+                              Admin Profit
                             </span>
-                            <span className="sv-body font-semibold text-success tabular-nums">
-                              {formatINR(adminGets)}
+                            <span className="sv-label font-semibold text-success tabular-nums">
+                              {formatINR(adminProfit)}
                             </span>
                           </div>
                         </div>
@@ -949,7 +1016,7 @@ export function DashboardPage() {
                                 [row.id]: e.target.value,
                               }))
                             }
-                            aria-label={`Mediator gets for order ${row.orderId || row.id}`}
+                            aria-label={`Mediator payout for order ${row.orderId || row.id}`}
                             className="sv-select flex-1"
                           />
                           <Button
@@ -960,21 +1027,63 @@ export function DashboardPage() {
                             Save Commission
                           </Button>
                         </div>
-                        <select
-                          aria-label={`Payout status for order ${row.orderId || row.id}`}
-                          value={row.payoutStatus ?? 'PENDING'}
-                          onChange={(e) =>
-                            handlePayoutChange(
-                              row,
-                              e.target.value as PayoutStatus,
-                            )
-                          }
-                          className="sv-select"
-                        >
-                          <option value="PENDING">Pending</option>
-                          <option value="PAID_TO_USER">Paid (User)</option>
-                          <option value="COMMISSION_PAID">Paid (Mediator)</option>
-                        </select>
+
+                        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleTripleStatus(
+                                row,
+                                'sellerPaymentStatus',
+                                sellerSt,
+                              )
+                            }
+                            className={`sv-payout-toggle ${
+                              sellerSt === 'PAID'
+                                ? 'sv-payout-toggle--paid'
+                                : 'sv-payout-toggle--unpaid'
+                            }`}
+                          >
+                            <span>Seller</span>
+                            <span>{sellerSt}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleTripleStatus(
+                                row,
+                                'userPayoutStatus',
+                                userSt,
+                              )
+                            }
+                            className={`sv-payout-toggle ${
+                              userSt === 'PAID'
+                                ? 'sv-payout-toggle--paid'
+                                : 'sv-payout-toggle--unpaid'
+                            }`}
+                          >
+                            <span>User</span>
+                            <span>{userSt}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleTripleStatus(
+                                row,
+                                'mediatorPayoutStatus',
+                                medSt,
+                              )
+                            }
+                            className={`sv-payout-toggle ${
+                              medSt === 'PAID'
+                                ? 'sv-payout-toggle--paid'
+                                : 'sv-payout-toggle--unpaid'
+                            }`}
+                          >
+                            <span>Med</span>
+                            <span>{medSt}</span>
+                          </button>
+                        </div>
                       </Card>
                     );
                   })}

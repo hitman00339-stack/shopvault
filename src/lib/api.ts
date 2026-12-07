@@ -6,6 +6,7 @@ import type {
   OrderSubmission,
   PayoutStatus,
   Product,
+  TriplePayoutStatus,
   VerificationStatus,
 } from '../data/products';
 import {
@@ -654,6 +655,51 @@ export async function fetchAllSupportTickets(): Promise<SupportTicket[]> {
   if (!getAuthToken()) return [];
   const list = await apiClient<SupportTicket[]>('/api/support/all');
   return list.map(normalizeTicket);
+}
+
+export async function updateOrderTriplePayoutStatus(
+  orderId: string,
+  payload: {
+    userPayoutStatus?: TriplePayoutStatus;
+    mediatorPayoutStatus?: TriplePayoutStatus;
+    sellerPaymentStatus?: TriplePayoutStatus;
+  },
+): Promise<OrderSubmission> {
+  const updated = await apiClient<OrderSubmission>(
+    `/api/orders/${orderId}/payout-status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+  return normalizeOrder(updated);
+}
+
+export interface InAppNotification {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  type: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export async function fetchMyNotifications(): Promise<InAppNotification[]> {
+  if (!getAuthToken()) return [];
+  return apiClient<InAppNotification[]>('/api/notifications');
+}
+
+export async function markNotificationRead(id: string): Promise<InAppNotification> {
+  return apiClient<InAppNotification>(`/api/notifications/${id}/read`, {
+    method: 'PATCH',
+  });
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await apiClient<{ ok: boolean }>('/api/notifications/read-all', {
+    method: 'PATCH',
+  });
 }
 
 export async function updateSupportTicketStatus(
