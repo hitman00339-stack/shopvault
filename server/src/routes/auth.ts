@@ -67,7 +67,10 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
     const otpMethod = method === 'voice' ? 'voice' : 'email';
     const flowType: 'signup' | 'login' | 'reset' =
       type === 'signup' ? 'signup' : type === 'reset' ? 'reset' : 'login';
-    const requestedRole = role === 'mediator' ? 'mediator' : 'user';
+    const requestedRole =
+      String(role ?? '').trim().toUpperCase() === 'MEDIATOR'
+        ? 'MEDIATOR'
+        : 'user';
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
       res.status(400).json({ error: 'Valid email address is required.' });
@@ -125,7 +128,8 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
             ? {
                 name: cleanName || existing.name,
                 role: requestedRole,
-                mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
+                mediatorStatus:
+                  requestedRole === 'MEDIATOR' ? 'PENDING' : null,
               }
             : {}),
           ...(cleanPhone ? { phone: cleanPhone } : {}),
@@ -142,7 +146,7 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
           phone: cleanPhone || null,
           password: '',
           role: requestedRole,
-          mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
+          mediatorStatus: requestedRole === 'MEDIATOR' ? 'PENDING' : null,
           trustScore: 80,
           isVerified: false,
           otpCode: otp,
@@ -300,7 +304,9 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
     const cleanName = (name ?? '').trim();
     const cleanEmail = (email ?? '').trim().toLowerCase();
     const rawPassword = password ?? '';
-    const requestedRole = role === 'mediator' ? 'mediator' : 'user';
+    const isMediatorSignup =
+      String(role ?? '').trim().toUpperCase() === 'MEDIATOR';
+    const requestedRole = isMediatorSignup ? 'MEDIATOR' : 'user';
 
     if (cleanName.length < 2) {
       res.status(400).json({ error: 'Full name is required (min 2 characters).' });
@@ -329,7 +335,7 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
         phone: phone?.trim() || null,
         password: hashedPassword,
         role: requestedRole,
-        mediatorStatus: requestedRole === 'mediator' ? 'pending' : null,
+        mediatorStatus: isMediatorSignup ? 'PENDING' : null,
         trustScore: 80,
         isVerified: true,
       },

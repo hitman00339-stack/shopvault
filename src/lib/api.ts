@@ -273,7 +273,7 @@ export async function signupUser(input: {
   email: string;
   phone?: string;
   password: string;
-  role?: 'user' | 'mediator';
+  role?: 'user' | 'mediator' | 'USER' | 'MEDIATOR';
 }): Promise<AuthSession> {
   const data = await apiClient<AuthResponse>('/api/auth/signup', {
     method: 'POST',
@@ -282,7 +282,7 @@ export async function signupUser(input: {
       email: input.email.trim(),
       ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
       password: input.password,
-      role: input.role ?? 'user',
+      role: input.role ?? 'USER',
     }),
   });
   setAuthToken(data.token);

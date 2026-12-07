@@ -1,5 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -21,12 +26,29 @@ import { useTheme } from '../lib/theme';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const SIGNUP_ROLES: Array<{ id: 'USER' | 'MEDIATOR'; label: string }> = [
+  { id: 'USER', label: 'Member' },
+  { id: 'MEDIATOR', label: 'Mediator' },
+];
+
+interface SignupLocationState {
+  role?: 'USER' | 'MEDIATOR';
+}
+
 export function SignupPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const { setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
 
+  const stateRole = (location.state as SignupLocationState | null)?.role;
+  const paramRole = searchParams.get('role')?.toUpperCase();
+  const initialRole: 'USER' | 'MEDIATOR' =
+    stateRole === 'MEDIATOR' || paramRole === 'MEDIATOR' ? 'MEDIATOR' : 'USER';
+
+  const [role, setRole] = useState<'USER' | 'MEDIATOR'>(initialRole);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -108,7 +130,7 @@ export function SignupPage() {
         email: email.trim(),
         phone: cleanPhoneDigits,
         password,
-        role: 'user',
+        role,
       });
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
@@ -118,6 +140,8 @@ export function SignupPage() {
       setSubmitting(false);
     }
   };
+
+  const roleIndex = SIGNUP_ROLES.findIndex((r) => r.id === role);
 
   const cardMotion = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
@@ -133,7 +157,7 @@ export function SignupPage() {
 
   return (
     <div className="sv-auth-split">
-      {/* Left Green Brand Panel (Desktop >= 1024px) */}
+      {/* Left Deep Green Brand Panel */}
       <aside className="sv-auth-brand-panel" aria-label="ShopVault highlights">
         <div className="sv-auth-brand-glow" aria-hidden="true" />
         <div className="sv-auth-brand-glow-secondary" aria-hidden="true" />
@@ -154,7 +178,7 @@ export function SignupPage() {
             Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Create your ShopVault account in seconds to claim verified Amazon and Flipkart offers with full escrow protection.
+            Create your ShopVault account to claim deals as a Member or verify claims as a Mediator.
           </p>
         </div>
 
@@ -171,27 +195,26 @@ export function SignupPage() {
           <div className="sv-auth-trust-item">
             <Zap className="w-5 h-5 shrink-0" aria-hidden="true" />
             <div className="flex flex-col">
-              <span className="sv-label font-semibold">Instant Payouts</span>
+              <span className="sv-label font-semibold">10-Day Settlements</span>
               <span className="sv-micro opacity-80">
-                Clean payouts tracked across the 10-day window
+                Clean payouts tracked directly in your dashboard
               </span>
             </div>
           </div>
           <div className="sv-auth-trust-item">
             <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
             <div className="flex flex-col">
-              <span className="sv-label font-semibold">Verified Deals</span>
+              <span className="sv-label font-semibold">Partner Program</span>
               <span className="sv-micro opacity-80">
-                Transparent cashback &amp; refund tracking
+                Mediators earn per-order commissions after Admin approval
               </span>
             </div>
           </div>
         </div>
       </aside>
 
-      {/* Right Clean Form Panel */}
+      {/* Right Floating Card Form Panel */}
       <div className="sv-auth-form-panel">
-        {/* Mobile Header (hidden on desktop) */}
         <header className="lg:hidden sv-glass sticky top-0 z-20 border-b border-line">
           <div className="px-6 py-3 flex items-center justify-between gap-4">
             <Link
@@ -218,7 +241,6 @@ export function SignupPage() {
           </div>
         </header>
 
-        {/* Desktop Theme Toggle */}
         <div className="hidden lg:flex justify-end px-8 pt-6">
           <button
             type="button"
@@ -236,8 +258,8 @@ export function SignupPage() {
           </button>
         </div>
 
-        <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-8">
-          <div className="w-full max-w-md sv-auth-card flex flex-col gap-6 overflow-hidden">
+        <main className="flex-1 flex items-center justify-center px-4 py-6 sm:px-8">
+          <div className="w-full max-w-md sv-auth-card flex flex-col gap-5 overflow-hidden">
             <AnimatePresence mode="wait">
               {wakeUpNotice && (
                 <motion.div
@@ -295,19 +317,58 @@ export function SignupPage() {
             <motion.div
               {...cardMotion}
               transition={{ duration: 0.25 }}
-              className="flex flex-col gap-5"
+              className="flex flex-col gap-4"
             >
-              <header className="flex flex-col gap-1.5">
-                <h2 className="sv-display font-bold text-ink">Create account</h2>
-                <p className="sv-body text-ink-secondary m-0">
-                  Start claiming curated ShopVault deals.
+              <header className="flex flex-col gap-1">
+                <h2 className="sv-h1 font-bold text-ink">Create account</h2>
+                <p className="sv-label text-ink-secondary m-0">
+                  Choose your role and complete your details.
                 </p>
               </header>
+
+              {/* Role Pill Segmented Control: Member | Mediator */}
+              <div className="flex flex-col gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Account role"
+                  className="sv-segmented-control"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="sv-segmented-slider"
+                    style={{
+                      width: 'calc((100% - var(--space-8)) / 2)',
+                      transform: `translateX(${roleIndex * 100}%)`,
+                    }}
+                  />
+                  {SIGNUP_ROLES.map((item) => {
+                    const selected = role === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setRole(item.id)}
+                        aria-pressed={selected}
+                        className={`sv-segmented-option ${
+                          selected ? 'sv-segmented-option--active' : ''
+                        }`.trim()}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {role === 'MEDIATOR' && (
+                  <span className="sv-micro text-ink-secondary">
+                    Mediator accounts start as Pending until approved by an Admin.
+                  </span>
+                )}
+              </div>
 
               <form
                 onSubmit={handleSubmit}
                 noValidate
-                className="flex flex-col gap-4"
+                className="flex flex-col gap-3.5"
               >
                 <Input
                   size="lg"
@@ -399,12 +460,12 @@ export function SignupPage() {
               </form>
             </motion.div>
 
-            <div className="flex items-center justify-between gap-2 pt-4 border-t border-line">
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
               <span className="sv-label text-ink-secondary">
                 Already have an account?
               </span>
               <Link
-                to="/login"
+                to={role === 'MEDIATOR' ? '/login?role=mediator' : '/login'}
                 className="sv-tap-link sv-label font-semibold text-accent no-underline"
               >
                 Sign in →

@@ -98,6 +98,15 @@ export function LandingPage() {
               )}
             </button>
 
+            <Link
+              to="/signup?role=mediator"
+              className="no-underline hidden sm:inline-flex"
+            >
+              <Button variant="ghost" size="sm">
+                Become a Mediator
+              </Button>
+            </Link>
+
             <Link to="/login" className="no-underline">
               <Button variant="secondary" size="sm" className="sv-btn-glass">
                 Login
@@ -139,13 +148,21 @@ export function LandingPage() {
               })}
             </div>
 
-            <Link
-              to={isLoggedIn ? '/user/discover' : '/signup'}
-              className="sv-tap-link gap-1 sv-label font-semibold text-accent no-underline shrink-0"
-            >
-              <span>{isLoggedIn ? 'Open Shop' : 'View All'}</span>
-              <ChevronRight className="w-4 h-4" aria-hidden="true" />
-            </Link>
+            <div className="flex items-center gap-3 shrink-0">
+              <Link
+                to="/signup?role=mediator"
+                className="sv-tap-link sv-label font-medium text-ink-secondary no-underline sm:hidden"
+              >
+                Become a Mediator
+              </Link>
+              <Link
+                to={isLoggedIn ? '/user/discover' : '/signup'}
+                className="sv-tap-link gap-1 sv-label font-semibold text-accent no-underline shrink-0"
+              >
+                <span>{isLoggedIn ? 'Open Shop' : 'View All'}</span>
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </Link>
+            </div>
           </div>
 
           {loading ? (

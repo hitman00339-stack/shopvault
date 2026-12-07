@@ -140,7 +140,18 @@ export function QueuePage() {
     );
   }, [assignedOrders, currentMediator]);
 
-  const metrics = useMemo(() => {
+  const cardHover = shouldReduceMotion ? undefined : { scale: 1.02, y: -2 };
+  const currentHour = new Date().getHours();
+  const timeGreeting =
+    currentHour < 12
+      ? 'Good morning'
+      : currentHour < 17
+        ? 'Good afternoon'
+        : 'Good evening';
+  const mediatorFirstName =
+    currentMediator?.name?.trim().split(/\s+/)[0] || 'Mediator';
+
+  const summary = useMemo(() => {
     const pendingCount = verificationQueueOrders.filter(
       (o) => o.mediatorVerification.status === 'pending',
     ).length;
@@ -162,26 +173,13 @@ export function QueuePage() {
       }
     }
 
-    return [
-      {
-        label: 'Total Commission Earned',
-        value: formatINR(totalCommissionPaid),
-        subtext: `${verifiedCount} verified orders`,
-        tone: 'success' as const,
-        chipLabel: 'Paid',
-        badgeClass: 'sv-kpi-icon-badge--success',
-        icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
-      },
-      {
-        label: 'Pending Commission',
-        value: formatINR(pendingCommission),
-        subtext: `${pendingCount} awaiting verification · ${verificationQueueOrders.length} active`,
-        tone: 'warning' as const,
-        chipLabel: 'Pending',
-        badgeClass: 'sv-kpi-icon-badge--warning',
-        icon: <Wallet className="w-4 h-4" aria-hidden="true" />,
-      },
-    ];
+    return {
+      totalCommissionPaid,
+      pendingCommission,
+      verifiedCount,
+      pendingCount,
+      activeCount: verificationQueueOrders.length,
+    };
   }, [assignedOrders, verificationQueueOrders]);
 
   const handleConfirmRefund = async () => {
@@ -351,19 +349,21 @@ export function QueuePage() {
 
   return (
     <AppShell variant="mediator" title="Commissions & Queue">
-      <div className="flex flex-col gap-3 pb-20 md:pb-8">
-        <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="sv-h2 text-ink truncate">Commissions &amp; Queue</h1>
+      <div className="flex flex-col gap-4 pb-20 md:pb-8">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="sv-h1 font-bold text-ink truncate">
+              {timeGreeting}, {mediatorFirstName}!
+            </h1>
             <Chip tone="neutral" className="hidden sm:inline-flex">
-              {currentMediator?.name ?? 'Mediator'}
+              {summary.activeCount} in queue
             </Chip>
           </div>
 
           <Button
             variant="primary"
-            size="sm"
-            className="hidden md:inline-flex sv-btn-lift shrink-0"
+            size="md"
+            className="hidden md:inline-flex rounded-full sv-btn-lift shrink-0"
             leftIcon={<Plus className="w-4 h-4" />}
             onClick={() => setOrderSheetOpen(true)}
           >
@@ -371,43 +371,83 @@ export function QueuePage() {
           </Button>
         </header>
 
-        {/* Two Compact Summary Cards at Top */}
-        <section
-          aria-label="Mediator commission summary"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-3"
-        >
-          {metrics.map((metric, idx) => (
+        {/* Premium 2-Card Commission Summary Row */}
+        {loading ? (
+          <section
+            aria-busy="true"
+            aria-label="Loading mediator commission summary"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+          >
+            {[0, 1].map((idx) => (
+              <Card key={idx} className="rounded-2xl p-5 flex flex-col gap-3">
+                <Skeleton variant="pill" />
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+              </Card>
+            ))}
+          </section>
+        ) : (
+          <section
+            aria-label="Mediator commission summary"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-stretch"
+          >
             <motion.div
-              key={metric.label}
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.28, delay: idx * 0.05 }}
+              whileHover={cardHover}
+              transition={{ duration: 0.3, delay: 0.05 }}
+              className="sv-earnings-card"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="sv-earnings-icon">
+                  <IndianRupee className="w-6 h-6" aria-hidden="true" />
+                </span>
+                <span className="sv-earnings-pill">Paid</span>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="sv-micro opacity-85">TOTAL COMMISSION EARNED</span>
+                <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                  <span className="sv-display tabular-nums">
+                    {formatINR(summary.totalCommissionPaid)}
+                  </span>
+                  <span className="sv-micro opacity-80 tabular-nums">
+                    {summary.verifiedCount} verified orders
+                  </span>
+                </div>
+              </div>
+            </motion.div>
+
+            <motion.div
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              whileHover={cardHover}
+              transition={{ duration: 0.3, delay: 0.12 }}
               className="flex"
             >
-              <Card className="w-full sv-kpi-card sv-glass p-3 sm:p-4 flex flex-col justify-between gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`sv-kpi-icon-badge ${metric.badgeClass}`}>
-                      {metric.icon}
+              <Card className="w-full sv-dashboard-card flex flex-col justify-between gap-4">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="sv-kpi-icon-badge sv-kpi-icon-badge--warning">
+                    <Wallet className="w-5 h-5" aria-hidden="true" />
+                  </span>
+                  <Chip tone="warning">Pending</Chip>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="sv-micro text-ink-secondary">
+                    PENDING COMMISSION
+                  </span>
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                    <span className="sv-h1 font-bold text-ink tabular-nums">
+                      {formatINR(summary.pendingCommission)}
                     </span>
-                    <span className="sv-label text-ink-secondary truncate">
-                      {metric.label}
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      {summary.pendingCount} awaiting verification · {summary.activeCount} active
                     </span>
                   </div>
-                  <Chip tone={metric.tone}>{metric.chipLabel}</Chip>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="sv-h2 font-bold text-ink tabular-nums">
-                    {metric.value}
-                  </span>
-                  <span className="sv-micro text-ink-secondary truncate">
-                    {metric.subtext}
-                  </span>
                 </div>
               </Card>
             </motion.div>
-          ))}
-        </section>
+          </section>
+        )}
 
         {/* Assigned Orders Desktop Table & Mobile Stacked Cards */}
         <motion.section
