@@ -1388,3 +1388,105 @@
   border-color: var(--danger);
   color: var(--danger);
 }
+
+/* Mediator Profile Detail Modal & Shared Report Table */
+.sv-med-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background-color: var(--backdrop-overlay);
+  backdrop-filter: var(--backdrop-blur);
+  -webkit-backdrop-filter: var(--backdrop-blur);
+}
+
+@media (min-width: 768px) {
+  .sv-med-backdrop {
+    align-items: center;
+    padding: var(--space-24);
+  }
+}
+
+.sv-med-modal-panel {
+  width: 100%;
+  max-height: 92dvh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  border-top-left-radius: var(--r-lg);
+  border-top-right-radius: var(--r-lg);
+  border-top: var(--hairline) solid var(--line);
+  box-shadow: var(--elev-3);
+  padding: var(--space-16) var(--space-20) calc(var(--space-24) + env(safe-area-inset-bottom));
+}
+
+.sv-med-modal-panel::-webkit-scrollbar {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .sv-med-modal-panel {
+    max-width: calc(var(--space-64) * 16);
+    max-height: 90dvh;
+    border-radius: var(--r-lg);
+    border: var(--hairline) solid var(--line);
+    padding: var(--space-24) var(--space-32) var(--space-24);
+    background-color: color-mix(in srgb, var(--surface) 92%, transparent);
+  }
+}
+
+.sv-med-table-shell {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--canvas);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+  overflow: hidden;
+}
+
+.sv-med-table-shell .sv-table-wrap {
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sv-med-table-shell--modal .sv-table-wrap {
+  max-height: calc(var(--space-64) * 6 + var(--space-32));
+  overflow-y: auto;
+}
+
+.sv-med-table-shell .sv-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+@media (hover: hover) {
+  .sv-med-table-shell .sv-table tbody tr:hover {
+    background-color: var(--surface-elevated);
+    box-shadow: inset 0 var(--hairline) 0 0 var(--line), inset 0 calc(var(--hairline) * -1) 0 0 var(--line);
+  }
+
+  [data-theme="dark"] .sv-med-table-shell .sv-table tbody tr:hover {
+    background-color: var(--surface-elevated);
+  }
+}
+
+.sv-clickable-card-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-height: var(--tap-mobile);
+}

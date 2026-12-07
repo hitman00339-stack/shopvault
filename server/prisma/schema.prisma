@@ -190,3 +190,11 @@ model SharedLedger {
   filters   Json
   createdAt DateTime @default(now())
 }
+
+model SharedMediatorView {
+  id         String   @id @default(uuid())
+  mediatorId String
+  createdAt  DateTime @default(now())
+
+  @@index([mediatorId])
+}

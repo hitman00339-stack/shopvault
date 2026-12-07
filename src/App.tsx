@@ -9,6 +9,7 @@ import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { SharedLedgerPage } from './pages/public/SharedLedgerPage';
+import { SharedMediatorPage } from './pages/public/SharedMediatorPage';
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -46,6 +47,10 @@ export function App() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/shared/ledger/:id" element={<SharedLedgerPage />} />
+          <Route
+            path="/shared/mediator/:shareId"
+            element={<SharedMediatorPage />}
+          />
 
           {/* User Portal (Protected for Member role) */}
           <Route

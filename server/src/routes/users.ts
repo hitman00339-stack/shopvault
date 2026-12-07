@@ -23,6 +23,7 @@ router.get(
           role: true,
           mediatorStatus: true,
           trustScore: true,
+          phone: true,
           isVerified: true,
           joinedAt: true,
           orders: {
@@ -38,6 +39,7 @@ router.get(
           role: u.role.toLowerCase(),
           mediatorStatus: u.mediatorStatus ?? 'NONE',
           trustScore: u.trustScore,
+          phone: u.phone ?? undefined,
           isVerified: u.isVerified,
           joinedAt: u.joinedAt.toISOString(),
           dealsCount: u.orders.length,
@@ -304,6 +306,331 @@ router.patch(
     } catch (err) {
       console.error('Reject mediator error:', err);
       res.status(500).json({ error: 'Failed to reject mediator.' });
+    }
+  },
+);
+
+router.get(
+  '/:id/mediator-details',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Mediator ID is required.' });
+        return;
+      }
+
+      const mediator = await prisma.user.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          role: true,
+          mediatorStatus: true,
+          trustScore: true,
+          isVerified: true,
+          joinedAt: true,
+        },
+      });
+
+      if (!mediator) {
+        res.status(404).json({ error: 'Mediator not found.' });
+        return;
+      }
+
+      const trimmedName = mediator.name.trim();
+      const orders = await prisma.order.findMany({
+        where: {
+          OR: [
+            { userId: mediator.id },
+            ...(trimmedName
+              ? [
+                  {
+                    mediatorName: {
+                      equals: trimmedName,
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+        select: {
+          id: true,
+          productId: true,
+          userId: true,
+          submittedAt: true,
+          deadline: true,
+          orderId: true,
+          userEmail: true,
+          reviewerProfileName: true,
+          whatsappNumber: true,
+          forUserName: true,
+          forUserPhone: true,
+          createdByRole: true,
+          orderDate: true,
+          orderAmount: true,
+          dealType: true,
+          mediatorName: true,
+          screenshotUrl: true,
+          status: true,
+          verificationStatus: true,
+          verifiedAt: true,
+          verificationNote: true,
+          userReviewText: true,
+          mediatorCommission: true,
+          dealFee: true,
+          sentToSeller: true,
+          adminVerificationStatus: true,
+          payoutStatus: true,
+          userPayoutStatus: true,
+          mediatorPayoutStatus: true,
+          sellerPaymentStatus: true,
+          refundStatus: true,
+          amountReceived: true,
+          reviewLink: true,
+          finalReviewScreenshotUrl: true,
+          reviewSubmittedAt: true,
+          reviewApprovalStatus: true,
+          user: {
+            select: {
+              name: true,
+              email: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+          product: {
+            select: {
+              id: true,
+              name: true,
+              sourcePlatform: true,
+              actualPrice: true,
+              offerPrice: true,
+              dealModel: true,
+              dealFee: true,
+              dealCategory: true,
+              sellerCommission: true,
+              sellerDealAmount: true,
+              adminProfit: true,
+              adminEarningType: true,
+              brandId: true,
+              updatedAt: true,
+              brand: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { submittedAt: 'desc' },
+      });
+
+      let totalPaidCommission = 0;
+      let pendingCommission = 0;
+
+      for (const o of orders) {
+        const commission = Number(o.mediatorCommission) || 0;
+        const isPaid =
+          o.mediatorPayoutStatus === 'PAID' ||
+          o.payoutStatus === 'COMMISSION_PAID';
+        if (isPaid) {
+          totalPaidCommission += commission;
+        } else if (o.adminVerificationStatus !== 'REJECTED') {
+          pendingCommission += commission;
+        }
+      }
+
+      const rawStatus = (mediator.mediatorStatus ?? 'NONE').toLowerCase();
+      const normalizedStatus =
+        rawStatus === 'approved' ||
+        rawStatus === 'pending' ||
+        rawStatus === 'rejected'
+          ? rawStatus
+          : mediator.role.toLowerCase() === 'mediator'
+            ? 'approved'
+            : 'active';
+
+      res.json({
+        mediator: {
+          id: mediator.id,
+          name: mediator.name,
+          email: mediator.email,
+          phone: mediator.phone ?? undefined,
+          role: mediator.role.toLowerCase(),
+          mediatorStatus: mediator.mediatorStatus ?? 'NONE',
+          status: normalizedStatus,
+          trustScore: mediator.trustScore,
+          isVerified: mediator.isVerified,
+          joinedAt: mediator.joinedAt.toISOString(),
+        },
+        stats: {
+          totalPaidCommission,
+          pendingCommission,
+          totalOrders: orders.length,
+        },
+        orders: orders.map((o) => {
+          const brandName =
+            o.product?.brand?.name ??
+            (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon');
+          const productImageUrl = `/api/products/${o.productId}/image?v=${
+            o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
+          }`;
+          return {
+            id: o.id,
+            productId: o.productId,
+            userId: o.userId,
+            submittedAt: o.submittedAt.toISOString(),
+            deadline: o.deadline.toISOString(),
+            orderId: o.orderId ?? '',
+            platformOrderId: o.orderId ?? undefined,
+            userEmail: o.userEmail ?? '',
+            reviewerProfileName: o.reviewerProfileName,
+            whatsappNumber: o.whatsappNumber,
+            forUserName: o.forUserName ?? undefined,
+            forUserPhone: o.forUserPhone ?? undefined,
+            createdByRole: (o.createdByRole || 'user') as
+              | 'user'
+              | 'mediator'
+              | 'admin',
+            orderDate: o.orderDate,
+            orderAmount: o.orderAmount,
+            offerPrice: o.product?.offerPrice,
+            dealType: o.dealType as 'review' | 'rating',
+            mediatorName: o.mediatorName,
+            screenshotUrl: o.screenshotUrl,
+            status: o.status as 'pending' | 'approved' | 'rejected',
+            mediatorVerification: {
+              status: o.verificationStatus as
+                | 'pending'
+                | 'verified'
+                | 'rejected',
+              verifiedAt: o.verifiedAt
+                ? o.verifiedAt.toISOString()
+                : undefined,
+              note: o.verificationNote ?? undefined,
+            },
+            userReviewText: o.userReviewText,
+            mediatorCommission: o.mediatorCommission,
+            dealFee: o.dealFee ?? 0,
+            sentToSeller: Boolean(o.sentToSeller),
+            adminVerificationStatus: o.adminVerificationStatus as
+              | 'PENDING'
+              | 'VERIFIED'
+              | 'REJECTED',
+            payoutStatus: o.payoutStatus as
+              | 'PENDING'
+              | 'PAID_TO_USER'
+              | 'COMMISSION_PAID',
+            userPayoutStatus: (o.userPayoutStatus || 'UNPAID') as
+              | 'UNPAID'
+              | 'PAID',
+            mediatorPayoutStatus: (o.mediatorPayoutStatus || 'UNPAID') as
+              | 'UNPAID'
+              | 'PAID',
+            sellerPaymentStatus: (o.sellerPaymentStatus || 'UNPAID') as
+              | 'UNPAID'
+              | 'PAID',
+            refundStatus: o.refundStatus as
+              | 'NONE'
+              | 'REQUESTED'
+              | 'APPROVED'
+              | 'REJECTED',
+            amountReceived: o.amountReceived,
+            reviewLink: o.reviewLink ?? undefined,
+            finalReviewScreenshotUrl: o.finalReviewScreenshotUrl ?? undefined,
+            reviewSubmittedAt: o.reviewSubmittedAt
+              ? o.reviewSubmittedAt.toISOString()
+              : undefined,
+            reviewApprovalStatus: o.reviewApprovalStatus as
+              | 'NONE'
+              | 'PENDING'
+              | 'APPROVED'
+              | 'REJECTED',
+            ...(o.user?.bankName && o.user?.accountNumber && o.user?.ifscCode
+              ? {
+                  userBank: {
+                    name: o.user.name,
+                    email: o.user.email,
+                    bankName: o.user.bankName,
+                    accountNumber: o.user.accountNumber,
+                    ifscCode: o.user.ifscCode,
+                  },
+                }
+              : {}),
+            brandId: o.product?.brandId ?? o.product?.brand?.id ?? '',
+            brandName,
+            product: o.product
+              ? {
+                  id: o.product.id,
+                  name: o.product.name,
+                  imageUrl: productImageUrl,
+                  sourcePlatform: o.product.sourcePlatform,
+                  actualPrice: o.product.actualPrice,
+                  offerPrice: o.product.offerPrice,
+                  dealModel: o.product.dealModel,
+                  dealFee: o.product.dealFee,
+                  dealCategory: o.product.dealCategory,
+                  sellerCommission: o.product.sellerCommission,
+                  sellerDealAmount: o.product.sellerDealAmount,
+                  adminProfit: o.product.adminProfit,
+                  adminEarningType: o.product.adminEarningType,
+                  brandId: o.product.brandId,
+                }
+              : undefined,
+          };
+        }),
+      });
+    } catch (err) {
+      console.error('Get mediator details error:', err);
+      res.status(500).json({ error: 'Failed to load mediator details.' });
+    }
+  },
+);
+
+router.post(
+  '/:id/share-mediator',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Mediator ID is required.' });
+        return;
+      }
+
+      const mediator = await prisma.user.findUnique({
+        where: { id },
+        select: { id: true },
+      });
+
+      if (!mediator) {
+        res.status(404).json({ error: 'Mediator not found.' });
+        return;
+      }
+
+      const created = await prisma.sharedMediatorView.create({
+        data: { mediatorId: mediator.id },
+        select: { id: true, mediatorId: true, createdAt: true },
+      });
+
+      res.status(201).json({
+        shareId: created.id,
+        id: created.id,
+        mediatorId: created.mediatorId,
+        createdAt: created.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('Create shared mediator view error:', err);
+      res.status(500).json({ error: 'Failed to create shareable mediator link.' });
     }
   },
 );

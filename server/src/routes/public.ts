@@ -1,0 +1,216 @@
+import { Router, type Request, type Response } from 'express';
+import { prisma } from '../prisma';
+
+const router = Router();
+
+function derivePublicOrderState(o: {
+  orderDate: string;
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  refundStatus: string;
+  payoutStatus: string;
+  mediatorPayoutStatus: string;
+  finalReviewScreenshotUrl: string | null;
+}): {
+  label: string;
+  tone: 'success' | 'warning' | 'danger' | 'neutral' | 'blue' | 'orange' | 'purple';
+} {
+  const adminStatus = (o.adminVerificationStatus || 'PENDING').toUpperCase();
+  const reviewApproval = (o.reviewApprovalStatus || 'NONE').toUpperCase();
+  const refundStatus = (o.refundStatus || 'NONE').toUpperCase();
+
+  if (refundStatus === 'REQUESTED') {
+    return { label: 'Refund Requested', tone: 'warning' };
+  }
+  if (refundStatus === 'APPROVED') {
+    return { label: 'Refund Approved', tone: 'success' };
+  }
+  if (refundStatus === 'REJECTED') {
+    return { label: 'Refund Rejected', tone: 'danger' };
+  }
+  if (adminStatus === 'REJECTED') {
+    return { label: 'Rejected', tone: 'danger' };
+  }
+  if (adminStatus === 'PENDING') {
+    return { label: 'Pending Admin Verification', tone: 'warning' };
+  }
+  if (reviewApproval === 'APPROVED') {
+    const isPaid =
+      o.mediatorPayoutStatus === 'PAID' || o.payoutStatus === 'COMMISSION_PAID';
+    return isPaid
+      ? { label: 'Approved & Commission Paid', tone: 'success' }
+      : { label: 'Review Approved', tone: 'success' };
+  }
+  if (reviewApproval === 'REJECTED') {
+    return { label: 'Review Rejected', tone: 'danger' };
+  }
+  if (o.finalReviewScreenshotUrl) {
+    return { label: 'Review Submitted', tone: 'purple' };
+  }
+
+  const parsedMs = Date.parse(o.orderDate);
+  if (Number.isFinite(parsedMs)) {
+    const elapsedDays = Math.floor((Date.now() - parsedMs) / 86_400_000);
+    if (elapsedDays < 10) {
+      return {
+        label: `10-Day Wait (${10 - Math.max(0, elapsedDays)}d left)`,
+        tone: 'blue',
+      };
+    }
+  }
+
+  return { label: 'Pending Review', tone: 'orange' };
+}
+
+router.get(
+  '/mediator/:shareId',
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const shareId = String(req.params.shareId ?? '').trim();
+      if (!shareId) {
+        res.status(400).json({ error: 'Share ID is required.' });
+        return;
+      }
+
+      const shared = await prisma.sharedMediatorView.findUnique({
+        where: { id: shareId },
+        select: { id: true, mediatorId: true, createdAt: true },
+      });
+
+      if (!shared) {
+        res.status(404).json({ error: 'Shared mediator report not found.' });
+        return;
+      }
+
+      const mediator = await prisma.user.findUnique({
+        where: { id: shared.mediatorId },
+        select: {
+          id: true,
+          name: true,
+          mediatorStatus: true,
+          trustScore: true,
+          joinedAt: true,
+        },
+      });
+
+      if (!mediator) {
+        res.status(404).json({ error: 'Mediator not found.' });
+        return;
+      }
+
+      const trimmedName = mediator.name.trim();
+      const orders = await prisma.order.findMany({
+        where: {
+          OR: [
+            { userId: mediator.id },
+            ...(trimmedName
+              ? [
+                  {
+                    mediatorName: {
+                      equals: trimmedName,
+                      mode: 'insensitive' as const,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+        select: {
+          id: true,
+          orderId: true,
+          productId: true,
+          orderDate: true,
+          submittedAt: true,
+          mediatorCommission: true,
+          adminVerificationStatus: true,
+          reviewApprovalStatus: true,
+          payoutStatus: true,
+          mediatorPayoutStatus: true,
+          refundStatus: true,
+          finalReviewScreenshotUrl: true,
+          product: {
+            select: {
+              id: true,
+              name: true,
+              sourcePlatform: true,
+              updatedAt: true,
+              brand: {
+                select: {
+                  name: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { submittedAt: 'desc' },
+      });
+
+      let totalPaidCommission = 0;
+      let pendingCommission = 0;
+
+      const safeOrders = orders.map((o) => {
+        const commission = Number(o.mediatorCommission) || 0;
+        const isPaid =
+          o.mediatorPayoutStatus === 'PAID' ||
+          o.payoutStatus === 'COMMISSION_PAID';
+
+        if (isPaid) {
+          totalPaidCommission += commission;
+        } else if (o.adminVerificationStatus !== 'REJECTED') {
+          pendingCommission += commission;
+        }
+
+        const state = derivePublicOrderState(o);
+
+        return {
+          id: o.id,
+          orderRef: o.orderId || o.id.slice(-6),
+          orderDate: o.orderDate,
+          submittedAt: o.submittedAt.toISOString(),
+          productId: o.productId,
+          productName: o.product?.name ?? 'Shop Product',
+          productImageUrl: `/api/products/${o.productId}/image?v=${
+            o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
+          }`,
+          brandName:
+            o.product?.brand?.name ??
+            (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
+          statusLabel: state.label,
+          statusTone: state.tone,
+          commission,
+          commissionPaid: isPaid,
+        };
+      });
+
+      const rawStatus = (mediator.mediatorStatus ?? 'NONE').toLowerCase();
+      const status =
+        rawStatus === 'approved' ||
+        rawStatus === 'pending' ||
+        rawStatus === 'rejected'
+          ? rawStatus
+          : 'approved';
+
+      res.json({
+        shareId: shared.id,
+        createdAt: shared.createdAt.toISOString(),
+        mediator: {
+          name: mediator.name,
+          status,
+          trustScore: mediator.trustScore,
+          joinedAt: mediator.joinedAt.toISOString(),
+        },
+        stats: {
+          totalPaidCommission,
+          pendingCommission,
+          totalOrders: safeOrders.length,
+        },
+        orders: safeOrders,
+      });
+    } catch (err) {
+      console.error('Get public mediator report error:', err);
+      res.status(500).json({ error: 'Failed to load shared mediator report.' });
+    }
+  },
+);
+
+export default router;

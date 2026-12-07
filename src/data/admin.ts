@@ -36,7 +36,9 @@ export interface AdminUserRecord {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   role: 'User' | 'Mediator';
+  mediatorStatus?: string;
   status: UserStanding;
   dealsCount: number;
   volume: string;

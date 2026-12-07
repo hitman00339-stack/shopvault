@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, MoreVertical, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  MoreVertical,
+  XCircle,
+} from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { MediatorDetailModal } from '../../components/admin/MediatorDetailModal';
 import {
   Avatar,
   BottomSheet,
@@ -73,7 +79,30 @@ export function UsersPage() {
   const [suspendTarget, setSuspendTarget] = useState<AdminUserRecord | null>(
     null,
   );
+  const [selectedMediatorSummary, setSelectedMediatorSummary] = useState<{
+    id: string;
+    name: string;
+    email?: string;
+    phone?: string;
+    statusLabel?: string;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const isMediatorAccount = (u: AdminUserRecord) =>
+    u.role === 'Mediator' ||
+    ['PENDING', 'APPROVED', 'REJECTED'].includes(
+      (u.mediatorStatus ?? '').toUpperCase(),
+    );
+
+  const openMediatorModal = (summary: {
+    id: string;
+    name: string;
+    email?: string;
+    phone?: string;
+    statusLabel?: string;
+  }) => {
+    setSelectedMediatorSummary(summary);
+  };
 
   useEffect(() => {
     let active = true;
@@ -97,7 +126,9 @@ export function UsersPage() {
             id: u.id,
             name: u.name,
             email: u.email,
+            phone: u.phone,
             role: roleLabel,
+            mediatorStatus: u.mediatorStatus,
             status: standing,
             dealsCount: u.dealsCount,
             volume: formatINR(u.totalVolume),
@@ -163,19 +194,30 @@ export function UsersPage() {
       key: 'identity',
       header: 'User / Mediator',
       align: 'left',
-      render: (row) => (
-        <div className="flex items-center gap-3 min-w-0">
-          <Avatar name={row.name} size="sm" />
-          <div className="flex flex-col min-w-0">
-            <span className="sv-body font-medium text-ink truncate">
-              {row.name}
-            </span>
-            <span className="sv-label text-ink-secondary truncate">
-              {row.email}
-            </span>
+      render: (row) => {
+        const medAccount = isMediatorAccount(row);
+        return (
+          <div className="flex items-center gap-3 min-w-0">
+            <Avatar name={row.name} size="sm" />
+            <div className="flex flex-col min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="sv-body font-medium text-ink truncate">
+                  {row.name}
+                </span>
+                {medAccount && (
+                  <ChevronRight
+                    className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+              <span className="sv-label text-ink-secondary truncate">
+                {row.email}
+              </span>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'role',
@@ -210,13 +252,28 @@ export function UsersPage() {
       header: 'Actions',
       align: 'right',
       render: (row) => (
-        <div className="sv-row-actions sv-glass inline-flex items-center gap-1 rounded-md px-2 py-1 border border-line">
+        <div
+          className="sv-row-actions sv-glass inline-flex items-center gap-1 rounded-md px-2 py-1 border border-line"
+          onClick={(e) => e.stopPropagation()}
+        >
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setInspectUser({ user: row, mode: 'view' })}
+            onClick={() => {
+              if (isMediatorAccount(row)) {
+                openMediatorModal({
+                  id: row.id,
+                  name: row.name,
+                  email: row.email,
+                  phone: row.phone,
+                  statusLabel: row.status,
+                });
+              } else {
+                setInspectUser({ user: row, mode: 'view' });
+              }
+            }}
           >
-            View
+            {isMediatorAccount(row) ? 'Profile' : 'View'}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => openEdit(row)}>
             Edit
@@ -263,7 +320,20 @@ export function UsersPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {pendingMediators.map((med) => (
-                <Card key={med.id} className="flex flex-col gap-4">
+                <Card
+                  key={med.id}
+                  tappable
+                  aria-label={`Inspect mediator ${med.name}`}
+                  onClick={() =>
+                    openMediatorModal({
+                      id: med.id,
+                      name: med.name,
+                      email: med.email,
+                      statusLabel: med.status,
+                    })
+                  }
+                  className="flex flex-col gap-4"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <Avatar name={med.name} size="md" />
@@ -290,7 +360,10 @@ export function UsersPage() {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-2 border-t border-line">
+                  <div
+                    className="flex items-center gap-2 pt-2 border-t border-line"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Button
                       variant="primary"
                       size="sm"
@@ -349,7 +422,20 @@ export function UsersPage() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {pendingMediators.map((med) => (
-                  <Card key={med.id} className="flex flex-col gap-4">
+                  <Card
+                    key={med.id}
+                    tappable
+                    aria-label={`Inspect mediator ${med.name}`}
+                    onClick={() =>
+                      openMediatorModal({
+                        id: med.id,
+                        name: med.name,
+                        email: med.email,
+                        statusLabel: med.status,
+                      })
+                    }
+                    className="flex flex-col gap-4"
+                  >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <Avatar name={med.name} size="md" />
@@ -365,7 +451,10 @@ export function UsersPage() {
                       <Chip tone={mediatorTone(med.status)}>Pending</Chip>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-line">
+                    <div
+                      className="flex items-center gap-2 pt-2 border-t border-line"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <Button
                         variant="primary"
                         size="sm"
@@ -402,47 +491,97 @@ export function UsersPage() {
                 columns={columns}
                 rows={visibleUsers}
                 keyExtractor={(row) => row.id}
+                onRowClick={(row) => {
+                  if (isMediatorAccount(row)) {
+                    openMediatorModal({
+                      id: row.id,
+                      name: row.name,
+                      email: row.email,
+                      phone: row.phone,
+                      statusLabel: row.status,
+                    });
+                  } else {
+                    setInspectUser({ user: row, mode: 'view' });
+                  }
+                }}
               />
 
               <div className="sv-mobile-cards">
-                {visibleUsers.map((row) => (
-                  <Card key={row.id} className="flex flex-col gap-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Avatar name={row.name} size="md" />
-                        <div className="flex flex-col min-w-0">
-                          <span className="sv-body font-medium text-ink truncate">
-                            {row.name}
-                          </span>
-                          <span className="sv-label text-ink-secondary truncate">
-                            {row.email}
+                {visibleUsers.map((row) => {
+                  const medAccount = isMediatorAccount(row);
+                  return (
+                    <Card
+                      key={row.id}
+                      tappable={medAccount}
+                      aria-label={
+                        medAccount
+                          ? `Inspect mediator ${row.name}`
+                          : undefined
+                      }
+                      onClick={
+                        medAccount
+                          ? () =>
+                              openMediatorModal({
+                                id: row.id,
+                                name: row.name,
+                                email: row.email,
+                                phone: row.phone,
+                                statusLabel: row.status,
+                              })
+                          : undefined
+                      }
+                      className="flex flex-col gap-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Avatar name={row.name} size="md" />
+                          <div className="flex flex-col min-w-0">
+                            <span className="sv-body font-medium text-ink truncate">
+                              {row.name}
+                            </span>
+                            <span className="sv-label text-ink-secondary truncate">
+                              {row.email}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="sv-icon-btn shrink-0"
+                          aria-label={`Actions for ${row.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMobileMenuUser(row);
+                          }}
+                        >
+                          <MoreVertical className="w-5 h-5" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
+                        <div className="flex items-center gap-2">
+                          <Chip tone={standingTone(row.status)}>
+                            {row.status}
+                          </Chip>
+                          <span className="sv-label text-ink-secondary">
+                            {row.role}
                           </span>
                         </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="sv-icon-btn shrink-0"
-                        aria-label={`Actions for ${row.name}`}
-                        onClick={() => setMobileMenuUser(row)}
-                      >
-                        <MoreVertical className="w-5 h-5" aria-hidden="true" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
-                      <div className="flex items-center gap-2">
-                        <Chip tone={standingTone(row.status)}>{row.status}</Chip>
-                        <span className="sv-label text-ink-secondary">
-                          {row.role}
+                        <span className="sv-label text-ink inline-flex items-center gap-1">
+                          <span>
+                            {row.dealsCount} deals · {row.volume}
+                          </span>
+                          {medAccount && (
+                            <ChevronRight
+                              className="w-4 h-4 text-ink-tertiary shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
                         </span>
                       </div>
-                      <span className="sv-label text-ink">
-                        {row.dealsCount} deals · {row.volume}
-                      </span>
-                    </div>
-                  </Card>
-                ))}
+                    </Card>
+                  );
+                })}
               </div>
             </>
           )}
@@ -463,10 +602,22 @@ export function UsersPage() {
               onClick={() => {
                 const u = mobileMenuUser;
                 setMobileMenuUser(null);
-                setInspectUser({ user: u, mode: 'view' });
+                if (isMediatorAccount(u)) {
+                  openMediatorModal({
+                    id: u.id,
+                    name: u.name,
+                    email: u.email,
+                    phone: u.phone,
+                    statusLabel: u.status,
+                  });
+                } else {
+                  setInspectUser({ user: u, mode: 'view' });
+                }
               }}
             >
-              View profile
+              {isMediatorAccount(mobileMenuUser)
+                ? 'Open mediator profile'
+                : 'View profile'}
             </Button>
             <Button
               variant="secondary"
@@ -574,6 +725,13 @@ export function UsersPage() {
             ),
           );
         }}
+      />
+
+      <MediatorDetailModal
+        open={Boolean(selectedMediatorSummary)}
+        mediatorId={selectedMediatorSummary?.id ?? null}
+        initialSummary={selectedMediatorSummary}
+        onClose={() => setSelectedMediatorSummary(null)}
       />
 
       <Toast message={toast} onDismiss={() => setToast(null)} />

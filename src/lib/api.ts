@@ -423,6 +423,7 @@ export interface AdminDirectoryUser {
   id: string;
   name: string;
   email: string;
+  phone?: string;
   role: 'user' | 'mediator' | 'admin';
   mediatorStatus: string;
   trustScore: number;
@@ -432,9 +433,129 @@ export interface AdminDirectoryUser {
   totalVolume: number;
 }
 
+export interface AdminMediatorDetailsOrder extends OrderSubmission {
+  brandId: string;
+  brandName: string;
+}
+
+export interface AdminMediatorDetailsResponse {
+  mediator: {
+    id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    role: string;
+    mediatorStatus: string;
+    status: 'approved' | 'pending' | 'rejected' | 'active';
+    trustScore: number;
+    isVerified: boolean;
+    joinedAt: string;
+  };
+  stats: {
+    totalPaidCommission: number;
+    pendingCommission: number;
+    totalOrders: number;
+  };
+  orders: AdminMediatorDetailsOrder[];
+}
+
+export interface PublicMediatorOrderRow {
+  id: string;
+  orderRef: string;
+  orderDate: string;
+  submittedAt: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  brandName: string;
+  statusLabel: string;
+  statusTone:
+    | 'success'
+    | 'warning'
+    | 'danger'
+    | 'neutral'
+    | 'blue'
+    | 'orange'
+    | 'purple';
+  commission: number;
+  commissionPaid: boolean;
+}
+
+export interface PublicMediatorReportResponse {
+  shareId: string;
+  createdAt: string;
+  mediator: {
+    name: string;
+    status: 'approved' | 'pending' | 'rejected';
+    trustScore: number;
+    joinedAt: string;
+  };
+  stats: {
+    totalPaidCommission: number;
+    pendingCommission: number;
+    totalOrders: number;
+  };
+  orders: PublicMediatorOrderRow[];
+}
+
 export async function fetchAllUsers(): Promise<AdminDirectoryUser[]> {
   if (!getAuthToken()) return [];
   return apiClient<AdminDirectoryUser[]>('/api/users');
+}
+
+export async function fetchAdminMediatorDetails(
+  id: string,
+): Promise<AdminMediatorDetailsResponse> {
+  const res = await apiClient<AdminMediatorDetailsResponse>(
+    `/api/users/${encodeURIComponent(id)}/mediator-details`,
+  );
+  return {
+    ...res,
+    orders: res.orders.map((order) => ({
+      ...normalizeOrder(order),
+      brandId: order.brandId,
+      brandName: order.brandName,
+      product: order.product
+        ? {
+            ...order.product,
+            imageUrl: order.product.imageUrl
+              ? resolveAssetUrl(order.product.imageUrl)
+              : undefined,
+          }
+        : undefined,
+    })),
+  };
+}
+
+export async function createSharedMediatorLink(id: string): Promise<{
+  shareId: string;
+  id: string;
+  mediatorId: string;
+  createdAt: string;
+}> {
+  return apiClient<{
+    shareId: string;
+    id: string;
+    mediatorId: string;
+    createdAt: string;
+  }>(`/api/users/${encodeURIComponent(id)}/share-mediator`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchPublicMediatorReport(
+  shareId: string,
+): Promise<PublicMediatorReportResponse> {
+  const res = await apiClient<PublicMediatorReportResponse>(
+    `/api/public/mediator/${encodeURIComponent(shareId)}`,
+  );
+  return {
+    ...res,
+    orders: res.orders.map((row) => ({
+      ...row,
+      productImageUrl: resolveAssetUrl(row.productImageUrl),
+    })),
+  };
 }
 
 export async function fetchMediators(): Promise<MediatorProfile[]> {
