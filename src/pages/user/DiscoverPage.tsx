@@ -4,15 +4,11 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Bookmark,
   Clock,
-  Cpu,
   ExternalLink,
-  Home,
   LayoutGrid,
   List,
   MapPin,
-  Shirt,
   SlidersHorizontal,
-  Sparkles,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
@@ -79,14 +75,6 @@ const SHOP_FILTERS: ShopFilter[] = [
   'Under ₹5000',
   'Available now',
 ];
-
-const CATEGORY_ICONS: Record<StoreCategory, typeof LayoutGrid> = {
-  All: LayoutGrid,
-  Electronics: Cpu,
-  Home: Home,
-  Fashion: Shirt,
-  Beauty: Sparkles,
-};
 
 export interface DiscoverPageProps {
   onOpenBuyNow?: (product: Product) => void;
@@ -359,41 +347,57 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   return (
     <AppShell variant="user" title="Available Deals">
       <div className="sv-mesh-bg" aria-hidden="true" />
-      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-8">
-        <header className="flex flex-col gap-1">
-          <h1 className="sv-h1 text-ink">Unlock exclusive drops</h1>
-          <p className="sv-body text-ink-secondary m-0">
-            Verified Amazon and Flipkart offers, settled cleanly.
-          </p>
-        </header>
-
-        {/* Clean Toolbar: Location Pill + Search + Filter + View Mode Toggle */}
+      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-4">
+        {/* Top Row: Category Pills + Compact Search/Filter/View Controls */}
         <section
-          aria-label="Location, search, filters, and view options"
-          className="sv-shop-toolbar sv-glass"
+          aria-label="Category filters and search"
+          className="flex flex-col lg:flex-row lg:items-center justify-between gap-3"
         >
-          <button
-            ref={locationBtnRef}
-            type="button"
-            className="sv-location-pill"
-            onClick={() => setLocationSheetOpen(true)}
-            aria-label={`Change location, currently ${location}`}
+          <div
+            role="group"
+            aria-label="Filter deals by category"
+            className="sv-category-strip"
           >
-            <MapPin className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-            <span className="truncate">{location}</span>
-          </button>
+            {DEAL_CATEGORY_PILLS.map((pill) => {
+              const active = selectedCategory === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(pill.id)}
+                  aria-pressed={active}
+                  className={`sv-category-pill ${
+                    active ? 'sv-category-pill--active' : ''
+                  }`.trim()}
+                >
+                  <span>{pill.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-            <div className="flex-1 min-w-36">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex-1 min-w-36 sm:w-52">
               <Input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onClear={() => setQuery('')}
-                placeholder="Search products"
+                placeholder="Search deals..."
                 aria-label="Search shop products"
               />
             </div>
+
+            <button
+              ref={locationBtnRef}
+              type="button"
+              className="sv-location-pill"
+              onClick={() => setLocationSheetOpen(true)}
+              aria-label={`Change location, currently ${location}`}
+            >
+              <MapPin className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <span className="truncate">{location}</span>
+            </button>
 
             <button
               ref={filterBtnRef}
@@ -401,13 +405,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               onClick={() => setFilterSheetOpen(true)}
               className="sv-icon-btn sv-filter-btn"
               aria-label={
-                hasActiveFilter
+                hasActiveFilter || activeCategory !== 'All'
                   ? `Filter products (${activeFilter} active)`
                   : 'Filter products'
               }
             >
               <SlidersHorizontal className="w-5 h-5" aria-hidden="true" />
-              {hasActiveFilter && (
+              {(hasActiveFilter || activeCategory !== 'All') && (
                 <span className="sv-filter-dot" aria-hidden="true" />
               )}
             </button>
@@ -427,7 +431,6 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 }`.trim()}
               >
                 <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Grid</span>
               </button>
               <button
                 type="button"
@@ -439,7 +442,6 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 }`.trim()}
               >
                 <List className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Table</span>
               </button>
             </div>
           </div>
@@ -460,48 +462,19 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             ))}
           </div>
         ) : (
-          <div className="sv-content-crossfade flex flex-col gap-10">
-            <section aria-label="Shop catalog" className="flex flex-col gap-4">
-              {/* Horizontal Snap-Scroll Category Pills */}
-              <div
-                role="group"
-                aria-label="Browse categories"
-                className="sv-category-strip"
-              >
-                {STORE_CATEGORIES.map((category) => {
-                  const Icon = CATEGORY_ICONS[category];
-                  const active = activeCategory === category;
-                  return (
-                    <button
-                      key={category}
-                      type="button"
-                      onClick={() => setActiveCategory(category)}
-                      aria-pressed={active}
-                      className={`sv-category-pill ${
-                        active ? 'sv-category-pill--active' : ''
-                      }`.trim()}
-                    >
-                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      <span>{category}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <h2 className="sv-h2 text-ink">All products</h2>
-                  {hasActiveFilter && (
-                    <Chip tone="neutral">{activeFilter}</Chip>
-                  )}
-                  {activeCategory !== 'All' && (
-                    <Chip tone="neutral">{activeCategory}</Chip>
-                  )}
-                </div>
-                {(hasActiveFilter ||
-                  selectedCategory !== 'ALL' ||
-                  activeCategory !== 'All' ||
-                  query.trim()) && (
+          <div className="sv-content-crossfade flex flex-col gap-6">
+            <section aria-label="Shop catalog" className="flex flex-col gap-3">
+              {(hasActiveFilter ||
+                selectedCategory !== 'ALL' ||
+                activeCategory !== 'All' ||
+                query.trim()) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {hasActiveFilter && <Chip tone="neutral">{activeFilter}</Chip>}
+                    {activeCategory !== 'All' && (
+                      <Chip tone="neutral">{activeCategory}</Chip>
+                    )}
+                  </div>
                   <Button
                     variant="ghost"
                     size="sm"
@@ -514,32 +487,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                   >
                     Clear filters
                   </Button>
-                )}
-              </div>
-
-              {/* Horizontal Snap-Scroll Auto-Categorize Deal Tabs */}
-              <div
-                role="group"
-                aria-label="Filter deals by category"
-                className="sv-category-strip"
-              >
-                {DEAL_CATEGORY_PILLS.map((pill) => {
-                  const active = selectedCategory === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      onClick={() => setSelectedCategory(pill.id)}
-                      aria-pressed={active}
-                      className={`sv-category-pill ${
-                        active ? 'sv-category-pill--active' : ''
-                      }`.trim()}
-                    >
-                      <span>{pill.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                </div>
+              )}
 
               {filteredProducts.length === 0 ? (
                 <EmptyState
@@ -786,32 +735,60 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         title="Filter deals"
         triggerRef={filterBtnRef}
       >
-        <div className="flex flex-col gap-6">
-          <div
-            role="group"
-            aria-label="Product filters"
-            className="flex flex-wrap gap-2"
-          >
-            {SHOP_FILTERS.map((f) => (
-              <Chip
-                key={f}
-                interactive
-                active={activeFilter === f}
-                onClick={() => {
-                  setActiveFilter(f);
-                  setFilterSheetOpen(false);
-                }}
-              >
-                {f}
-              </Chip>
-            ))}
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-col gap-2">
+            <span className="sv-micro text-ink-secondary">Category</span>
+            <div
+              role="group"
+              aria-label="Store category filters"
+              className="flex flex-wrap gap-2"
+            >
+              {STORE_CATEGORIES.map((cat) => (
+                <Chip
+                  key={cat}
+                  interactive
+                  active={activeCategory === cat}
+                  onClick={() => {
+                    setActiveCategory(cat);
+                    setFilterSheetOpen(false);
+                  }}
+                >
+                  {cat}
+                </Chip>
+              ))}
+            </div>
           </div>
-          {hasActiveFilter && (
+
+          <div className="flex flex-col gap-2">
+            <span className="sv-micro text-ink-secondary">Platform &amp; Budget</span>
+            <div
+              role="group"
+              aria-label="Product filters"
+              className="flex flex-wrap gap-2"
+            >
+              {SHOP_FILTERS.map((f) => (
+                <Chip
+                  key={f}
+                  interactive
+                  active={activeFilter === f}
+                  onClick={() => {
+                    setActiveFilter(f);
+                    setFilterSheetOpen(false);
+                  }}
+                >
+                  {f}
+                </Chip>
+              ))}
+            </div>
+          </div>
+
+          {(hasActiveFilter || activeCategory !== 'All') && (
             <Button
               variant="secondary"
               fullWidth
               onClick={() => {
                 setActiveFilter('All');
+                setActiveCategory('All');
                 setFilterSheetOpen(false);
               }}
             >

@@ -509,14 +509,14 @@ export function DashboardPage() {
         }
         const notified = Boolean(row.sentToSeller);
         return (
-          <div className="sv-ios-switch-wrap">
+          <div className="sv-ios-switch-wrap flex-nowrap whitespace-nowrap">
             <button
               type="button"
               role="switch"
               aria-checked={notified}
               aria-label={`Seller Notified for order ${row.orderId || row.id.slice(-6)}`}
               onClick={() => handleToggleSellerNotified(row)}
-              className="sv-ios-switch-btn"
+              className="sv-ios-switch-btn whitespace-nowrap"
             >
               <span
                 className={`sv-ios-switch-track ${
@@ -539,6 +539,7 @@ export function DashboardPage() {
                 type="button"
                 variant="secondary"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 onClick={() => openWhatsappModal(row)}
               >
                 Send Details
@@ -554,10 +555,11 @@ export function DashboardPage() {
       align: 'right',
       render: (row) =>
         (row.adminVerificationStatus ?? 'PENDING') === 'PENDING' ? (
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
             <Button
               variant="primary"
               size="sm"
+              className="shrink-0"
               onClick={() => handleAdminVerify(row, 'VERIFIED')}
             >
               Verify
@@ -565,7 +567,7 @@ export function DashboardPage() {
             <Button
               variant="ghost"
               size="sm"
-              className="text-danger"
+              className="text-danger shrink-0"
               onClick={() => handleAdminVerify(row, 'REJECTED')}
             >
               Reject
@@ -964,16 +966,17 @@ export function DashboardPage() {
 
   return (
     <AppShell variant="admin" title="Dashboard">
-      <div className="flex flex-col gap-6">
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-col gap-2">
-            <h1 className="sv-h1 text-ink">Admin Dashboard</h1>
-            <p className="sv-body text-ink-secondary m-0">
-              Marketplace GMV, order verifications, mediator payouts, and Admin earnings.
-            </p>
+      <div className="flex flex-col gap-3">
+        <header className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="sv-h2 text-ink truncate">Admin Dashboard</h1>
+            <Chip tone="neutral" className="hidden sm:inline-flex">
+              Live Escrow
+            </Chip>
           </div>
           <Button
             variant="primary"
+            size="sm"
             leftIcon={<Download className="w-4 h-4" />}
             onClick={() => setExportOpen(true)}
           >
@@ -1030,28 +1033,28 @@ export function DashboardPage() {
         )}
 
         {!loading && activeTab === 'Overview' && (
-          <div className="sv-tab-panel flex flex-col gap-6">
+          <div className="sv-tab-panel flex flex-col gap-3">
             {/* 3 KPI Cards */}
             <section
               aria-label="Key marketplace metrics"
-              className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+              className="grid grid-cols-1 sm:grid-cols-3 gap-3"
             >
               {kpiCards.map((kpi, idx) => (
                 <motion.div
                   key={kpi.label}
                   initial={fadeUpInitial}
                   animate={fadeUpAnimate}
-                  transition={{ duration: 0.4, delay: 0.1 + idx * 0.08 }}
+                  transition={{ duration: 0.3, delay: 0.05 + idx * 0.05 }}
                   className="flex"
                 >
-                  <Card className="w-full sv-kpi-card flex flex-col justify-between gap-4">
+                  <Card className="w-full sv-kpi-card p-3 sm:p-4 flex flex-col justify-between gap-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="sv-label text-ink-secondary">{kpi.label}</span>
                       <span className={`sv-kpi-icon-badge ${kpi.badgeClass}`}>
                         {kpi.icon}
                       </span>
                     </div>
-                    <span className="sv-h1 font-bold text-ink tabular-nums">
+                    <span className="sv-h2 font-bold text-ink tabular-nums">
                       {kpi.value}
                     </span>
                   </Card>
@@ -1063,11 +1066,11 @@ export function DashboardPage() {
             <motion.section
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.4, delay: 0.3 }}
+              transition={{ duration: 0.3, delay: 0.18 }}
               aria-label="Recent Orders"
-              className="flex flex-col gap-4"
+              className="flex flex-col gap-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 className="sv-h2 text-ink">Recent Orders</h2>
                   <Chip tone="neutral">{recentOrders.length} orders</Chip>

@@ -308,13 +308,14 @@ export function QueuePage() {
         const escrow = deriveEscrowOrderState(row);
         return (
           <div
-            className="inline-flex items-center justify-end gap-2"
+            className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap"
             onClick={(e) => e.stopPropagation()}
           >
             {escrow.canSubmitReview && (
               <Button
                 variant="primary"
                 size="sm"
+                className="shrink-0"
                 onClick={() => setReviewTarget(row)}
               >
                 Submit Review
@@ -324,6 +325,7 @@ export function QueuePage() {
               <Button
                 variant="ghost"
                 size="sm"
+                className="shrink-0"
                 onClick={() => setRefundTarget(row)}
               >
                 Request Refund
@@ -336,6 +338,7 @@ export function QueuePage() {
                   : 'ghost'
               }
               size="sm"
+              className="shrink-0"
               onClick={() => navigate(`/mediator/case/${row.id}`)}
             >
               {row.mediatorVerification.status === 'pending'
@@ -350,26 +353,18 @@ export function QueuePage() {
 
   return (
     <AppShell variant="mediator" title="Commissions & Queue">
-      <div className="flex flex-col gap-6 pb-24 md:pb-16">
-        <OrderTrackingSearchBar
-          loading={trackingLoading}
-          onSearch={handleTrackOrder}
-        />
-
-        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-col gap-2">
-            <h1 className="sv-h1 text-ink">Commissions &amp; Queue</h1>
-            <p className="sv-body text-ink-secondary m-0">
-              Commission tracking and active user orders for{' '}
-              <strong className="font-semibold text-ink">
-                {currentMediator?.name ?? 'Mediator'}
-              </strong>
-              . Place orders for users, monitor payouts, and verify proofs.
-            </p>
+      <div className="flex flex-col gap-3 pb-20 md:pb-8">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="sv-h2 text-ink truncate">Commissions &amp; Queue</h1>
+            <Chip tone="neutral" className="hidden sm:inline-flex">
+              {currentMediator?.name ?? 'Mediator'}
+            </Chip>
           </div>
 
           <Button
             variant="primary"
+            size="sm"
             className="hidden md:inline-flex sv-btn-lift shrink-0"
             leftIcon={<Plus className="w-4 h-4" />}
             onClick={() => setOrderSheetOpen(true)}
@@ -378,20 +373,20 @@ export function QueuePage() {
           </Button>
         </header>
 
-        {/* Three Semantic Commission & Queue Summary Cards */}
+        {/* Compact 3-Column Metrics Row right at the top */}
         <section
           aria-label="Mediator commission and queue summary"
-          className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-3"
         >
           {metrics.map((metric, idx) => (
             <motion.div
               key={metric.label}
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.3, delay: idx * 0.08 }}
+              transition={{ duration: 0.28, delay: idx * 0.05 }}
               className="flex"
             >
-              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-3">
+              <Card className="w-full sv-kpi-card sv-glass p-3 sm:p-4 flex flex-col justify-between gap-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`sv-kpi-icon-badge ${metric.badgeClass}`}>
@@ -403,12 +398,14 @@ export function QueuePage() {
                   </div>
                   <Chip tone={metric.tone}>{metric.chipLabel}</Chip>
                 </div>
-                <span className="sv-h1 font-bold text-ink tabular-nums">
-                  {metric.value}
-                </span>
-                <span className="sv-micro text-ink-secondary">
-                  {metric.subtext}
-                </span>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="sv-h2 font-bold text-ink tabular-nums">
+                    {metric.value}
+                  </span>
+                  <span className="sv-micro text-ink-secondary truncate">
+                    {metric.subtext}
+                  </span>
+                </div>
               </Card>
             </motion.div>
           ))}
@@ -561,6 +558,11 @@ export function QueuePage() {
             </>
           )}
         </motion.section>
+
+        <OrderTrackingSearchBar
+          loading={trackingLoading}
+          onSearch={handleTrackOrder}
+        />
 
         {/* Mediator Drop Discovery Grid */}
         <section aria-label="Unlock exclusive drops" className="flex flex-col gap-4">
