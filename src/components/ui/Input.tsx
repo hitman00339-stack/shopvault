@@ -9,6 +9,7 @@ export interface InputProps
   size?: InputSize;
   label?: string;
   leftIcon?: ReactNode;
+  rightElement?: ReactNode;
   error?: string;
   onClear?: () => void;
 }
@@ -18,6 +19,7 @@ export function Input({
   size = 'md',
   label,
   leftIcon,
+  rightElement,
   error,
   onClear,
   value,
@@ -85,6 +87,7 @@ export function Input({
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         )}
+        {rightElement}
       </div>
       {error && (
         <span id={errorId} className="sv-label text-danger" role="alert">

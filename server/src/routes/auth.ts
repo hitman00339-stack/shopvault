@@ -402,6 +402,51 @@ router.post('/login', async (req, res: Response): Promise<void> => {
   }
 });
 
+router.post('/login-password', async (req, res: Response): Promise<void> => {
+  try {
+    const { email, password } = req.body as {
+      email?: string;
+      password?: string;
+    };
+
+    const cleanEmail = (email ?? '').trim().toLowerCase();
+    const rawPassword = password ?? '';
+
+    if (!cleanEmail || !rawPassword) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    if (!user || !user.password) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const matches = await bcrypt.compare(rawPassword, user.password);
+    if (!matches) {
+      res.status(401).json({ error: 'Invalid credentials' });
+      return;
+    }
+
+    const token = signToken({
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role as 'user' | 'mediator' | 'admin',
+      mediatorStatus: user.mediatorStatus,
+    });
+
+    res.json({
+      token,
+      user: formatUserResponse(user),
+    });
+  } catch (err) {
+    console.error('Login password error:', err);
+    res.status(500).json({ error: 'Failed to sign in.' });
+  }
+});
+
 router.get('/me', authenticate, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     if (!req.user) {

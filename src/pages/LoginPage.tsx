@@ -9,6 +9,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   Clock,
+  Eye,
+  EyeOff,
   Lock,
   Mail,
   Moon,
@@ -20,14 +22,19 @@ import {
 import { Button, Input, Logo, OtpInput } from '../components/ui';
 import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
 import {
-  loginUser,
+  loginWithPassword,
   sendOtp,
   verifyOtp,
 } from '../lib/api';
-import { SERVER_WAKEUP_MESSAGE, ServerWakeUpError } from '../lib/apiClient';
+import {
+  ApiHttpError,
+  SERVER_WAKEUP_MESSAGE,
+  ServerWakeUpError,
+} from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
 const OTP_METHODS: Array<'email' | 'voice'> = ['email', 'voice'];
+const LOGIN_MODES: Array<'otp' | 'password'> = ['otp', 'password'];
 
 interface LoginLocationState {
   prefillEmail?: string;
@@ -40,12 +47,14 @@ export function LoginPage() {
   const { setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
-  const isPasswordFallback = searchParams.get('mode') === 'password';
 
   const prefillState = location.state as LoginLocationState | null;
   const initialEmail =
     prefillState?.prefillEmail ?? searchParams.get('email') ?? '';
 
+  const [loginMode, setLoginMode] = useState<'otp' | 'password'>(() =>
+    searchParams.get('mode') === 'password' ? 'password' : 'otp',
+  );
   const [method, setMethod] = useState<'email' | 'voice'>('email');
   const [otpSent, setOtpSent] = useState(false);
 
@@ -53,6 +62,7 @@ export function LoginPage() {
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
   const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
@@ -151,16 +161,38 @@ export function LoginPage() {
     setWakeUpNotice(undefined);
     setSubmitting(true);
     try {
-      const session = await loginUser({ email: trimmed, password });
+      const session = await loginWithPassword({ email: trimmed, password });
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
-      applyCaughtError(err, 'Sign in failed.');
+      if (
+        err instanceof ServerWakeUpError ||
+        (err instanceof Error && err.message === SERVER_WAKEUP_MESSAGE)
+      ) {
+        setError(undefined);
+        setWakeUpNotice(err.message);
+      } else if (err instanceof ApiHttpError && err.status === 401) {
+        setWakeUpNotice(undefined);
+        setError('Invalid email or password.');
+      } else {
+        applyCaughtError(err, 'Invalid email or password.');
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
+  const switchLoginMode = (nextMode: 'otp' | 'password') => {
+    setLoginMode(nextMode);
+    setError(undefined);
+    setWakeUpNotice(undefined);
+    if (nextMode === 'otp') {
+      setOtpSent(false);
+      setOtp('');
+    }
+  };
+
+  const loginModeIndex = LOGIN_MODES.indexOf(loginMode);
   const methodIndex = OTP_METHODS.indexOf(method);
   const otpDestination =
     method === 'voice' ? phone.trim() || email.trim() : email.trim();
@@ -296,6 +328,42 @@ export function LoginPage() {
 
         <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-8">
           <div className="w-full max-w-md sv-auth-card flex flex-col gap-6 overflow-hidden">
+            {/* Dual Mode Pill Toggle */}
+            <div
+              role="group"
+              aria-label="Sign in mode"
+              className="sv-segmented-control"
+            >
+              <span
+                aria-hidden="true"
+                className="sv-segmented-slider"
+                style={{
+                  width: 'calc((100% - var(--space-8)) / 2)',
+                  transform: `translateX(${loginModeIndex * 100}%)`,
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => switchLoginMode('otp')}
+                aria-pressed={loginMode === 'otp'}
+                className={`sv-segmented-option ${
+                  loginMode === 'otp' ? 'sv-segmented-option--active' : ''
+                }`.trim()}
+              >
+                <span>OTP Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchLoginMode('password')}
+                aria-pressed={loginMode === 'password'}
+                className={`sv-segmented-option ${
+                  loginMode === 'password' ? 'sv-segmented-option--active' : ''
+                }`.trim()}
+              >
+                <span>Password Login</span>
+              </button>
+            </div>
+
             <AnimatePresence mode="wait">
               {wakeUpNotice && (
                 <motion.div
@@ -313,7 +381,7 @@ export function LoginPage() {
             </AnimatePresence>
 
             <AnimatePresence mode="wait">
-              {!isPasswordFallback ? (
+              {loginMode === 'otp' ? (
                 !otpSent ? (
                   <motion.div
                     key="login-step-details"
@@ -538,14 +606,53 @@ export function LoginPage() {
 
                     <Input
                       size="lg"
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
                       label="Password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter password"
-                      error={error}
+                      rightElement={
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="sv-input-clear"
+                          aria-label={
+                            showPassword ? 'Hide password' : 'Show password'
+                          }
+                        >
+                          {showPassword ? (
+                            <EyeOff className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      }
                       required
                     />
+
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => switchLoginMode('otp')}
+                        className="sv-label font-medium text-accent bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+
+                    <AnimatePresence mode="wait">
+                      {error && (
+                        <motion.span
+                          key={error}
+                          {...alertMotion}
+                          transition={{ duration: 0.2 }}
+                          className="sv-label text-danger"
+                          role="alert"
+                        >
+                          {error}
+                        </motion.span>
+                      )}
+                    </AnimatePresence>
 
                     <Button
                       type="submit"

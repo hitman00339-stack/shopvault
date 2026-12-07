@@ -157,19 +157,21 @@ export async function ensureAdminExists(): Promise<void> {
     where: { email: adminEmail },
   });
   if (existing) {
+    const needsDefaultPassword =
+      !existing.password || (await bcrypt.compare('shapvault123', existing.password));
     await prisma.user.update({
       where: { id: existing.id },
       data: {
         role: 'ADMIN',
         isVerified: true,
-        ...(existing.password
-          ? {}
-          : { password: await bcrypt.hash('shapvault123', 10) }),
+        ...(needsDefaultPassword
+          ? { password: await bcrypt.hash('Admin@123', 10) }
+          : {}),
       },
     });
     console.log(`Admin account updated: ${adminEmail}`);
   } else {
-    const adminPassword = await bcrypt.hash('shapvault123', 10);
+    const adminPassword = await bcrypt.hash('Admin@123', 10);
     await prisma.user.create({
       data: {
         name: 'Shivansh Admin',

@@ -251,6 +251,22 @@ export async function loginUser(input: {
   return data.user;
 }
 
+export async function loginWithPassword(input: {
+  email: string;
+  password: string;
+}): Promise<AuthSession> {
+  const data = await apiClient<AuthResponse>('/api/auth/login-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      password: input.password,
+    }),
+  });
+  setAuthToken(data.token);
+  saveSession(data.user);
+  return data.user;
+}
+
 export async function signupUser(input: {
   name: string;
   email: string;
