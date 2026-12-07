@@ -462,6 +462,21 @@ export async function fetchProducts(): Promise<Product[]> {
   return apiClient<Product[]>('/api/products');
 }
 
+export async function fetchMediatorProducts(): Promise<Product[]> {
+  if (!getAuthToken()) return [];
+  return apiClient<Product[]>('/api/products/mediator');
+}
+
+export async function toggleProductVisibility(
+  id: string,
+  isVisible: boolean,
+): Promise<Product> {
+  return apiClient<Product>(`/api/products/${id}/visibility`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isVisible }),
+  });
+}
+
 export async function fetchProductCheckoutFee(
   productId: string,
 ): Promise<number> {

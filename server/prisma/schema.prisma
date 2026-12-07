@@ -53,6 +53,8 @@ model Product {
   actualPrice        Float
   offerPrice         Float
   status             String   @default("active")
+  isVisible          Boolean  @default(true)
+  dealEndsAt         DateTime?
   brandId            String
   brand              Brand    @relation(fields: [brandId], references: [id])
   dealType            String   @default("review")

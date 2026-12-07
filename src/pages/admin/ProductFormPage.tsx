@@ -35,6 +35,14 @@ const DEAL_CATEGORIES: { id: DealCategory; label: string }[] = [
   { id: 'EMPTY_BOX', label: 'Empty Box' },
 ];
 
+function toDateTimeLocalValue(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function ProductFormPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -60,6 +68,8 @@ export function ProductFormPage() {
   const [sellerCommission, setSellerCommission] = useState('');
   const [sellerDealAmount, setSellerDealAmount] = useState('');
   const [dealFee, setDealFee] = useState('');
+  const [dealEndsAt, setDealEndsAt] = useState('');
+  const [isVisible, setIsVisible] = useState(true);
   const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
@@ -96,6 +106,8 @@ export function ProductFormPage() {
         setSellerCommission(String(found.sellerCommission ?? 0));
         setSellerDealAmount(String(found.sellerDealAmount ?? 0));
         setDealFee(String(found.dealFee ?? 0));
+        setDealEndsAt(toDateTimeLocalValue(found.dealEndsAt));
+        setIsVisible(found.isVisible !== false);
       } else if (brandList.length > 0) {
         setBrandId((prev) => prev || brandList[0].id);
       }
@@ -260,6 +272,8 @@ export function ProductFormPage() {
       actualPrice: mrpNum,
       offerPrice: dealModel === 'COMMISSION' ? 0 : Math.max(0, offerNum),
       status: resolvedStatus,
+      isVisible,
+      dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
       brandId,
       dealType,
       dealCategory,
@@ -306,6 +320,8 @@ export function ProductFormPage() {
             ? 0
             : 6999,
     status: available <= 0 ? 'sold_out' : 'active',
+    isVisible,
+    dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
     brandId: brandId || brands[0]?.id || '',
     dealType,
     dealCategory,
@@ -608,6 +624,62 @@ export function ProductFormPage() {
                 >
                   <Plus className="w-4 h-4" aria-hidden="true" />
                 </button>
+              </div>
+            </div>
+
+            {/* Visibility & Custom Offer Timer */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+              <div className="flex flex-col gap-2">
+                <span className="sv-label text-ink">
+                  Visible to Users/Mediators
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isVisible}
+                  onClick={() => setIsVisible((v) => !v)}
+                  className="sv-ios-switch-btn"
+                >
+                  <span
+                    className={`sv-ios-switch-track ${
+                      isVisible ? 'sv-ios-switch-track--on' : ''
+                    }`.trim()}
+                    aria-hidden="true"
+                  >
+                    <span className="sv-ios-switch-thumb" />
+                  </span>
+                  <span
+                    className={`sv-label font-medium ${
+                      isVisible ? 'text-success' : 'text-ink-secondary'
+                    }`}
+                  >
+                    {isVisible ? 'Visible in catalog' : 'Hidden from catalog'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="sv-deal-ends-at" className="sv-label text-ink">
+                    Offer Ends At
+                  </label>
+                  {dealEndsAt && (
+                    <button
+                      type="button"
+                      onClick={() => setDealEndsAt('')}
+                      className="sv-micro text-accent bg-transparent border-0 cursor-pointer p-0"
+                    >
+                      Clear timer
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="sv-deal-ends-at"
+                  type="datetime-local"
+                  value={dealEndsAt}
+                  onChange={(e) => setDealEndsAt(e.target.value)}
+                  className="sv-select"
+                />
               </div>
             </div>
 

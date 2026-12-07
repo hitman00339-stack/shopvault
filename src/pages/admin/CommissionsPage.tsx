@@ -37,7 +37,15 @@ export function CommissionsPage() {
   const [bulkAmount, setBulkAmount] = useState('');
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
 
+  const [matrixDrafts, setMatrixDrafts] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [rowBulkDrafts, setRowBulkDrafts] = useState<Record<string, string>>({});
+  const [dirtyProductIds, setDirtyProductIds] = useState<string[]>([]);
+  const [matrixSaving, setMatrixSaving] = useState(false);
+
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
+  const [sheetBulkAmount, setSheetBulkAmount] = useState('');
   const [sheetDrafts, setSheetDrafts] = useState<Record<string, string>>({});
   const [sheetSaving, setSheetSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -81,6 +89,95 @@ export function CommissionsPage() {
     }
     return map;
   }, [commissions]);
+
+  useEffect(() => {
+    const nextDrafts: Record<string, Record<string, string>> = {};
+    for (const prod of products) {
+      nextDrafts[prod.id] = {};
+      for (const med of mediators) {
+        const val = commissionLookup.get(`${prod.id}:${med.id}`);
+        nextDrafts[prod.id][med.id] = val !== undefined ? String(val) : '0';
+      }
+    }
+    setMatrixDrafts(nextDrafts);
+    setDirtyProductIds([]);
+  }, [products, mediators, commissionLookup]);
+
+  const handleMatrixCellChange = (
+    productId: string,
+    mediatorId: string,
+    value: string,
+  ) => {
+    setMatrixDrafts((prev) => ({
+      ...prev,
+      [productId]: {
+        ...(prev[productId] ?? {}),
+        [mediatorId]: value,
+      },
+    }));
+    setDirtyProductIds((prev) =>
+      prev.includes(productId) ? prev : [...prev, productId],
+    );
+  };
+
+  const handleApplyRowBulk = (productId: string) => {
+    const raw = (rowBulkDrafts[productId] ?? '').trim();
+    const num = Number(raw);
+    if (raw === '' || !Number.isFinite(num) || num < 0) {
+      setToast('Enter a valid amount (₹0 or greater) before applying.');
+      return;
+    }
+    setMatrixDrafts((prev) => {
+      const updatedRow: Record<string, string> = {};
+      for (const med of mediators) {
+        updatedRow[med.id] = String(num);
+      }
+      return {
+        ...prev,
+        [productId]: updatedRow,
+      };
+    });
+    setDirtyProductIds((prev) =>
+      prev.includes(productId) ? prev : [...prev, productId],
+    );
+    setToast(`Filled ${formatINR(num)} across all mediators. Click Save Matrix to persist.`);
+  };
+
+  const handleSaveMatrix = async () => {
+    if (dirtyProductIds.length === 0) return;
+    setMatrixSaving(true);
+    try {
+      const results = await Promise.all(
+        dirtyProductIds.map((prodId) => {
+          const drafts = matrixDrafts[prodId] ?? {};
+          const entries = mediators.map((med) => ({
+            mediatorId: med.id,
+            commissionAmount: Math.max(0, Number(drafts[med.id] || 0) || 0),
+          }));
+          return saveProductMediatorCommissions(prodId, entries);
+        }),
+      );
+      setCommissions((prev) => {
+        const next = new Map(
+          prev.map((item) => [`${item.productId}:${item.mediatorId}`, item]),
+        );
+        for (const list of results) {
+          for (const rec of list) {
+            next.set(`${rec.productId}:${rec.mediatorId}`, rec);
+          }
+        }
+        return Array.from(next.values());
+      });
+      setDirtyProductIds([]);
+      setToast(`Saved commission matrix for ${results.length} product(s).`);
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to save commission matrix.',
+      );
+    } finally {
+      setMatrixSaving(false);
+    }
+  };
 
   const toggleProductSelection = (productId: string) => {
     setSelectedProductIds((prev) =>
@@ -152,7 +249,22 @@ export function CommissionsPage() {
       initialDrafts[med.id] = existing !== undefined ? String(existing) : '0';
     }
     setSheetDrafts(initialDrafts);
+    setSheetBulkAmount('');
     setActiveProduct(product);
+  };
+
+  const handleApplySheetBulk = () => {
+    const raw = sheetBulkAmount.trim();
+    const num = Number(raw);
+    if (raw === '' || !Number.isFinite(num) || num < 0) {
+      setToast('Enter a valid amount (₹0 or greater).');
+      return;
+    }
+    const filled: Record<string, string> = {};
+    for (const med of mediators) {
+      filled[med.id] = String(num);
+    }
+    setSheetDrafts(filled);
   };
 
   const handleSaveProductSheet = async () => {
@@ -441,7 +553,7 @@ export function CommissionsPage() {
           </div>
         </Card>
 
-        {/* Products Table / Mobile Cards */}
+        {/* Inline Spreadsheet Matrix (Desktop) & Mobile Cards */}
         {loading ? (
           <Card>
             <p className="sv-body text-ink-secondary m-0">
@@ -455,6 +567,117 @@ export function CommissionsPage() {
           />
         ) : (
           <>
+            {mediators.length > 0 && (
+              <Card className="hidden md:flex flex-col gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col gap-1">
+                    <h2 className="sv-h2 text-ink m-0">
+                      Commission Spreadsheet Matrix
+                    </h2>
+                    <p className="sv-label text-ink-secondary m-0">
+                      Edit any product-mediator payout directly, or set all mediators on a row in one click.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    disabled={dirtyProductIds.length === 0 || matrixSaving}
+                    loading={matrixSaving}
+                    onClick={handleSaveMatrix}
+                  >
+                    {dirtyProductIds.length > 0
+                      ? `Save Matrix (${dirtyProductIds.length} modified)`
+                      : 'Matrix Saved'}
+                  </Button>
+                </div>
+
+                <div className="sv-table-wrap">
+                  <table
+                    className="sv-table"
+                    aria-label="Product by Mediator Commission Spreadsheet"
+                  >
+                    <thead>
+                      <tr>
+                        <th scope="col" className="text-left">
+                          Product
+                        </th>
+                        <th scope="col" className="text-left">
+                          Set All Mediators
+                        </th>
+                        {mediators.map((med) => (
+                          <th key={med.id} scope="col" className="text-right">
+                            {med.name}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {products.map((prod) => {
+                        const rowDrafts = matrixDrafts[prod.id] ?? {};
+                        const isDirty = dirtyProductIds.includes(prod.id);
+                        return (
+                          <tr key={prod.id}>
+                            <td className="text-left">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="sv-body font-medium text-ink truncate max-w-44">
+                                  {prod.name}
+                                </span>
+                                {isDirty && <Chip tone="warning">Edited</Chip>}
+                              </div>
+                            </td>
+                            <td className="text-left">
+                              <div className="inline-flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={rowBulkDrafts[prod.id] ?? ''}
+                                  onChange={(e) =>
+                                    setRowBulkDrafts((prev) => ({
+                                      ...prev,
+                                      [prod.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="₹ all"
+                                  aria-label={`Set all mediators commission for ${prod.name}`}
+                                  className="sv-select w-20"
+                                />
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => handleApplyRowBulk(prod.id)}
+                                >
+                                  Apply
+                                </Button>
+                              </div>
+                            </td>
+                            {mediators.map((med) => (
+                              <td key={med.id} className="text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={rowDrafts[med.id] ?? '0'}
+                                  onChange={(e) =>
+                                    handleMatrixCellChange(
+                                      prod.id,
+                                      med.id,
+                                      e.target.value,
+                                    )
+                                  }
+                                  aria-label={`Commission for ${prod.name} and ${med.name}`}
+                                  className="sv-select w-24 text-right tabular-nums"
+                                />
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            )}
+
             <Table
               ariaLabel="Product mediator commissions table"
               columns={columns}
@@ -529,6 +752,27 @@ export function CommissionsPage() {
               />
             ) : (
               <div className="flex flex-col gap-3">
+                <div className="flex items-end gap-2 p-3 rounded-sm bg-surface border border-line">
+                  <div className="flex-1">
+                    <Input
+                      type="number"
+                      min={0}
+                      label="Quick Apply to All Mediators (₹)"
+                      leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                      value={sheetBulkAmount}
+                      onChange={(e) => setSheetBulkAmount(e.target.value)}
+                      placeholder="e.g. 50"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={handleApplySheetBulk}
+                  >
+                    Apply All
+                  </Button>
+                </div>
+
                 {mediators.map((med) => (
                   <div
                     key={med.id}

@@ -367,6 +367,11 @@
   width: fit-content;
 }
 
+.sv-fomo-timer--expired {
+  background-color: var(--danger-soft);
+  color: var(--danger);
+}
+
 .sv-source-chip {
   font-size: var(--text-micro);
   letter-spacing: var(--ls-micro);

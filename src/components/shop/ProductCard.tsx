@@ -6,18 +6,19 @@ import { SourceBadge } from './SourceBadge';
 import { formatINR } from '../../lib/api';
 import type { Product } from '../../data/products';
 
-const FIVE_HOURS_MINUS_ONE_SEC = 4 * 3600 + 59 * 60 + 59; // 04:59:59
-
-function formatCountdownClock(totalSeconds: number): string {
-  const safe = Math.max(0, totalSeconds);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const s = safe % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+function formatRemainingDuration(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(remainingMs / 1000));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const hms = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  return days > 0 ? `${days}d ${hms}` : hms;
 }
 
 export interface ProductCardProps {
   product: Product;
+  mediatorCommission?: number;
   saved?: boolean;
   onToggleSave?: (id: string) => void;
   onBuyNow?: (product: Product) => void;
@@ -27,6 +28,7 @@ export interface ProductCardProps {
 
 export function ProductCard({
   product,
+  mediatorCommission,
   saved = false,
   onToggleSave,
   onBuyNow,
@@ -41,17 +43,25 @@ export function ProductCard({
   const netCost = isCommission
     ? Math.max(0, product.dealFee || 0)
     : Math.max(0, product.actualPrice - product.offerPrice);
-  const [secondsLeft, setSecondsLeft] = useState(FIVE_HOURS_MINUS_ONE_SEC);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const dealEndTimestamp = product.dealEndsAt
+    ? new Date(product.dealEndsAt).getTime()
+    : NaN;
+  const hasTimer = Number.isFinite(dealEndTimestamp);
 
   useEffect(() => {
-    if (isSoldOut) return;
+    if (!hasTimer || isSoldOut) return;
+    setNowMs(Date.now());
     const interval = window.setInterval(() => {
-      setSecondsLeft((prev) =>
-        prev <= 1 ? FIVE_HOURS_MINUS_ONE_SEC : prev - 1,
-      );
+      setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [isSoldOut]);
+  }, [hasTimer, isSoldOut, product.dealEndsAt]);
+
+  const remainingMs = hasTimer ? dealEndTimestamp - nowMs : 0;
+  const isExpired = hasTimer && remainingMs <= 0;
 
   return (
     <motion.div
@@ -136,15 +146,23 @@ export function ProductCard({
           {/* Title */}
           <h3 className="sv-product-title text-ink">{product.name}</h3>
 
-          {/* Stock & FOMO Countdown */}
+          {/* Stock & Custom Deal Timer */}
           <div className="flex flex-col gap-1">
             <span className="sv-micro text-ink-secondary">
               {isSoldOut ? 'Out of stock' : `${product.available} slots left`}
             </span>
-            {!isSoldOut && (
-              <span className="sv-fomo-timer tabular-nums">
+            {!isSoldOut && hasTimer && (
+              <span
+                className={`sv-fomo-timer tabular-nums ${
+                  isExpired ? 'sv-fomo-timer--expired' : ''
+                }`.trim()}
+              >
                 <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>Offer ends in {formatCountdownClock(secondsLeft)}</span>
+                <span>
+                  {isExpired
+                    ? 'Offer Expired'
+                    : `Offer ends in ${formatRemainingDuration(remainingMs)}`}
+                </span>
               </span>
             )}
           </div>
@@ -158,6 +176,15 @@ export function ProductCard({
               {formatINR(product.actualPrice)}
             </span>
           </div>
+
+          {/* Mediator-only Commission Badge */}
+          {typeof mediatorCommission === 'number' && (
+            <div>
+              <Chip tone="success">
+                Your Commission: {formatINR(mediatorCommission)}
+              </Chip>
+            </div>
+          )}
 
           {/* Actions pinned at bottom */}
           <div className="mt-auto pt-2 flex flex-col gap-1">

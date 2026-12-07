@@ -4,6 +4,7 @@ import { prisma } from '../prisma';
 import {
   authenticate,
   requireRole,
+  type AuthenticatedRequest,
   type AuthPayload,
 } from '../middleware/auth';
 
@@ -23,6 +24,13 @@ function isAdminRequest(req: Request): boolean {
   }
 }
 
+function parseDealEndsAt(raw: unknown): Date | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'string') return null;
+  const parsed = new Date(raw.trim());
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function serializeProduct(
   p: {
     id: string;
@@ -34,6 +42,8 @@ function serializeProduct(
     actualPrice: number;
     offerPrice: number;
     status: string;
+    isVisible: boolean;
+    dealEndsAt: Date | null;
     brandId: string;
     dealType: string;
     dealCategory: string;
@@ -48,6 +58,7 @@ function serializeProduct(
     updatedAt: Date;
   },
   isAdmin: boolean,
+  mediatorCommission?: number,
 ) {
   const base = {
     id: p.id,
@@ -59,6 +70,8 @@ function serializeProduct(
     actualPrice: p.actualPrice,
     offerPrice: p.offerPrice,
     status: p.status,
+    isVisible: Boolean(p.isVisible),
+    dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
     brandId: p.brandId,
     dealType: p.dealType,
     dealCategory: p.dealCategory || 'STANDARD',
@@ -70,7 +83,12 @@ function serializeProduct(
   };
 
   if (!isAdmin) {
-    const publicProduct = { ...base } as Record<string, unknown>;
+    const publicProduct = {
+      ...base,
+      ...(typeof mediatorCommission === 'number'
+        ? { commissionAmount: mediatorCommission }
+        : {}),
+    } as Record<string, unknown>;
     delete publicProduct.adminProfit;
     delete publicProduct.sellerCommission;
     delete publicProduct.sellerDealAmount;
@@ -91,6 +109,7 @@ router.get('/', async (req, res: Response): Promise<void> => {
   try {
     const isAdmin = isAdminRequest(req);
     const products = await prisma.product.findMany({
+      where: isAdmin ? undefined : { isVisible: true },
       orderBy: { createdAt: 'desc' },
     });
     res.json(products.map((p) => serializeProduct(p, isAdmin)));
@@ -99,6 +118,42 @@ router.get('/', async (req, res: Response): Promise<void> => {
     res.status(500).json({ error: 'Failed to load products.' });
   }
 });
+
+router.get(
+  '/mediator',
+  authenticate,
+  requireRole('mediator', 'admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const products = await prisma.product.findMany({
+        where: { isVisible: true },
+        include: {
+          mediatorCommissions: {
+            where: { mediatorId: req.user.userId },
+            select: { commissionAmount: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      res.json(
+        products.map((p) =>
+          serializeProduct(
+            p,
+            false,
+            p.mediatorCommissions[0]?.commissionAmount ?? 0,
+          ),
+        ),
+      );
+    } catch (err) {
+      console.error('Get mediator products error:', err);
+      res.status(500).json({ error: 'Failed to load mediator deals.' });
+    }
+  },
+);
 
 router.get(
   '/:id/checkout-fee',
@@ -129,7 +184,7 @@ router.get('/:id', async (req, res: Response): Promise<void> => {
     const id = String(req.params.id);
     const isAdmin = isAdminRequest(req);
     const product = await prisma.product.findUnique({ where: { id } });
-    if (!product) {
+    if (!product || (!isAdmin && !product.isVisible)) {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
@@ -156,6 +211,8 @@ router.post(
         actualPrice?: number;
         offerPrice?: number;
         status?: string;
+        isVisible?: boolean;
+        dealEndsAt?: string | null;
         brandId?: string;
         dealType?: string;
         dealCategory?: string;
@@ -203,6 +260,9 @@ router.post(
           : body.status === 'paused'
             ? 'paused'
             : 'active';
+      const isVisible =
+        typeof body.isVisible === 'boolean' ? body.isVisible : true;
+      const dealEndsAt = parseDealEndsAt(body.dealEndsAt);
 
       const created = await prisma.product.create({
         data: {
@@ -216,6 +276,8 @@ router.post(
           actualPrice,
           offerPrice,
           status,
+          isVisible,
+          dealEndsAt,
           brandId,
           dealType:
             body.dealType === 'rating' || body.dealType === 'both'
@@ -256,6 +318,8 @@ router.put(
         actualPrice?: number;
         offerPrice?: number;
         status?: string;
+        isVisible?: boolean;
+        dealEndsAt?: string | null;
         brandId?: string;
         dealType?: string;
         dealCategory?: string;
@@ -302,6 +366,12 @@ router.put(
           actualPrice: body.actualPrice !== undefined ? Number(body.actualPrice) : undefined,
           offerPrice: body.offerPrice !== undefined ? Number(body.offerPrice) : undefined,
           status,
+          ...(typeof body.isVisible === 'boolean'
+            ? { isVisible: body.isVisible }
+            : {}),
+          ...(body.dealEndsAt !== undefined
+            ? { dealEndsAt: parseDealEndsAt(body.dealEndsAt) }
+            : {}),
           brandId: body.brandId,
           dealType: body.dealType,
           ...(nextDealCategory ? { dealCategory: nextDealCategory } : {}),
@@ -330,6 +400,34 @@ router.put(
     } catch (err) {
       console.error('Update product error:', err);
       res.status(500).json({ error: 'Failed to update product.' });
+    }
+  },
+);
+
+router.patch(
+  '/:id/visibility',
+  authenticate,
+  requireRole('admin'),
+  async (req, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const existing = await prisma.product.findUnique({ where: { id } });
+      if (!existing) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      const { isVisible } = req.body as { isVisible?: boolean };
+      const nextVisible =
+        typeof isVisible === 'boolean' ? isVisible : !existing.isVisible;
+
+      const updated = await prisma.product.update({
+        where: { id },
+        data: { isVisible: nextVisible },
+      });
+      res.json(serializeProduct(updated, true));
+    } catch (err) {
+      console.error('Toggle product visibility error:', err);
+      res.status(500).json({ error: 'Failed to update product visibility.' });
     }
   },
 );

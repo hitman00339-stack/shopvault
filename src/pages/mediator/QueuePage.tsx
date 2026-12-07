@@ -30,7 +30,7 @@ import {
 import {
   deriveEscrowOrderState,
   fetchMediatorOrders,
-  fetchProducts,
+  fetchMediatorProducts,
   formatINR,
   loadSession,
   requestOrderRefund,
@@ -83,7 +83,7 @@ export function QueuePage() {
     let active = true;
     Promise.all([
       fetchMediatorOrders().catch(() => []),
-      fetchProducts().catch(() => []),
+      fetchMediatorProducts().catch(() => []),
     ]).then(([ords, prods]) => {
       if (!active) return;
       setOrders(ords);
@@ -657,6 +657,7 @@ export function QueuePage() {
                   >
                     <ProductCard
                       product={product}
+                      mediatorCommission={product.commissionAmount ?? 0}
                       onBuyNow={(selected) => {
                         setBuyProduct(selected);
                         setOrderSheetOpen(true);

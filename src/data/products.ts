@@ -30,6 +30,9 @@ export interface Product {
   actualPrice: number;
   offerPrice: number;
   status: ProductStatus;
+  isVisible?: boolean;
+  dealEndsAt?: string | null;
+  commissionAmount?: number;
   brandId: string;
   dealType: ProductDealType;
   dealCategory?: DealCategory;

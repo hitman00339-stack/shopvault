@@ -30,6 +30,7 @@ import {
   deleteProduct,
   fetchProducts,
   formatINR,
+  toggleProductVisibility,
   updateProduct,
 } from '../../lib/api';
 
@@ -119,6 +120,26 @@ export function ProductsPage() {
     });
   }, [products, filter, query]);
 
+  const handleToggleVisibility = async (product: Product) => {
+    const currentlyVisible = product.isVisible !== false;
+    const nextVisible = !currentlyVisible;
+    try {
+      const updated = await toggleProductVisibility(product.id, nextVisible);
+      setProducts((prev) =>
+        prev.map((p) => (p.id === updated.id ? updated : p)),
+      );
+      setToast(
+        nextVisible
+          ? `"${product.name}" is now visible to Users & Mediators.`
+          : `"${product.name}" hidden from catalog.`,
+      );
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to toggle visibility.',
+      );
+    }
+  };
+
   const handleTogglePause = async (product: Product) => {
     const nextStatus: ProductStatus =
       product.status === 'paused'
@@ -200,15 +221,49 @@ export function ProductsPage() {
     },
     {
       key: 'offer',
-      header: 'Offer / Deal Model',
+      header: 'Offer / Deal Fee',
       align: 'right',
       render: (row) => (
-        <span className="sv-body font-semibold text-accent">
+        <span className="sv-body font-semibold text-accent tabular-nums">
           {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-            ? 'Full Refund'
-            : formatINR(row.offerPrice)}
+            ? formatINR(Math.max(0, row.dealFee || 0))
+            : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
         </span>
       ),
+    },
+    {
+      key: 'visibility',
+      header: 'Visibility',
+      align: 'left',
+      render: (row) => {
+        const visible = row.isVisible !== false;
+        return (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={visible}
+            aria-label={`Toggle visibility for ${row.name}`}
+            onClick={() => handleToggleVisibility(row)}
+            className="sv-ios-switch-btn"
+          >
+            <span
+              className={`sv-ios-switch-track ${
+                visible ? 'sv-ios-switch-track--on' : ''
+              }`.trim()}
+              aria-hidden="true"
+            >
+              <span className="sv-ios-switch-thumb" />
+            </span>
+            <span
+              className={`sv-label font-medium ${
+                visible ? 'text-success' : 'text-ink-secondary'
+              }`}
+            >
+              {visible ? 'Visible' : 'Hidden'}
+            </span>
+          </button>
+        );
+      },
     },
     {
       key: 'status',
@@ -367,23 +422,49 @@ export function ProductsPage() {
                   </div>
 
                   <div className="flex items-baseline gap-2">
-                    <span className="sv-h2 text-accent font-semibold">
+                    <span className="sv-h2 text-accent font-semibold tabular-nums">
                       {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-                        ? 'Full Refund'
-                        : formatINR(row.offerPrice)}
+                        ? formatINR(Math.max(0, row.dealFee || 0))
+                        : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
                     </span>
-                    <span className="sv-label text-ink-tertiary line-through">
+                    <span className="sv-label text-ink-tertiary line-through tabular-nums">
                       {formatINR(row.actualPrice)}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
-                    <span className="sv-label text-ink-secondary">
-                      {row.available} units
-                    </span>
-                    <Chip tone={statusTone(row.status)}>
-                      {statusLabel(row.status)}
-                    </Chip>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={row.isVisible !== false}
+                      aria-label={`Toggle visibility for ${row.name}`}
+                      onClick={() => handleToggleVisibility(row)}
+                      className="sv-ios-switch-btn"
+                    >
+                      <span
+                        className={`sv-ios-switch-track ${
+                          row.isVisible !== false ? 'sv-ios-switch-track--on' : ''
+                        }`.trim()}
+                        aria-hidden="true"
+                      >
+                        <span className="sv-ios-switch-thumb" />
+                      </span>
+                      <span
+                        className={`sv-label font-medium ${
+                          row.isVisible !== false ? 'text-success' : 'text-ink-secondary'
+                        }`}
+                      >
+                        {row.isVisible !== false ? 'Visible' : 'Hidden'}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <span className="sv-label text-ink-secondary">
+                        {row.available} units
+                      </span>
+                      <Chip tone={statusTone(row.status)}>
+                        {statusLabel(row.status)}
+                      </Chip>
+                    </div>
                   </div>
                 </Card>
               ))}
