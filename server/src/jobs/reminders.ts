@@ -34,18 +34,17 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
 
   if (!order || order.sentToSeller) return;
 
-  const adminUser = await prisma.user.findFirst({
-    where: {
-      OR: [
-        { email: 'shivanshky@gmail.com' },
-        { role: { in: ['admin', 'ADMIN'] } },
-      ],
-    },
-    select: { email: true, phone: true },
-  });
+  const adminUser =
+    (await prisma.user.findFirst({
+      where: { role: 'ADMIN' },
+      select: { email: true, phone: true },
+    })) ??
+    (await prisma.user.findFirst({
+      where: { role: { equals: 'ADMIN', mode: 'insensitive' } },
+      select: { email: true, phone: true },
+    }));
 
-  const adminPhone =
-    adminUser?.phone || process.env.ADMIN_PHONE || '';
+  const adminPhone = adminUser?.phone?.trim() || '';
   const adminEmail =
     adminUser?.email || process.env.ADMIN_EMAIL || 'shivanshky@gmail.com';
   const orderRef = order.orderId || order.id.slice(-6);
@@ -68,6 +67,10 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
         orderRef,
         dealCategory: category,
       }),
+    );
+  } else {
+    console.error(
+      `Admin AI voice call skipped for order ${order.id}: ADMIN user has no phone number saved.`,
     );
   }
 
