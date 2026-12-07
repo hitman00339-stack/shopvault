@@ -11,7 +11,9 @@
   --ink-tertiary: #86868b;
   --line: rgba(0, 0, 0, 0.08);
   --accent: #1a7f4b;
+  --accent-rgb: 26, 127, 75;
   --accent-soft: #e8f3ec;
+  --info: #2563eb;
   --danger: #d93a3a;
   --warning: #b86e00;
   --success: #1a7f4b;
@@ -124,15 +126,17 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --canvas: #0a0a0f;
-  --surface: #15151a;
-  --surface-elevated: rgba(21, 21, 26, 0.72);
+  --canvas: #09090b;
+  --surface: #18181b;
+  --surface-elevated: rgba(24, 24, 27, 0.72);
   --ink: #f5f5f7;
-  --ink-secondary: #98989d;
+  --ink-secondary: #a1a1aa;
   --ink-tertiary: #86868b;
   --line: rgba(255, 255, 255, 0.1);
   --accent: #1a7f4b;
+  --accent-rgb: 26, 127, 75;
   --accent-soft: #e8f3ec;
+  --info: #3b82f6;
   --danger: #d93a3a;
   --warning: #b86e00;
   --success: #1a7f4b;

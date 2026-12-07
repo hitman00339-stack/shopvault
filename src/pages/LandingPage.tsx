@@ -109,7 +109,8 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
+    <div className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
+      <div className="sv-mesh-bg" aria-hidden="true" />
       <header className="sv-glass sticky top-0 z-20 border-b border-line">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-4">
           <Link
@@ -151,7 +152,7 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10 flex flex-col gap-8 sm:gap-12">
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 py-6 sm:py-10 flex flex-col gap-8 sm:gap-12">
         {/* Hero Section */}
         <section
           aria-label="ShopVault hero"

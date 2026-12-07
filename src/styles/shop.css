@@ -254,7 +254,9 @@
 
 @media (hover: hover) {
   .sv-product-card:hover {
-    box-shadow: var(--elev-2);
+    box-shadow:
+      0 0 24px rgba(var(--accent-rgb), 0.1),
+      var(--elev-2);
     transform: translateY(calc(var(--hairline) * -1));
   }
 }

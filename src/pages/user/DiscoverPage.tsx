@@ -358,7 +358,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
 
   return (
     <AppShell variant="user" title="Available Deals">
-      <div className="sv-shop-container mx-auto flex flex-col gap-8">
+      <div className="sv-mesh-bg" aria-hidden="true" />
+      <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-8">
         <header className="flex flex-col gap-1">
           <h1 className="sv-h1 text-ink">Unlock exclusive drops</h1>
           <p className="sv-body text-ink-secondary m-0">
