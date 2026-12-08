@@ -207,3 +207,16 @@ export function getReviewCountdownInfo(order: {
     label: 'Review Overdue',
   };
 }
+
+export const formatSubmittedAt = (dateString?: string): string => {
+  if (!dateString) return '—';
+  const parsed = new Date(dateString);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return parsed.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+};

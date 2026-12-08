@@ -19,6 +19,8 @@ export const queryKeys = {
   userOrders: ['orders', 'user'] as const,
   mediatorOrders: ['orders', 'mediator'] as const,
   adminOrders: ['orders', 'admin'] as const,
+  adminOrdersFiltered: (submittedStartDate?: string, submittedEndDate?: string) =>
+    ['orders', 'admin', submittedStartDate ?? '', submittedEndDate ?? ''] as const,
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,
   mediatorDetails: (id: string) => ['users', 'mediator-details', id] as const,

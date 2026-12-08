@@ -45,7 +45,11 @@ import {
   updateOrderTriplePayoutStatus,
   type AbandonedCartRecord,
 } from '../../lib/api';
-import { calculateOrderFinances, formatINR } from '../../lib/utils';
+import {
+  calculateOrderFinances,
+  formatINR,
+  formatSubmittedAt,
+} from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
 
 const ExportSheet = lazy(() =>
@@ -152,7 +156,7 @@ export function DashboardPage() {
     error: ordersErrorObj,
   } = useQuery({
     queryKey: queryKeys.adminOrders,
-    queryFn: fetchAllOrders,
+    queryFn: () => fetchAllOrders(),
   });
 
   const {
@@ -690,7 +694,8 @@ export function DashboardPage() {
             </span>
             <span className="sv-micro text-ink-secondary">
               #{row.orderId || row.id.slice(-6)} ·{' '}
-              {row.forUserName || row.reviewerProfileName} · {row.orderDate}
+              {row.forUserName || row.reviewerProfileName} · Subm:{' '}
+              {formatSubmittedAt(row.createdAt || row.submittedAt)}
             </span>
           </div>
         );
@@ -1463,7 +1468,11 @@ export function DashboardPage() {
                               </span>
                               <span className="sv-micro text-ink-secondary">
                                 #{row.orderId || row.id.slice(-6)} ·{' '}
-                                {row.forUserName || row.reviewerProfileName}
+                                {row.forUserName || row.reviewerProfileName} ·
+                                {' Subm: '}
+                                {formatSubmittedAt(
+                                  row.createdAt || row.submittedAt,
+                                )}
                               </span>
                             </div>
                             <span className="sv-body font-semibold text-ink tabular-nums">

@@ -75,6 +75,7 @@ export interface OrderSubmission {
   productId: string;
   userId: string;
   submittedAt: string;
+  createdAt?: string;
   deadline: string;
   orderId: string;
   platformOrderId?: string;

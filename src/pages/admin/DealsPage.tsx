@@ -48,6 +48,7 @@ import {
   calculateOrderFinances,
   calculateReviewDaysLeft,
   formatINR,
+  formatSubmittedAt,
   getReviewCountdownInfo,
 } from '../../lib/utils';
 
@@ -130,12 +131,24 @@ export function AdminDealsPage() {
   const [selectedMediatorId, setSelectedMediatorId] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [submittedStartDate, setSubmittedStartDate] = useState('');
+  const [submittedEndDate, setSubmittedEndDate] = useState('');
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounce(query, 250);
 
+  const ordersQueryKey = queryKeys.adminOrdersFiltered(
+    submittedStartDate,
+    submittedEndDate,
+  );
+
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
-    queryKey: queryKeys.adminOrders,
-    queryFn: fetchAllOrders,
+    queryKey: ordersQueryKey,
+    queryFn: () =>
+      fetchAllOrders({
+        submittedStartDate: submittedStartDate || undefined,
+        submittedEndDate: submittedEndDate || undefined,
+      }),
+    placeholderData: (prev) => prev,
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
@@ -178,33 +191,29 @@ export function AdminDealsPage() {
   );
 
   const replaceOrderInCache = (updated: OrderSubmission) => {
-    queryClient.setQueryData<OrderSubmission[]>(
-      queryKeys.adminOrders,
-      (prev = []) =>
-        prev.map((item) =>
-          item.id === updated.id
-            ? {
-                ...item,
-                ...updated,
-                userBank: updated.userBank ?? item.userBank,
-                product: updated.product ?? item.product,
-              }
-            : item,
-        ),
-    );
+    const updater = (prev: OrderSubmission[] = []) =>
+      prev.map((item) =>
+        item.id === updated.id
+          ? {
+              ...item,
+              ...updated,
+              userBank: updated.userBank ?? item.userBank,
+              product: updated.product ?? item.product,
+            }
+          : item,
+      );
+    queryClient.setQueryData<OrderSubmission[]>(ordersQueryKey, updater);
+    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, updater);
   };
 
   const patchOrderInCache = (
     orderId: string,
     patch: Partial<OrderSubmission>,
   ) => {
-    queryClient.setQueryData<OrderSubmission[]>(
-      queryKeys.adminOrders,
-      (prev = []) =>
-        prev.map((item) =>
-          item.id === orderId ? { ...item, ...patch } : item,
-        ),
-    );
+    const updater = (prev: OrderSubmission[] = []) =>
+      prev.map((item) => (item.id === orderId ? { ...item, ...patch } : item));
+    queryClient.setQueryData<OrderSubmission[]>(ordersQueryKey, updater);
+    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, updater);
   };
 
   const selectedOrder = useMemo(
@@ -316,6 +325,8 @@ export function AdminDealsPage() {
       selectedMediatorId ||
       startDate ||
       endDate ||
+      submittedStartDate ||
+      submittedEndDate ||
       query.trim(),
   );
 
@@ -325,6 +336,8 @@ export function AdminDealsPage() {
     setSelectedMediatorId('');
     setStartDate('');
     setEndDate('');
+    setSubmittedStartDate('');
+    setSubmittedEndDate('');
     setQuery('');
   };
 
@@ -387,7 +400,7 @@ export function AdminDealsPage() {
       setBusyAction(decision === 'VERIFIED' ? 'verify' : 'reject-order');
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
       const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
-        queryKeys.adminOrders,
+        ordersQueryKey,
       );
       patchOrderInCache(order.id, {
         adminVerificationStatus: decision,
@@ -410,7 +423,7 @@ export function AdminDealsPage() {
     },
     onError: (err, _vars, context) => {
       if (context?.previousOrders) {
-        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+        queryClient.setQueryData(ordersQueryKey, context.previousOrders);
       }
       setToastTone('danger');
       setToast(err instanceof Error ? err.message : 'Failed to verify order.');
@@ -432,7 +445,7 @@ export function AdminDealsPage() {
       setBusyAction(decision === 'APPROVED' ? 'approve-review' : 'reject-review');
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
       const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
-        queryKeys.adminOrders,
+        ordersQueryKey,
       );
       patchOrderInCache(order.id, {
         reviewApprovalStatus: decision,
@@ -451,7 +464,7 @@ export function AdminDealsPage() {
     },
     onError: (err, _vars, context) => {
       if (context?.previousOrders) {
-        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+        queryClient.setQueryData(ordersQueryKey, context.previousOrders);
       }
       setToastTone('danger');
       setToast(
@@ -480,7 +493,7 @@ export function AdminDealsPage() {
       setBusyAction(keys.length > 1 ? 'mark-all-paid' : keys[0] ?? 'payout');
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
       const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
-        queryKeys.adminOrders,
+        ordersQueryKey,
       );
       patchOrderInCache(order.id, {
         ...payload,
@@ -507,7 +520,7 @@ export function AdminDealsPage() {
     },
     onError: (err, _vars, context) => {
       if (context?.previousOrders) {
-        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+        queryClient.setQueryData(ordersQueryKey, context.previousOrders);
       }
       setToastTone('danger');
       setToast(
@@ -691,12 +704,12 @@ export function AdminDealsPage() {
           </Card>
         </section>
 
-        {/* Multi-Filter Bar: Brand + Mediator + Date Range + Search + Status Tabs */}
+        {/* Multi-Filter Bar: Brand + Mediator + Order Date + Submitted Date + Search + Status Tabs */}
         <section
           aria-label="Ledger filters"
           className="sv-ledger-filterbar flex flex-col gap-3"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="ledger-brand-filter"
@@ -743,30 +756,48 @@ export function AdminDealsPage() {
 
             <Input
               type="date"
-              label="Start Date"
+              label="Order Start Date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              aria-label="Filter start date"
+              aria-label="Filter order start date"
             />
 
             <Input
               type="date"
-              label="End Date"
+              label="Order End Date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              aria-label="Filter end date"
+              aria-label="Filter order end date"
             />
 
             <Input
-              type="search"
-              label="Search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onClear={() => setQuery('')}
-              placeholder="Order, product, party..."
-              aria-label="Search ledger entries"
-              leftIcon={<Search className="w-4 h-4" />}
+              type="date"
+              label="Submitted From"
+              value={submittedStartDate}
+              onChange={(e) => setSubmittedStartDate(e.target.value)}
+              aria-label="Filter submitted start date"
             />
+
+            <Input
+              type="date"
+              label="Submitted To"
+              value={submittedEndDate}
+              onChange={(e) => setSubmittedEndDate(e.target.value)}
+              aria-label="Filter submitted end date"
+            />
+
+            <div className="sm:col-span-2 lg:col-span-2">
+              <Input
+                type="search"
+                label="Search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onClear={() => setQuery('')}
+                placeholder="Order, product, party..."
+                aria-label="Search ledger entries"
+                leftIcon={<Search className="w-4 h-4" />}
+              />
+            </div>
           </div>
 
           <div
@@ -846,6 +877,9 @@ export function AdminDealsPage() {
                       Order Date
                     </th>
                     <th scope="col" className="text-left">
+                      Submitted At
+                    </th>
+                    <th scope="col" className="text-left">
                       Reviewer Name
                     </th>
                     <th scope="col" className="text-left">
@@ -910,6 +944,10 @@ export function AdminDealsPage() {
 
                         <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
                           {order.orderDate || order.submittedAt.slice(0, 10)}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                          {formatSubmittedAt(order.createdAt || order.submittedAt)}
                         </td>
 
                         <td className="text-left text-xs sm:text-sm text-ink">

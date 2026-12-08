@@ -36,6 +36,7 @@ type OrderRecordWithUser = {
   productId: string;
   userId: string;
   submittedAt: Date;
+  createdAt?: Date;
   deadline: Date;
   orderId: string | null;
   userEmail: string | null;
@@ -85,6 +86,7 @@ const ORDER_LIST_SELECT = {
   productId: true,
   userId: true,
   submittedAt: true,
+  createdAt: true,
   deadline: true,
   orderId: true,
   userEmail: true,
@@ -156,6 +158,7 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
     productId: o.productId,
     userId: o.userId,
     submittedAt: o.submittedAt.toISOString(),
+    createdAt: (o.createdAt ?? o.submittedAt).toISOString(),
     deadline: o.deadline.toISOString(),
     orderId: o.orderId ?? '',
     platformOrderId: o.orderId ?? undefined,
@@ -1270,34 +1273,89 @@ router.get(
   },
 );
 
+function parseSubmittedBoundaryDate(
+  raw: string,
+  edge: 'start' | 'end',
+): Date | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const suffix =
+      edge === 'start' ? 'T00:00:00.000+05:30' : 'T23:59:59.999+05:30';
+    const d = new Date(`${trimmed}${suffix}`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+async function handleGetAdminOrders(
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const rawStart =
+      typeof req.query.submittedStartDate === 'string'
+        ? req.query.submittedStartDate
+        : '';
+    const rawEnd =
+      typeof req.query.submittedEndDate === 'string'
+        ? req.query.submittedEndDate
+        : '';
+
+    const gte = parseSubmittedBoundaryDate(rawStart, 'start');
+    const lte = parseSubmittedBoundaryDate(rawEnd, 'end');
+
+    const where: {
+      createdAt?: {
+        gte?: Date;
+        lte?: Date;
+      };
+    } = {};
+
+    if (gte || lte) {
+      where.createdAt = {
+        ...(gte ? { gte } : {}),
+        ...(lte ? { lte } : {}),
+      };
+    }
+
+    const orders = await prisma.order.findMany({
+      where,
+      select: {
+        ...ORDER_LIST_SELECT,
+        sentToSeller: true,
+        user: {
+          select: {
+            name: true,
+            email: true,
+            bankName: true,
+            accountNumber: true,
+            ifscCode: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(orders.map((o) => serializeOrder(o, true)));
+  } catch (err) {
+    console.error('Get all orders error:', err);
+    res.status(500).json({ error: 'Failed to fetch orders.' });
+  }
+}
+
+router.get(
+  '/admin',
+  authenticate,
+  requireRole('admin'),
+  handleGetAdminOrders,
+);
+
 router.get(
   '/',
   authenticate,
   requireRole('admin'),
-  async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
-    try {
-      const orders = await prisma.order.findMany({
-        select: {
-          ...ORDER_LIST_SELECT,
-          sentToSeller: true,
-          user: {
-            select: {
-              name: true,
-              email: true,
-              bankName: true,
-              accountNumber: true,
-              ifscCode: true,
-            },
-          },
-        },
-        orderBy: { submittedAt: 'desc' },
-      });
-      res.json(orders.map((o) => serializeOrder(o, true)));
-    } catch (err) {
-      console.error('Get all orders error:', err);
-      res.status(500).json({ error: 'Failed to fetch orders.' });
-    }
-  },
+  handleGetAdminOrders,
 );
 
 router.patch(

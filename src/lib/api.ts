@@ -899,9 +899,22 @@ export async function fetchMediatorOrders(): Promise<OrderSubmission[]> {
   return orders.map(normalizeOrder);
 }
 
-export async function fetchAllOrders(): Promise<OrderSubmission[]> {
+export async function fetchAllOrders(filters?: {
+  submittedStartDate?: string;
+  submittedEndDate?: string;
+}): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
-  const orders = await apiClient<OrderSubmission[]>('/api/orders');
+  const params = new URLSearchParams();
+  if (filters?.submittedStartDate) {
+    params.set('submittedStartDate', filters.submittedStartDate);
+  }
+  if (filters?.submittedEndDate) {
+    params.set('submittedEndDate', filters.submittedEndDate);
+  }
+  const qs = params.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    qs ? `/api/orders?${qs}` : '/api/orders',
+  );
   return orders.map(normalizeOrder);
 }
 

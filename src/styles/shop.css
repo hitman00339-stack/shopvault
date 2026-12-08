@@ -1616,5 +1616,5 @@
 }
 
 .sv-spreadsheet-table--xl {
-  min-width: calc(var(--space-64) * 19);
+  min-width: calc(var(--space-64) * 21);
 }
