@@ -1606,6 +1606,15 @@
   }
 }
 
+.sv-ledger-spreadsheet-scroll {
+  background-color: var(--canvas);
+  max-height: calc(var(--space-64) * 10);
+}
+
 .sv-spreadsheet-table--wide {
   min-width: calc(var(--space-64) * 16);
+}
+
+.sv-spreadsheet-table--xl {
+  min-width: calc(var(--space-64) * 19);
 }

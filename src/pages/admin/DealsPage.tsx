@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Clock,
+  ExternalLink,
   Eye,
   IndianRupee,
   Layers,
@@ -20,9 +21,7 @@ import {
   EmptyState,
   Input,
   Skeleton,
-  Table,
   Toast,
-  type TableColumn,
 } from '../../components/ui';
 import type { DealStatus } from '../../data/deals';
 import {
@@ -588,138 +587,6 @@ export function AdminDealsPage() {
     }
   };
 
-  const columns: TableColumn<EnrichedLedgerEntry>[] = [
-    {
-      key: 'product',
-      header: 'Product',
-      align: 'left',
-      render: ({ product, brandName }) => (
-        <div className="flex items-center gap-3 min-w-0 max-w-xs">
-          <div className="sv-ledger-thumb">
-            <img
-              src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-              alt={product?.name ?? 'Product'}
-              loading="lazy"
-              decoding="async"
-            />
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span
-              className="sv-body font-semibold text-ink truncate"
-              title={product?.name}
-            >
-              {product?.name ?? 'Shop Product'}
-            </span>
-            <span className="sv-micro text-ink-secondary truncate">
-              {brandName}
-            </span>
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: 'orderId',
-      header: 'Order ID',
-      align: 'left',
-      render: ({ reference }) => (
-        <span className="sv-label font-semibold text-ink tabular-nums">
-          #{reference}
-        </span>
-      ),
-    },
-    {
-      key: 'orderDate',
-      header: 'Order Date',
-      align: 'left',
-      render: ({ order }) => (
-        <span className="sv-label text-ink-secondary tabular-nums whitespace-nowrap">
-          {order.orderDate}
-        </span>
-      ),
-    },
-    {
-      key: 'amount',
-      header: 'Amount',
-      align: 'right',
-      render: ({ order, finances }) => {
-        const profitPositive = finances.adminProfit >= 0;
-        const formattedProfit = profitPositive
-          ? `+ ${formatINR(finances.adminProfit)}`
-          : formatINR(finances.adminProfit);
-        return (
-          <div className="flex flex-col items-end gap-0.5">
-            <span className="sv-body font-semibold text-ink tabular-nums">
-              {formatINR(order.orderAmount)}
-            </span>
-            <span
-              className={`sv-micro font-semibold tabular-nums ${
-                profitPositive ? 'text-success' : 'text-danger'
-              }`}
-            >
-              {formattedProfit}
-            </span>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'parties',
-      header: 'Parties',
-      align: 'left',
-      render: ({ customerName, roleLabel, order }) => (
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span className="sv-label font-medium text-ink truncate">
-            {customerName}
-          </span>
-          <Chip tone="neutral">{roleLabel}</Chip>
-          <ArrowRight
-            className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
-            aria-hidden="true"
-          />
-          <span className="sv-label text-ink-secondary truncate">
-            {order.mediatorName || 'Direct'}
-          </span>
-        </div>
-      ),
-    },
-    {
-      key: 'state',
-      header: 'Timeline / State',
-      align: 'left',
-      render: ({ order, escrow, stateLabel, reviewCountdown }) => (
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <Chip tone={escrow.tone}>{stateLabel}</Chip>
-          {!order.finalReviewScreenshotUrl &&
-            order.adminVerificationStatus !== 'REJECTED' &&
-            order.refundStatus !== 'APPROVED' && (
-              <Chip tone={reviewCountdown.tone}>{reviewCountdown.label}</Chip>
-            )}
-        </div>
-      ),
-    },
-    {
-      key: 'action',
-      header: 'Action',
-      align: 'right',
-      render: ({ order }) => (
-        <div
-          className="inline-flex justify-end"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            leftIcon={<Eye className="w-3.5 h-3.5" />}
-            onClick={() => setSelectedOrderId(order.id)}
-          >
-            View Details
-          </Button>
-        </div>
-      ),
-    },
-  ];
-
   return (
     <AppShell variant="admin" title="Deals Ledger">
       <div className="sv-ledger-page flex flex-col gap-3">
@@ -965,179 +832,217 @@ export function AdminDealsPage() {
               />
             </div>
           ) : (
-            <>
-              <Table
-                ariaLabel="Admin Deals Ledger"
-                columns={columns}
-                rows={filteredRows}
-                keyExtractor={(entry) => entry.order.id}
-                onRowClick={(entry) => setSelectedOrderId(entry.order.id)}
-              />
+            <div className="sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
+              <table
+                className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
+                aria-label="Admin Deals Ledger Spreadsheet"
+              >
+                <thead>
+                  <tr>
+                    <th scope="col" className="text-left">
+                      Order No.
+                    </th>
+                    <th scope="col" className="text-left">
+                      Order Date
+                    </th>
+                    <th scope="col" className="text-left">
+                      Reviewer Name
+                    </th>
+                    <th scope="col" className="text-left">
+                      Product
+                    </th>
+                    <th scope="col" className="text-right">
+                      Amount
+                    </th>
+                    <th scope="col" className="text-left">
+                      Parties
+                    </th>
+                    <th scope="col" className="text-left">
+                      Status
+                    </th>
+                    <th scope="col" className="text-left">
+                      Order Proof
+                    </th>
+                    <th scope="col" className="text-right">
+                      Action
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRows.map((item) => {
+                    const {
+                      order,
+                      product,
+                      brandName,
+                      reference,
+                      customerName,
+                      roleLabel,
+                      escrow,
+                      stateLabel,
+                      reviewCountdown,
+                    } = item;
 
-              <div className="sv-sheet-scroll sv-ledger-mobile-scroll overflow-x-auto w-full md:hidden">
-                <table
-                  className="sv-spreadsheet-table sv-spreadsheet-table--wide"
-                  aria-label="Admin Deals Ledger Spreadsheet"
-                >
-                  <thead>
-                    <tr>
-                      <th scope="col" className="text-left">
-                        Order Date
-                      </th>
-                      <th scope="col" className="text-left">
-                        Order No.
-                      </th>
-                      <th scope="col" className="text-left">
-                        Product
-                      </th>
-                      <th scope="col" className="text-left">
-                        Parties
-                      </th>
-                      <th scope="col" className="text-right">
-                        Amount
-                      </th>
-                      <th scope="col" className="text-left">
-                        State
-                      </th>
-                      <th scope="col" className="text-right">
-                        Action
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRows.map((item) => {
-                      const {
-                        order,
-                        product,
-                        brandName,
-                        reference,
-                        customerName,
-                        roleLabel,
-                        escrow,
-                        stateLabel,
-                        reviewCountdown,
-                        finances,
-                      } = item;
+                    const reviewerName =
+                      order.reviewerProfileName ||
+                      order.forUserName ||
+                      customerName;
+                    const mediatorCommission = Number(order.mediatorCommission) || 0;
+                    const isCommissionPaid =
+                      order.mediatorPayoutStatus === 'PAID' ||
+                      order.payoutStatus === 'COMMISSION_PAID';
 
-                      const profitPositive = finances.adminProfit >= 0;
-                      const formattedProfit = profitPositive
-                        ? `+ ${formatINR(finances.adminProfit)}`
-                        : formatINR(finances.adminProfit);
+                    return (
+                      <tr
+                        key={order.id}
+                        onClick={() => setSelectedOrderId(order.id)}
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedOrderId(order.id);
+                          }
+                        }}
+                        className="sv-table-row--clickable"
+                      >
+                        <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                          #{reference}
+                        </td>
 
-                      return (
-                        <tr
-                          key={order.id}
-                          onClick={() => setSelectedOrderId(order.id)}
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setSelectedOrderId(order.id);
-                            }
-                          }}
-                          className="sv-table-row--clickable"
-                        >
-                          <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs">
-                            {order.orderDate || order.submittedAt.slice(0, 10)}
-                          </td>
+                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                          {order.orderDate || order.submittedAt.slice(0, 10)}
+                        </td>
 
-                          <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs">
-                            #{reference}
-                          </td>
+                        <td className="text-left text-xs sm:text-sm text-ink">
+                          <span
+                            className="block max-w-40 truncate font-medium"
+                            title={reviewerName}
+                          >
+                            {reviewerName}
+                          </span>
+                        </td>
 
-                          <td className="text-left text-xs">
-                            <div className="flex items-center gap-2 min-w-0 max-w-56">
-                              <div className="sv-ledger-thumb">
-                                <img
-                                  src={
-                                    product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE
-                                  }
-                                  alt={product?.name ?? 'Product'}
-                                  loading="lazy"
-                                  decoding="async"
-                                />
-                              </div>
-                              <div className="flex flex-col min-w-0">
-                                <span
-                                  className="font-semibold text-ink truncate"
-                                  title={product?.name}
-                                >
-                                  {product?.name ?? 'Shop Product'}
-                                </span>
-                                <span className="sv-micro text-ink-secondary truncate">
-                                  {brandName}
-                                </span>
-                              </div>
+                        <td className="text-left text-xs sm:text-sm">
+                          <div className="flex items-center gap-2.5 min-w-0 max-w-60">
+                            <div className="sv-ledger-thumb">
+                              <img
+                                src={
+                                  product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE
+                                }
+                                alt={product?.name ?? 'Product'}
+                                loading="lazy"
+                                decoding="async"
+                              />
                             </div>
-                          </td>
-
-                          <td className="text-left text-xs whitespace-nowrap">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-medium text-ink truncate max-w-28">
-                                {customerName}
+                            <div className="flex flex-col min-w-0">
+                              <span
+                                className="font-semibold text-ink truncate"
+                                title={product?.name}
+                              >
+                                {product?.name ?? 'Shop Product'}
                               </span>
-                              <Chip tone="neutral">{roleLabel}</Chip>
-                              <ArrowRight
-                                className="w-3 h-3 text-ink-tertiary shrink-0"
+                              <span className="sv-micro text-ink-secondary truncate">
+                                {brandName}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="text-right whitespace-nowrap tabular-nums text-xs sm:text-sm">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <span className="font-semibold text-ink">
+                              {formatINR(order.orderAmount)}
+                            </span>
+                            <span
+                              className={`sv-micro font-medium ${
+                                isCommissionPaid
+                                  ? 'text-success'
+                                  : 'text-ink-secondary'
+                              }`}
+                            >
+                              Comm {formatINR(mediatorCommission)} ·{' '}
+                              {isCommissionPaid ? 'Paid' : 'Pending'}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="text-left text-xs sm:text-sm whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-ink truncate max-w-28">
+                              {customerName}
+                            </span>
+                            <Chip tone="neutral">{roleLabel}</Chip>
+                            <ArrowRight
+                              className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="text-ink-secondary truncate max-w-28">
+                              {order.mediatorName || 'Direct'}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="text-left whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                            {!order.finalReviewScreenshotUrl &&
+                              order.adminVerificationStatus !== 'REJECTED' &&
+                              order.refundStatus !== 'APPROVED' && (
+                                <Chip tone={reviewCountdown.tone}>
+                                  {reviewCountdown.label}
+                                </Chip>
+                              )}
+                          </div>
+                        </td>
+
+                        <td className="text-left whitespace-nowrap">
+                          {order.screenshotUrl ? (
+                            <a
+                              href={order.screenshotUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="sv-proof-thumb-link"
+                              aria-label={`View order proof for #${reference}`}
+                            >
+                              <img
+                                src={order.screenshotUrl}
+                                alt={`Order #${reference} proof`}
+                                loading="lazy"
+                                decoding="async"
+                              />
+                              <span>View</span>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 shrink-0"
                                 aria-hidden="true"
                               />
-                              <span className="text-ink-secondary truncate max-w-28">
-                                {order.mediatorName || 'Direct'}
-                              </span>
-                            </div>
-                          </td>
+                            </a>
+                          ) : (
+                            <Chip tone="neutral">No proof</Chip>
+                          )}
+                        </td>
 
-                          <td className="text-right whitespace-nowrap tabular-nums text-xs">
-                            <div className="flex flex-col items-end gap-0.5">
-                              <span className="font-semibold text-ink">
-                                {formatINR(order.orderAmount)}
-                              </span>
-                              <span
-                                className={`sv-micro font-semibold ${
-                                  profitPositive ? 'text-success' : 'text-danger'
-                                }`}
-                              >
-                                {formattedProfit}
-                              </span>
-                            </div>
-                          </td>
-
-                          <td className="text-left whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <Chip tone={escrow.tone}>{stateLabel}</Chip>
-                              {!order.finalReviewScreenshotUrl &&
-                                order.adminVerificationStatus !== 'REJECTED' &&
-                                order.refundStatus !== 'APPROVED' && (
-                                  <Chip tone={reviewCountdown.tone}>
-                                    {reviewCountdown.label}
-                                  </Chip>
-                                )}
-                            </div>
-                          </td>
-
-                          <td
-                            className="text-right whitespace-nowrap"
-                            onClick={(e) => e.stopPropagation()}
+                        <td
+                          className="text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            leftIcon={
+                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            }
+                            onClick={() => setSelectedOrderId(order.id)}
                           >
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              leftIcon={
-                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                              }
-                              onClick={() => setSelectedOrderId(order.id)}
-                            >
-                              View
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
+                            View Details
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {/* Anchored Footer */}
