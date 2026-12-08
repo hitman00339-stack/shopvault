@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Share2,
   ShieldCheck,
+  SlidersHorizontal,
   Wallet,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import {
   type MediatorSpreadsheetRow,
 } from '../ui';
 import { DealDetailModal } from './DealDetailModal';
+import { MediatorCatalogTab } from './MediatorCatalogTab';
 import type {
   Brand,
   OrderSubmission,
@@ -163,6 +165,7 @@ export function MediatorDetailModal({
   const [endDate, setEndDate] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>('ALL');
   const [brandFilter, setBrandFilter] = useState('');
+  const [activeTab, setActiveTab] = useState<'orders' | 'catalog'>('orders');
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -177,6 +180,7 @@ export function MediatorDetailModal({
     setEndDate('');
     setStatusFilter('ALL');
     setBrandFilter('');
+    setActiveTab('orders');
     setSelectedOrderId(null);
     setShareUrl(null);
     setCopiedUrl(false);
@@ -623,28 +627,84 @@ export function MediatorDetailModal({
                 </div>
               </header>
 
-              {/* Inline Copied Share Banner */}
-              {shareUrl && (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-md border border-line bg-canvas">
-                  <div className="flex flex-col gap-0.5 min-w-0">
-                    <span className="sv-micro text-ink-secondary">
-                      Public Read-Only Report Link
-                    </span>
-                    <span className="sv-label text-ink truncate">{shareUrl}</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    leftIcon={<Copy className="w-3.5 h-3.5" />}
-                    onClick={() => void handleCopyShareUrl()}
-                  >
-                    Copy Link
-                  </Button>
-                </div>
-              )}
+              {/* Modal Navigation Tabs */}
+              <div
+                className="sv-tablist"
+                role="tablist"
+                aria-label="Mediator detail sections"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'orders'}
+                  onClick={() => setActiveTab('orders')}
+                  className={`sv-tab-btn ${
+                    activeTab === 'orders' ? 'sv-tab-btn--active' : ''
+                  }`}
+                >
+                  <Layers className="w-4 h-4" aria-hidden="true" />
+                  <span>Orders</span>
+                  {!isLoading && (
+                    <Chip tone={activeTab === 'orders' ? 'success' : 'neutral'}>
+                      {stats.totalOrders}
+                    </Chip>
+                  )}
+                  {activeTab === 'orders' && (
+                    <span className="sv-tab-indicator" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'catalog'}
+                  onClick={() => setActiveTab('catalog')}
+                  className={`sv-tab-btn ${
+                    activeTab === 'catalog' ? 'sv-tab-btn--active' : ''
+                  }`}
+                >
+                  <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+                  <span>Catalog &amp; Commissions</span>
+                  {activeTab === 'catalog' && (
+                    <span className="sv-tab-indicator" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
 
-              {isLoading ? (
+              {activeTab === 'catalog' ? (
+                mediatorId ? (
+                  <MediatorCatalogTab
+                    mediatorId={mediatorId}
+                    mediatorName={displayName}
+                    onToast={(msg, tone) => {
+                      setToastTone(tone);
+                      setToast(msg);
+                    }}
+                  />
+                ) : null
+              ) : (
+                <>
+                  {/* Inline Copied Share Banner */}
+                  {shareUrl && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-md border border-line bg-canvas">
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <span className="sv-micro text-ink-secondary">
+                          Public Read-Only Report Link
+                        </span>
+                        <span className="sv-label text-ink truncate">{shareUrl}</span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        leftIcon={<Copy className="w-3.5 h-3.5" />}
+                        onClick={() => void handleCopyShareUrl()}
+                      >
+                        Copy Link
+                      </Button>
+                    </div>
+                  )}
+
+                  {isLoading ? (
                 <div className="flex flex-col gap-4" aria-busy="true">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {[0, 1, 2].map((i) => (
@@ -844,6 +904,8 @@ export function MediatorDetailModal({
                       />
                     </section>
                   )}
+                </>
+              )}
                 </>
               )}
             </motion.div>

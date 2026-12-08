@@ -501,6 +501,52 @@ export interface PublicMediatorReportResponse {
   orders: PublicMediatorOrderRow[];
 }
 
+export interface MediatorCatalogProduct {
+  id: string;
+  name: string;
+  imageUrl: string;
+  sourcePlatform: string;
+  actualPrice: number;
+  offerPrice: number;
+  available: number;
+  status: string;
+  globalVisible: boolean;
+  dealType: string;
+  dealCategory: string;
+  commissionAmount: number;
+  isVisible: boolean;
+}
+
+export interface MediatorCatalogBrand {
+  id: string;
+  name: string;
+  products: MediatorCatalogProduct[];
+}
+
+export interface AdminMediatorCatalogResponse {
+  mediatorId: string;
+  mediatorName: string;
+  brands: MediatorCatalogBrand[];
+}
+
+export interface MediatorCatalogUpdateItem {
+  productId: string;
+  commissionAmount: number;
+  isVisible: boolean;
+}
+
+export interface SaveMediatorCatalogResponse {
+  updatedCount: number;
+  records: Array<{
+    id: string;
+    productId: string;
+    mediatorId: string;
+    commissionAmount: number;
+    isVisible: boolean;
+    updatedAt: string;
+  }>;
+}
+
 export async function fetchAllUsers(): Promise<AdminDirectoryUser[]> {
   if (!getAuthToken()) return [];
   return apiClient<AdminDirectoryUser[]>('/api/users');
@@ -560,6 +606,43 @@ export async function fetchPublicMediatorReport(
       productImageUrl: resolveAssetUrl(row.productImageUrl),
     })),
   };
+}
+
+export async function fetchAdminMediatorCatalog(
+  mediatorId: string,
+): Promise<AdminMediatorCatalogResponse> {
+  const res = await apiClient<AdminMediatorCatalogResponse>(
+    `/api/users/${encodeURIComponent(mediatorId)}/catalog`,
+  );
+  return {
+    ...res,
+    brands: res.brands.map((brand) => ({
+      ...brand,
+      products: brand.products.map((product) => ({
+        ...product,
+        imageUrl: resolveAssetUrl(product.imageUrl),
+      })),
+    })),
+  };
+}
+
+export async function saveAdminMediatorCatalog(
+  mediatorId: string,
+  updates: MediatorCatalogUpdateItem[],
+): Promise<SaveMediatorCatalogResponse> {
+  const result = await apiClient<SaveMediatorCatalogResponse>(
+    `/api/users/${encodeURIComponent(mediatorId)}/catalog`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ updates }),
+    },
+  );
+  void queryClient.invalidateQueries({
+    queryKey: queryKeys.mediatorCatalog(mediatorId),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.commissions });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return result;
 }
 
 export async function fetchMediators(): Promise<MediatorProfile[]> {

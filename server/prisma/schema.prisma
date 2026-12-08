@@ -162,6 +162,7 @@ model ProductMediatorCommission {
   mediatorId       String
   mediator         User     @relation(fields: [mediatorId], references: [id], onDelete: Cascade)
   commissionAmount Float    @default(0.0)
+  isVisible        Boolean  @default(true)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 

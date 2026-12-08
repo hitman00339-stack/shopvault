@@ -641,4 +641,221 @@ router.post(
   },
 );
 
+router.get(
+  '/:mediatorId/catalog',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const mediatorId = String(req.params.mediatorId || '').trim();
+      if (!mediatorId) {
+        res.status(400).json({ error: 'Mediator ID is required.' });
+        return;
+      }
+      const mediator = await prisma.user.findUnique({
+        where: { id: mediatorId },
+        select: { id: true, name: true, role: true },
+      });
+      if (!mediator) {
+        res.status(404).json({ error: 'Mediator not found.' });
+        return;
+      }
+
+      const brands = await prisma.brand.findMany({
+        orderBy: { name: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          products: {
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              name: true,
+              sourcePlatform: true,
+              actualPrice: true,
+              offerPrice: true,
+              available: true,
+              status: true,
+              isVisible: true,
+              dealType: true,
+              dealCategory: true,
+              updatedAt: true,
+              mediatorCommissions: {
+                where: { mediatorId },
+                select: { commissionAmount: true, isVisible: true },
+              },
+            },
+          },
+        },
+      });
+
+      res.json({
+        mediatorId: mediator.id,
+        mediatorName: mediator.name,
+        brands: brands
+          .filter((b) => b.products.length > 0)
+          .map((b) => ({
+            id: b.id,
+            name: b.name,
+            products: b.products.map((p) => {
+              const override = p.mediatorCommissions[0];
+              return {
+                id: p.id,
+                name: p.name,
+                imageUrl: `/api/products/${p.id}/image?v=${p.updatedAt.getTime()}`,
+                sourcePlatform: p.sourcePlatform,
+                actualPrice: p.actualPrice,
+                offerPrice: p.offerPrice,
+                available: p.available,
+                status: p.status,
+                globalVisible: p.isVisible,
+                dealType: p.dealType,
+                dealCategory: p.dealCategory,
+                commissionAmount: override?.commissionAmount ?? 0,
+                isVisible: override?.isVisible ?? true,
+              };
+            }),
+          })),
+      });
+    } catch (err) {
+      console.error('Get mediator catalog error:', err);
+      res.status(500).json({ error: 'Failed to load mediator catalog.' });
+    }
+  },
+);
+
+router.post(
+  '/:mediatorId/catalog',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const mediatorId = String(req.params.mediatorId || '').trim();
+      if (!mediatorId) {
+        res.status(400).json({ error: 'Mediator ID is required.' });
+        return;
+      }
+      const mediator = await prisma.user.findUnique({
+        where: { id: mediatorId },
+        select: { id: true },
+      });
+      if (!mediator) {
+        res.status(404).json({ error: 'Mediator not found.' });
+        return;
+      }
+
+      const rawUpdates: unknown[] | null = Array.isArray(req.body)
+        ? (req.body as unknown[])
+        : req.body &&
+            typeof req.body === 'object' &&
+            Array.isArray((req.body as { updates?: unknown }).updates)
+          ? ((req.body as { updates: unknown[] }).updates)
+          : null;
+
+      if (!rawUpdates) {
+        res.status(400).json({ error: 'updates array is required.' });
+        return;
+      }
+
+      const deduped = new Map<
+        string,
+        { productId: string; commissionAmount: number; isVisible: boolean }
+      >();
+
+      for (const entry of rawUpdates) {
+        if (!entry || typeof entry !== 'object') {
+          res.status(400).json({ error: 'Invalid catalog update entry.' });
+          return;
+        }
+        const item = entry as {
+          productId?: unknown;
+          commissionAmount?: unknown;
+          isVisible?: unknown;
+        };
+        const productId =
+          typeof item.productId === 'string' ? item.productId.trim() : '';
+        if (!productId) {
+          res.status(400).json({ error: 'Each update requires a valid productId.' });
+          return;
+        }
+        const parsedCommission = Number(item.commissionAmount ?? 0);
+        if (!Number.isFinite(parsedCommission) || parsedCommission < 0) {
+          res.status(400).json({
+            error: 'Commission amount must be a non-negative number.',
+          });
+          return;
+        }
+        const isVisible =
+          typeof item.isVisible === 'boolean' ? item.isVisible : true;
+
+        deduped.set(productId, {
+          productId,
+          commissionAmount: Math.round(parsedCommission * 100) / 100,
+          isVisible,
+        });
+      }
+
+      const normalized = Array.from(deduped.values());
+      if (normalized.length === 0) {
+        res.json({ updatedCount: 0, records: [] });
+        return;
+      }
+
+      const existingProducts = await prisma.product.findMany({
+        where: { id: { in: normalized.map((u) => u.productId) } },
+        select: { id: true },
+      });
+      const existingSet = new Set(existingProducts.map((p) => p.id));
+      const validUpdates = normalized.filter((u) => existingSet.has(u.productId));
+
+      if (validUpdates.length === 0) {
+        res.status(400).json({ error: 'No matching products found to update.' });
+        return;
+      }
+
+      const records = await prisma.$transaction(
+        validUpdates.map((item) =>
+          prisma.productMediatorCommission.upsert({
+            where: {
+              productId_mediatorId: {
+                productId: item.productId,
+                mediatorId,
+              },
+            },
+            update: {
+              commissionAmount: item.commissionAmount,
+              isVisible: item.isVisible,
+            },
+            create: {
+              productId: item.productId,
+              mediatorId,
+              commissionAmount: item.commissionAmount,
+              isVisible: item.isVisible,
+            },
+            select: {
+              id: true,
+              productId: true,
+              mediatorId: true,
+              commissionAmount: true,
+              isVisible: true,
+              updatedAt: true,
+            },
+          }),
+        ),
+      );
+
+      res.json({
+        updatedCount: records.length,
+        records: records.map((r) => ({
+          ...r,
+          updatedAt: r.updatedAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      console.error('Update mediator catalog error:', err);
+      res.status(500).json({ error: 'Failed to update mediator catalog.' });
+    }
+  },
+);
+
 export default router;

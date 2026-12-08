@@ -24,6 +24,7 @@ export const queryKeys = {
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,
   mediatorDetails: (id: string) => ['users', 'mediator-details', id] as const,
+  mediatorCatalog: (id: string) => ['users', 'mediator-catalog', id] as const,
   sharedMediatorView: (shareId: string) => ['public', 'mediator', shareId] as const,
   commissions: ['commissions'] as const,
   abandonedCarts: ['orders', 'abandoned'] as const,

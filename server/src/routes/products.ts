@@ -195,25 +195,35 @@ router.get(
         return;
       }
       const products = await prisma.product.findMany({
-        where: { isVisible: true },
+        where: {
+          isVisible: true,
+          mediatorCommissions: {
+            none: {
+              mediatorId: req.user.userId,
+              isVisible: false,
+            },
+          },
+        },
         select: {
           ...PUBLIC_LIST_PRODUCT_SELECT,
           mediatorCommissions: {
             where: { mediatorId: req.user.userId },
-            select: { commissionAmount: true },
+            select: { commissionAmount: true, isVisible: true },
           },
         },
         orderBy: { createdAt: 'desc' },
         take: 30,
       });
       res.json(
-        products.map((p) =>
-          serializeProduct(
-            p,
-            false,
-            p.mediatorCommissions[0]?.commissionAmount ?? 0,
+        products
+          .filter((p) => p.mediatorCommissions[0]?.isVisible !== false)
+          .map((p) =>
+            serializeProduct(
+              p,
+              false,
+              p.mediatorCommissions[0]?.commissionAmount ?? 0,
+            ),
           ),
-        ),
       );
     } catch (err) {
       console.error('Get mediator products error:', err);
