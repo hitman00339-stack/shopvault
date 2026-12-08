@@ -793,6 +793,7 @@ export interface SharedLedgerOrderRow {
   sourcePlatform: string;
   brandName: string;
   customerName: string;
+  reviewerName?: string;
   createdByRole: string;
   mediatorName: string;
   screenshotUrl: string;

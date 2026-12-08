@@ -939,6 +939,11 @@ router.get('/shared/:id', async (req, res: Response): Promise<void> => {
           o.reviewerProfileName ||
           o.user?.name ||
           'Member',
+        reviewerName:
+          o.reviewerProfileName ||
+          o.forUserName ||
+          o.user?.name ||
+          'Member',
         createdByRole: o.createdByRole || 'user',
         mediatorName: o.mediatorName || 'Direct',
         screenshotUrl: o.screenshotUrl,
