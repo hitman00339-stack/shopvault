@@ -1664,16 +1664,18 @@
   position: sticky;
   left: 0;
   top: 0;
-  z-index: 20;
+  z-index: 25;
   background-color: var(--surface);
+  border-right: var(--hairline) solid var(--line);
   box-shadow: var(--elev-1);
 }
 
 .sv-sticky-col-cell {
   position: sticky;
   left: 0;
-  z-index: 5;
+  z-index: 8;
   background-color: var(--surface);
+  border-right: var(--hairline) solid var(--line);
   box-shadow: var(--elev-1);
 }
 
@@ -1826,4 +1828,160 @@
   backdrop-filter: var(--surface-elevated-filter);
   -webkit-backdrop-filter: var(--surface-elevated-filter);
   box-shadow: var(--elev-2);
+}
+
+/* Orders Overhaul: Mobile Cards, 10-Day Wait Progress & Quick Ledger Preview */
+.sv-card.sv-order-mobile-card {
+  padding: var(--space-16);
+  border-radius: var(--r-lg);
+}
+
+.sv-wait-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  min-width: calc(var(--space-64) + var(--space-48));
+}
+
+.sv-wait-progress-track {
+  width: 100%;
+  height: calc(var(--space-4) + var(--hairline) * 2);
+  border-radius: var(--r-full);
+  background-color: var(--neutral-tint);
+  overflow: hidden;
+}
+
+.sv-wait-progress-fill {
+  height: 100%;
+  width: var(--sv-progress, 0%);
+  border-radius: var(--r-full);
+  background-color: var(--info);
+  transition: width var(--dur-page) var(--ease-page);
+}
+
+.sv-wait-progress-fill--done {
+  background-color: var(--success);
+}
+
+.sv-wait-progress-fill--danger {
+  background-color: var(--danger);
+}
+
+.sv-order-proof-mini {
+  width: var(--space-24);
+  height: var(--space-24);
+  border-radius: var(--r-sm);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--canvas);
+  overflow: hidden;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    transform var(--dur-press) var(--ease-press),
+    border-color var(--dur-press) var(--ease-press);
+}
+
+.sv-order-proof-mini img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+@media (hover: hover) {
+  .sv-order-proof-mini:hover {
+    border-color: var(--accent);
+    transform: scale(1.06);
+  }
+}
+
+.sv-order-proof-mini:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring-accent);
+  outline-offset: var(--focus-offset);
+}
+
+.sv-lightbox-img {
+  width: 100%;
+  max-height: calc(var(--space-64) * 8);
+  object-fit: contain;
+  border-radius: var(--r-md);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--canvas);
+  display: block;
+}
+
+.sv-quick-action-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.sv-quick-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap-mobile);
+  min-height: var(--tap-mobile);
+  padding: 0 var(--space-8);
+  border-radius: var(--r-sm);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-press) var(--ease-press),
+    color var(--dur-press) var(--ease-press),
+    border-color var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-quick-action-btn {
+    min-width: var(--space-32);
+    min-height: var(--space-32);
+  }
+}
+
+.sv-quick-action-btn:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring-accent);
+  outline-offset: var(--focus-offset);
+}
+
+.sv-quick-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sv-quick-action-btn--success {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 32%, transparent);
+  background-color: var(--success-tint);
+}
+
+.sv-quick-action-btn--danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  background-color: var(--danger-tint);
+}
+
+@media (hover: hover) {
+  .sv-quick-action-btn:hover:not(:disabled) {
+    color: var(--ink);
+    background-color: var(--canvas);
+  }
+  .sv-quick-action-btn--success:hover:not(:disabled) {
+    color: var(--on-accent);
+    background-color: var(--success);
+  }
+  .sv-quick-action-btn--danger:hover:not(:disabled) {
+    color: var(--on-accent);
+    background-color: var(--danger);
+  }
 }

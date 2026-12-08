@@ -1,7 +1,8 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock, Plus } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { CheckCircle2, Clock, IndianRupee, Layers, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
@@ -28,7 +29,7 @@ import {
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { queryKeys } from '../../lib/queryClient';
-import { formatINR } from '../../lib/utils';
+import { formatINR, getTenDayProgress } from '../../lib/utils';
 
 const SubmitReviewSheet = lazy(() =>
   import('../../components/shop/SubmitReviewSheet').then((m) => ({
@@ -64,6 +65,9 @@ export function MyOrdersPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user: currentMediator } = useAuth();
+  const shouldReduceMotion = useReducedMotion();
+  const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 14 };
+  const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
   const [scope, setScope] = useState<'placed' | 'all'>('placed');
   const [trackingOrder, setTrackingOrder] = useState<OrderSubmission | null>(
@@ -119,6 +123,44 @@ export function MyOrdersPage() {
         (o.createdByRole ?? '').toLowerCase() === 'mediator',
     );
   }, [orders, currentMediator, scope]);
+
+  const mediatorSummary = useMemo(() => {
+    let earnedCommission = 0;
+    let pendingCommission = 0;
+    let completedCount = 0;
+    let inProgressCount = 0;
+
+    for (const row of visibleOrders) {
+      const commission = Number(row.mediatorCommission) || 0;
+      const isPaid =
+        row.mediatorPayoutStatus === 'PAID' ||
+        row.payoutStatus === 'COMMISSION_PAID';
+      const isRejected =
+        row.adminVerificationStatus === 'REJECTED' ||
+        row.refundStatus === 'APPROVED';
+      const isCompleted =
+        isPaid || row.reviewApprovalStatus === 'APPROVED';
+
+      if (isCompleted) {
+        completedCount += 1;
+      } else if (!isRejected) {
+        inProgressCount += 1;
+      }
+
+      if (isPaid) {
+        earnedCommission += commission;
+      } else if (!isRejected) {
+        pendingCommission += commission;
+      }
+    }
+
+    return {
+      earnedCommission,
+      pendingCommission,
+      completedCount,
+      inProgressCount,
+    };
+  }, [visibleOrders]);
 
   const handleConfirmRefund = async () => {
     if (!refundTarget) return;
@@ -187,7 +229,7 @@ export function MyOrdersPage() {
     },
     {
       key: 'commission',
-      header: 'Commission',
+      header: 'Amount & Commission',
       align: 'right',
       render: (row) => {
         const commission = row.mediatorCommission ?? 0;
@@ -195,24 +237,59 @@ export function MyOrdersPage() {
           row.mediatorPayoutStatus === 'PAID' ||
           row.payoutStatus === 'COMMISSION_PAID';
         return (
-          <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
-            <span className="sv-body font-bold text-accent tabular-nums">
-              {formatINR(commission)}
+          <div className="flex flex-col items-end gap-1 whitespace-nowrap">
+            <span className="sv-body font-bold text-ink tabular-nums">
+              {formatINR(row.orderAmount)}
             </span>
-            <Chip tone={isPaid ? 'success' : 'neutral'}>
-              {isPaid ? 'Payout Paid' : 'Payout Pending'}
-            </Chip>
+            <div className="inline-flex items-center justify-end gap-1.5">
+              <span className="sv-body font-bold text-accent tabular-nums">
+                Comm: {formatINR(commission)}
+              </span>
+              <Chip tone={isPaid ? 'success' : 'warning'}>
+                {isPaid ? 'Paid' : 'Pending'}
+              </Chip>
+            </div>
           </div>
         );
       },
     },
     {
       key: 'status',
-      header: 'Status',
+      header: 'Status & 10-Day Wait',
       align: 'left',
       render: (row) => {
         const chip = getCompactStatusChipLabel(row);
-        return <Chip tone={chip.tone}>{chip.label}</Chip>;
+        const progress = getTenDayProgress(row);
+        const isHalted =
+          row.adminVerificationStatus === 'REJECTED' ||
+          row.refundStatus === 'APPROVED';
+        return (
+          <div className="flex flex-col gap-1.5">
+            <Chip tone={chip.tone}>{chip.label}</Chip>
+            {!isHalted && (
+              <div className="sv-wait-progress-wrap">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Day {progress.elapsedDays} of {progress.totalDays}
+                  </span>
+                  <span className="sv-micro text-ink-tertiary tabular-nums">
+                    {progress.percent}%
+                  </span>
+                </div>
+                <div className="sv-wait-progress-track" aria-hidden="true">
+                  <div
+                    className={`sv-wait-progress-fill ${
+                      progress.isComplete ? 'sv-wait-progress-fill--done' : ''
+                    }`.trim()}
+                    style={
+                      { '--sv-progress': `${progress.percent}%` } as CSSProperties
+                    }
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        );
       },
     },
     {
@@ -295,13 +372,97 @@ export function MyOrdersPage() {
           </div>
         </header>
 
+        {/* Top KPI Summary Cards */}
+        <section
+          aria-label="Mediator orders summary"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+        >
+          {[
+            {
+              label: 'Total Orders',
+              value: String(visibleOrders.length),
+              sub: scope === 'placed' ? 'Placed by you' : 'Assigned total',
+              badgeClass: 'sv-kpi-icon-badge--accent',
+              icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="neutral">All</Chip>,
+            },
+            {
+              label: 'In Progress',
+              value: String(mediatorSummary.inProgressCount),
+              sub: 'Active escrow deals',
+              badgeClass: 'sv-kpi-icon-badge--warning',
+              icon: <Clock className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="info">Live</Chip>,
+            },
+            {
+              label: 'Completed',
+              value: String(mediatorSummary.completedCount),
+              sub: 'Approved or paid',
+              badgeClass: 'sv-kpi-icon-badge--success',
+              icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="success">Done</Chip>,
+            },
+            {
+              label: 'Total Commission',
+              value: formatINR(mediatorSummary.earnedCommission),
+              sub: `Pending: ${formatINR(mediatorSummary.pendingCommission)}`,
+              badgeClass: 'sv-kpi-icon-badge--success',
+              icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="success">Paid</Chip>,
+            },
+          ].map((card, idx) => (
+            <motion.div
+              key={card.label}
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.24, delay: shouldReduceMotion ? 0 : idx * 0.06 }}
+              className="flex"
+            >
+              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`sv-kpi-icon-badge ${card.badgeClass}`}>
+                      {card.icon}
+                    </span>
+                    <span className="sv-label text-ink-secondary truncate">
+                      {card.label}
+                    </span>
+                  </div>
+                  <div className="hidden sm:block shrink-0">{card.chip}</div>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="sv-h1 font-bold text-ink tabular-nums">
+                    {card.value}
+                  </span>
+                  <span className="sv-micro text-ink-secondary tabular-nums truncate">
+                    {card.sub}
+                  </span>
+                </div>
+              </Card>
+            </motion.div>
+          ))}
+        </section>
+
         {loading ? (
-          <Card className="p-4 flex flex-col gap-3" aria-busy="true">
-            <Skeleton variant="heading" />
-            <Skeleton variant="text" />
-            <Skeleton variant="text" />
-            <Skeleton variant="text" />
-          </Card>
+          <div
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+            aria-busy="true"
+            aria-label="Loading mediator orders"
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <Card key={idx} className="sv-order-mobile-card flex flex-col gap-3">
+                <div className="flex items-center gap-3">
+                  <Skeleton variant="card" className="w-16 h-16 shrink-0" />
+                  <div className="flex flex-col gap-2 flex-1">
+                    <Skeleton variant="heading" />
+                    <Skeleton variant="text" />
+                  </div>
+                </div>
+                <Skeleton variant="text" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
+          </div>
         ) : ordersError ? (
           <EmptyState
             title="Unable to load orders"
@@ -313,41 +474,55 @@ export function MyOrdersPage() {
           />
         ) : visibleOrders.length === 0 ? (
           <EmptyState
-            title={
-              scope === 'placed'
-                ? 'No orders placed by you yet'
-                : 'No mediator orders found'
-            }
+            title="No orders yet. Time to grab your first deal!"
             description="Browse active deals with guaranteed mediator commissions to place your first order."
             action={{
-              label: 'Place New Order',
+              label: 'Browse Deals',
               onClick: () => navigate('/mediator/shop'),
             }}
           />
         ) : (
           <>
-            <Table
-              ariaLabel="Mediator order history and tracking"
-              columns={columns}
-              rows={visibleOrders}
-              keyExtractor={(row) => row.id}
-              onRowClick={(row) => setTrackingOrder(row)}
-            />
+            <motion.div
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.24 }}
+            >
+              <Table
+                ariaLabel="Mediator order history and tracking"
+                columns={columns}
+                rows={visibleOrders}
+                keyExtractor={(row) => row.id}
+                onRowClick={(row) => setTrackingOrder(row)}
+              />
+            </motion.div>
 
             <div className="sv-mobile-cards">
-              {visibleOrders.map((row) => {
+              {visibleOrders.map((row, idx) => {
                 const prod = productById[row.productId];
                 const escrow = deriveEscrowOrderState(row);
+                const progress = getTenDayProgress(row);
                 const chip = getCompactStatusChipLabel(row);
                 const isPaid =
                   row.mediatorPayoutStatus === 'PAID' ||
                   row.payoutStatus === 'COMMISSION_PAID';
+                const isHalted =
+                  row.adminVerificationStatus === 'REJECTED' ||
+                  row.refundStatus === 'APPROVED';
 
                 return (
-                  <Card key={row.id} className="flex flex-col gap-3 p-3">
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="sv-ledger-thumb shrink-0">
+                  <motion.div
+                    key={row.id}
+                    initial={fadeUpInitial}
+                    animate={fadeUpAnimate}
+                    transition={{
+                      duration: 0.24,
+                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.05,
+                    }}
+                  >
+                    <Card className="sv-order-mobile-card flex flex-col gap-3.5">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="sv-order-thumb shrink-0">
                           <img
                             src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
                             alt={prod?.name ?? 'Product'}
@@ -355,52 +530,92 @@ export function MyOrdersPage() {
                             decoding="async"
                           />
                         </div>
-                        <div className="flex flex-col min-w-0">
-                          <span className="sv-body font-semibold text-ink truncate">
+                        <div className="flex flex-col gap-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip tone={chip.tone}>{chip.label}</Chip>
+                            <Chip tone={isPaid ? 'success' : 'warning'}>
+                              {isPaid ? 'Payout Paid' : 'Payout Pending'}
+                            </Chip>
+                          </div>
+                          <h2 className="sv-body font-semibold text-ink m-0">
                             {prod?.name ?? 'Shop Product'}
-                          </span>
+                          </h2>
                           <span className="sv-micro text-ink-secondary tabular-nums">
                             #{row.orderId || row.id.slice(-6)} · {row.orderDate}
                           </span>
                         </div>
                       </div>
 
-                      <span className="sv-body font-bold text-accent tabular-nums shrink-0">
-                        {formatINR(row.mediatorCommission ?? 0)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Chip tone={chip.tone}>{chip.label}</Chip>
-                        <Chip tone={isPaid ? 'success' : 'neutral'}>
-                          {isPaid ? 'Payout Paid' : 'Payout Pending'}
-                        </Chip>
+                      <div className="grid grid-cols-2 gap-3 p-3 rounded-md bg-canvas border border-line">
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="sv-micro text-ink-secondary">
+                            Order Amount
+                          </span>
+                          <span className="sv-h2 font-bold text-ink tabular-nums">
+                            {formatINR(row.orderAmount)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-end gap-0.5 min-w-0">
+                          <span className="sv-micro text-ink-secondary">
+                            Commission
+                          </span>
+                          <span className="sv-h2 font-bold text-accent tabular-nums">
+                            {formatINR(row.mediatorCommission ?? 0)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap gap-2">
-                      {escrow.canSubmitReview && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          fullWidth
-                          onClick={() => setReviewTarget(row)}
-                        >
-                          Submit Review
-                        </Button>
+                      {!isHalted && (
+                        <div className="sv-wait-progress-wrap">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              10-Day Wait · Day {progress.elapsedDays} of{' '}
+                              {progress.totalDays}
+                            </span>
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              {progress.percent}%
+                            </span>
+                          </div>
+                          <div className="sv-wait-progress-track" aria-hidden="true">
+                            <div
+                              className={`sv-wait-progress-fill ${
+                                progress.isComplete
+                                  ? 'sv-wait-progress-fill--done'
+                                  : ''
+                              }`.trim()}
+                              style={
+                                {
+                                  '--sv-progress': `${progress.percent}%`,
+                                } as CSSProperties
+                              }
+                            />
+                          </div>
+                        </div>
                       )}
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        fullWidth
-                        leftIcon={<Clock className="w-4 h-4" aria-hidden="true" />}
-                        onClick={() => setTrackingOrder(row)}
-                      >
-                        Track Order
-                      </Button>
-                    </div>
-                  </Card>
+
+                      <div className="flex flex-col gap-2">
+                        {escrow.canSubmitReview && (
+                          <Button
+                            variant="secondary"
+                            size="md"
+                            fullWidth
+                            onClick={() => setReviewTarget(row)}
+                          >
+                            Submit Review
+                          </Button>
+                        )}
+                        <Button
+                          variant="primary"
+                          size="md"
+                          fullWidth
+                          leftIcon={<Clock className="w-4 h-4" aria-hidden="true" />}
+                          onClick={() => setTrackingOrder(row)}
+                        >
+                          Track Order
+                        </Button>
+                      </div>
+                    </Card>
+                  </motion.div>
                 );
               })}
             </div>

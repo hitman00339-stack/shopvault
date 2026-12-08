@@ -208,6 +208,59 @@ export function getReviewCountdownInfo(order: {
   };
 }
 
+export interface TenDayProgress {
+  elapsedDays: number;
+  totalDays: number;
+  waitDaysRemaining: number;
+  percent: number;
+  isComplete: boolean;
+}
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const TEN_DAY_WINDOW_MS = 10 * ONE_DAY_MS;
+
+/**
+ * Calculates elapsed progress (Day 0–10 and 0–100%) across the 10-day escrow wait.
+ */
+export function getTenDayProgress(
+  order: {
+    orderDate?: string;
+    submittedAt: string;
+  },
+  nowMs: number = Date.now(),
+): TenDayProgress {
+  const parsedOrderDate = order.orderDate
+    ? new Date(`${order.orderDate.slice(0, 10)}T00:00:00`).getTime()
+    : NaN;
+  const fallbackMs = new Date(order.submittedAt).getTime();
+  const baseMs = Number.isFinite(parsedOrderDate)
+    ? parsedOrderDate
+    : Number.isFinite(fallbackMs)
+      ? fallbackMs
+      : nowMs;
+
+  const elapsedMs = Math.max(0, nowMs - baseMs);
+  const unlockMs = baseMs + TEN_DAY_WINDOW_MS;
+  const isComplete = elapsedMs >= TEN_DAY_WINDOW_MS;
+  const waitDaysRemaining = isComplete
+    ? 0
+    : Math.max(1, Math.ceil((unlockMs - nowMs) / ONE_DAY_MS));
+  const elapsedDays = isComplete
+    ? 10
+    : Math.min(9, Math.max(0, Math.floor(elapsedMs / ONE_DAY_MS)));
+  const percent = isComplete
+    ? 100
+    : Math.min(99, Math.max(0, Math.round((elapsedMs / TEN_DAY_WINDOW_MS) * 100)));
+
+  return {
+    elapsedDays,
+    totalDays: 10,
+    waitDaysRemaining,
+    percent,
+    isComplete,
+  };
+}
+
 export const formatSubmittedAt = (dateString?: string): string => {
   if (!dateString) return '—';
   const parsed = new Date(dateString);

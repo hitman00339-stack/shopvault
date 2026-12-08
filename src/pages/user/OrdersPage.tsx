@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
-import { CheckCircle2, Clock, IndianRupee, Wallet } from 'lucide-react';
+import { CheckCircle2, Clock, IndianRupee, Layers } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
   BottomSheet,
   Button,
@@ -35,7 +36,7 @@ import {
   OrderTrackingSearchBar,
   OrderTrackingSheet,
 } from '../../components/shop/OrderTrackingSheet';
-import { calculateOrderFinances } from '../../lib/utils';
+import { calculateOrderFinances, getTenDayProgress } from '../../lib/utils';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -85,6 +86,7 @@ export function OrdersPage() {
   const [reviewTarget, setReviewTarget] = useState<OrderSubmission | null>(null);
   const [refundTarget, setRefundTarget] = useState<OrderSubmission | null>(null);
   const [previewOrder, setPreviewOrder] = useState<OrderSubmission | null>(null);
+  const [trackingOrder, setTrackingOrder] = useState<OrderSubmission | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [trackingResult, setTrackingResult] =
     useState<OrderTrackingResponse | null>(null);
@@ -109,6 +111,8 @@ export function OrdersPage() {
     let totalEarned = 0;
     let pendingPayouts = 0;
     let paidCount = 0;
+    let completedCount = 0;
+    let inProgressCount = 0;
 
     for (const order of orders) {
       const product =
@@ -120,21 +124,38 @@ export function OrdersPage() {
       const userPayout = calculateOrderFinances(
         order,
         product,
-        order.mediatorCommission ?? 0,
+        0,
       ).userPayout;
       const isPaid =
         order.userPayoutStatus === 'PAID' ||
         order.payoutStatus === 'PAID_TO_USER';
+      const isRejected =
+        order.adminVerificationStatus === 'REJECTED' ||
+        order.refundStatus === 'APPROVED';
+      const isCompleted =
+        isPaid || order.reviewApprovalStatus === 'APPROVED';
+
+      if (isCompleted) {
+        completedCount += 1;
+      } else if (!isRejected) {
+        inProgressCount += 1;
+      }
 
       if (isPaid) {
         totalEarned += userPayout;
         paidCount += 1;
-      } else {
+      } else if (!isRejected) {
         pendingPayouts += userPayout;
       }
     }
 
-    return { totalEarned, pendingPayouts, paidCount };
+    return {
+      totalEarned,
+      pendingPayouts,
+      paidCount,
+      completedCount,
+      inProgressCount,
+    };
   }, [orders, productById]);
 
   const handleConfirmRefund = async () => {
@@ -234,54 +255,67 @@ export function OrdersPage() {
     },
     {
       key: 'countdown',
-      header: 'WINDOW',
+      header: 'ESCROW & 10-DAY WAIT',
       align: 'left',
       render: (order) => {
         const escrow = deriveEscrowOrderState(order, nowMs);
-        if (escrow.code === 'WAIT_10_DAYS') {
-          return (
-            <span className="sv-label text-ink-secondary tabular-nums">
-              {escrow.waitDaysRemaining}d until review unlocks
-            </span>
-          );
-        }
+        const progress = getTenDayProgress(order, nowMs);
         const isPast = new Date(order.deadline).getTime() <= nowMs;
         const isDeadlineMissed =
           order.mediatorVerification.status === 'pending' && isPast;
-        if (isDeadlineMissed) {
-          return <Chip tone="danger">Deadline Passed</Chip>;
-        }
-        if (order.mediatorVerification.status !== 'pending') {
-          return (
-            <span className="sv-label text-ink-secondary">
-              Submitted{' '}
-              {new Date(order.submittedAt).toLocaleDateString('en-GB', {
-                day: '2-digit',
-                month: 'short',
-              })}
-            </span>
-          );
-        }
+        const isHalted =
+          order.adminVerificationStatus === 'REJECTED' ||
+          order.refundStatus === 'APPROVED';
+        const showProgress =
+          !isHalted &&
+          (escrow.code === 'WAIT_10_DAYS' ||
+            escrow.code === 'AWAITING_ADMIN' ||
+            escrow.code === 'PENDING_REVIEW');
+
         return (
-          <span className="sv-label text-warning inline-flex items-center gap-2 tabular-nums">
-            <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{formatTickingCountdown(order.deadline, nowMs)}</span>
-          </span>
+          <div className="flex flex-col gap-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Chip tone={escrow.tone}>{escrow.label}</Chip>
+              {isDeadlineMissed && <Chip tone="danger">Deadline Passed</Chip>}
+            </div>
+
+            {showProgress && (
+              <div className="sv-wait-progress-wrap">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Day {progress.elapsedDays} of {progress.totalDays}
+                  </span>
+                  <span className="sv-micro text-ink-tertiary tabular-nums">
+                    {progress.percent}%
+                  </span>
+                </div>
+                <div className="sv-wait-progress-track" aria-hidden="true">
+                  <div
+                    className={`sv-wait-progress-fill ${
+                      progress.isComplete ? 'sv-wait-progress-fill--done' : ''
+                    }`.trim()}
+                    style={
+                      { '--sv-progress': `${progress.percent}%` } as CSSProperties
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {order.mediatorVerification.status === 'pending' &&
+              !isDeadlineMissed && (
+                <span className="sv-micro text-warning inline-flex items-center gap-1 tabular-nums">
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{formatTickingCountdown(order.deadline, nowMs)}</span>
+                </span>
+              )}
+          </div>
         );
       },
     },
     {
-      key: 'verification',
-      header: 'ESCROW STATE',
-      align: 'left',
-      render: (order) => {
-        const escrow = deriveEscrowOrderState(order, nowMs);
-        return <Chip tone={escrow.tone}>{escrow.label}</Chip>;
-      },
-    },
-    {
       key: 'amount',
-      header: 'PAYOUT & AMOUNT',
+      header: 'AMOUNT & PAYOUT',
       align: 'right',
       render: (order) => {
         const product =
@@ -293,18 +327,18 @@ export function OrdersPage() {
         const payoutAmount = calculateOrderFinances(
           order,
           product,
-          order.mediatorCommission ?? 0,
+          0,
         ).userPayout;
         const isPaid =
           order.userPayoutStatus === 'PAID' ||
           order.payoutStatus === 'PAID_TO_USER';
         return (
           <div className="flex flex-col items-end gap-1">
-            <span className="sv-label text-ink-secondary tabular-nums whitespace-nowrap">
-              Order Amount: {formatINR(order.orderAmount)}
+            <span className="sv-body font-bold text-ink tabular-nums whitespace-nowrap">
+              {formatINR(order.orderAmount)}
             </span>
             <span className="sv-body font-bold text-accent tabular-nums whitespace-nowrap">
-              Your Payout: {formatINR(payoutAmount)}
+              Payout: {formatINR(payoutAmount)}
             </span>
             <Chip tone={isPaid ? 'success' : 'warning'}>
               {isPaid ? 'Payout Received' : 'Payout Pending'}
@@ -325,10 +359,13 @@ export function OrdersPage() {
           order.mediatorVerification.status === 'pending' && isPast;
 
         return (
-          <div className="inline-flex items-center justify-end gap-2">
+          <div
+            className="inline-flex items-center justify-end gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
             {escrow.canSubmitReview && (
               <Button
-                variant="primary"
+                variant="secondary"
                 size="sm"
                 onClick={() => setReviewTarget(order)}
               >
@@ -353,11 +390,14 @@ export function OrdersPage() {
                 Reopen
               </Button>
             )}
-            {!escrow.canSubmitReview &&
-              !escrow.canRequestRefund &&
-              !(isDeadlineMissed && product) && (
-                <span className="sv-micro text-ink-tertiary">—</span>
-              )}
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Clock className="w-3.5 h-3.5" aria-hidden="true" />}
+              onClick={() => setTrackingOrder(order)}
+            >
+              Track Order
+            </Button>
           </div>
         );
       },
@@ -381,40 +421,51 @@ export function OrdersPage() {
 
         {/* Financial Summary Cards */}
         <section
-          aria-label="User payout summary"
-          className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          aria-label="User orders and payout summary"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
         >
           {[
             {
-              label: 'Total Earned (₹)',
+              label: 'Total Orders',
+              value: String(orders.length),
+              sub: `${payoutSummary.paidCount} settled`,
+              badgeClass: 'sv-kpi-icon-badge--accent',
+              icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="neutral">All</Chip>,
+            },
+            {
+              label: 'In Progress',
+              value: String(payoutSummary.inProgressCount),
+              sub: 'Active escrow window',
+              badgeClass: 'sv-kpi-icon-badge--warning',
+              icon: <Clock className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="info">Tracking</Chip>,
+            },
+            {
+              label: 'Completed',
+              value: String(payoutSummary.completedCount),
+              sub: `${payoutSummary.paidCount} paid out`,
+              badgeClass: 'sv-kpi-icon-badge--success',
+              icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+              chip: <Chip tone="success">Done</Chip>,
+            },
+            {
+              label: 'Total Payout',
               value: formatINR(payoutSummary.totalEarned),
+              sub: `Pending: ${formatINR(payoutSummary.pendingPayouts)}`,
               badgeClass: 'sv-kpi-icon-badge--success',
               icon: <IndianRupee className="w-4 h-4" aria-hidden="true" />,
-              chip: <Chip tone="success">Received</Chip>,
-            },
-            {
-              label: 'Pending Payouts (₹)',
-              value: formatINR(payoutSummary.pendingPayouts),
-              badgeClass: 'sv-kpi-icon-badge--warning',
-              icon: <Wallet className="w-4 h-4" aria-hidden="true" />,
-              chip: <Chip tone="warning">Pending</Chip>,
-            },
-            {
-              label: 'Settled Orders',
-              value: `${payoutSummary.paidCount} / ${orders.length}`,
-              badgeClass: 'sv-kpi-icon-badge--accent',
-              icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
-              chip: <Chip tone="neutral">Escrow</Chip>,
+              chip: <Chip tone="success">Earned</Chip>,
             },
           ].map((card, idx) => (
             <motion.div
               key={card.label}
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
-              transition={{ duration: 0.28, delay: idx * 0.08 }}
+              transition={{ duration: 0.26, delay: shouldReduceMotion ? 0 : idx * 0.06 }}
               className="flex"
             >
-              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-3">
+              <Card className="w-full sv-kpi-card sv-glass flex flex-col justify-between gap-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`sv-kpi-icon-badge ${card.badgeClass}`}>
@@ -424,11 +475,16 @@ export function OrdersPage() {
                       {card.label}
                     </span>
                   </div>
-                  {card.chip}
+                  <div className="hidden sm:block shrink-0">{card.chip}</div>
                 </div>
-                <span className="sv-h1 font-bold text-ink tabular-nums">
-                  {card.value}
-                </span>
+                <div className="flex flex-col gap-0.5">
+                  <span className="sv-h1 font-bold text-ink tabular-nums">
+                    {card.value}
+                  </span>
+                  <span className="sv-micro text-ink-secondary tabular-nums truncate">
+                    {card.sub}
+                  </span>
+                </div>
               </Card>
             </motion.div>
           ))}
@@ -441,8 +497,14 @@ export function OrdersPage() {
             aria-label="Loading orders"
           >
             {[0, 1, 2, 3].map((idx) => (
-              <Card key={idx} className="flex flex-col gap-3">
-                <Skeleton variant="heading" />
+              <Card key={idx} className="sv-order-mobile-card flex flex-col gap-3">
+                <div className="flex items-center gap-3">
+                  <Skeleton variant="card" className="w-16 h-16 shrink-0" />
+                  <div className="flex flex-col gap-2 flex-1">
+                    <Skeleton variant="heading" />
+                    <Skeleton variant="text" />
+                  </div>
+                </div>
                 <Skeleton variant="text" />
                 <Skeleton variant="pill" />
               </Card>
@@ -450,150 +512,209 @@ export function OrdersPage() {
           </div>
         ) : orders.length === 0 ? (
           <EmptyState
-            title="No orders submitted yet"
+            title="No orders yet. Time to grab your first deal!"
             description="Orders you submit through Buy Now within the 20-hour window will appear here."
             action={{
-              label: 'Browse deals',
+              label: 'Browse Deals',
               onClick: () => navigate('/user/discover'),
             }}
           />
         ) : (
           <>
-            <Table
-              ariaLabel="Order submissions"
-              columns={columns}
-              rows={orders}
-              keyExtractor={(order) => order.id}
-            />
+            <motion.div
+              initial={fadeUpInitial}
+              animate={fadeUpAnimate}
+              transition={{ duration: 0.26 }}
+            >
+              <Table
+                ariaLabel="Order submissions"
+                columns={columns}
+                rows={orders}
+                keyExtractor={(order) => order.id}
+                onRowClick={(order) => setTrackingOrder(order)}
+              />
+            </motion.div>
 
             <div className="sv-mobile-cards">
-              {orders.map((order) => {
+              {orders.map((order, idx) => {
                 const product = productById[order.productId];
                 const escrow = deriveEscrowOrderState(order, nowMs);
+                const progress = getTenDayProgress(order, nowMs);
                 const isPast = new Date(order.deadline).getTime() <= nowMs;
                 const isDeadlineMissed =
                   order.mediatorVerification.status === 'pending' && isPast;
+                const isPaid =
+                  order.userPayoutStatus === 'PAID' ||
+                  order.payoutStatus === 'PAID_TO_USER';
+                const userPayout = calculateOrderFinances(
+                  order,
+                  product ??
+                    order.product ??
+                    (order.offerPrice !== undefined
+                      ? { offerPrice: order.offerPrice }
+                      : undefined),
+                  0,
+                ).userPayout;
+                const isHalted =
+                  order.adminVerificationStatus === 'REJECTED' ||
+                  order.refundStatus === 'APPROVED';
 
                 return (
-                  <Card key={order.id} className="flex flex-col gap-4">
-                    <div className="flex items-start gap-3 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewOrder(order)}
-                        aria-label={`Inspect screenshot for order ${order.orderId || order.id}`}
-                        className="sv-order-thumb p-0 border-0 cursor-pointer"
-                      >
-                        <img
-                          src={order.finalReviewScreenshotUrl || order.screenshotUrl}
-                          alt={`Order ${order.orderId || order.id} screenshot`}
-                          loading="lazy"
-                          decoding="async"
-                        />
-                      </button>
-
-                      <div className="flex flex-col gap-1 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Chip tone={escrow.tone}>{escrow.label}</Chip>
-                          <Chip tone="neutral">
-                            {order.dealType === 'rating' ? 'Rating' : 'Review'}
-                          </Chip>
-                          {isDeadlineMissed && (
-                            <Chip tone="danger">Deadline Passed</Chip>
-                          )}
+                  <motion.div
+                    key={order.id}
+                    initial={fadeUpInitial}
+                    animate={fadeUpAnimate}
+                    transition={{
+                      duration: 0.24,
+                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.05,
+                    }}
+                  >
+                    <Card className="sv-order-mobile-card flex flex-col gap-3.5">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="sv-order-thumb shrink-0">
+                          <img
+                            src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
+                            alt={product?.name ?? 'Ordered product'}
+                            loading="lazy"
+                            decoding="async"
+                          />
                         </div>
-                        <h2 className="sv-h2 text-ink">
-                          {product?.name ?? 'Shop Product'}
-                        </h2>
-                        <span className="sv-label text-ink-secondary">
-                          Order #{order.orderId || order.id.slice(-6)} · Mediator:{' '}
-                          {order.mediatorName}
-                        </span>
-                        {escrow.code === 'WAIT_10_DAYS' && (
+
+                        <div className="flex flex-col gap-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Chip tone={escrow.tone}>{escrow.label}</Chip>
+                            <Chip tone="neutral">
+                              {order.dealType === 'rating' ? 'Rating' : 'Review'}
+                            </Chip>
+                            {isDeadlineMissed && (
+                              <Chip tone="danger">Deadline Passed</Chip>
+                            )}
+                          </div>
+                          <h2 className="sv-body font-semibold text-ink m-0">
+                            {product?.name ?? 'Shop Product'}
+                          </h2>
+                          <span className="sv-micro text-ink-secondary tabular-nums">
+                            Order #{order.orderId || order.id.slice(-6)} ·{' '}
+                            {order.orderDate} · Mediator: {order.mediatorName}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 p-3 rounded-md bg-canvas border border-line">
+                        <div className="flex flex-col gap-0.5 min-w-0">
                           <span className="sv-micro text-ink-secondary">
-                            {escrow.waitDaysRemaining} days remaining before review submission
+                            Order Amount
+                          </span>
+                          <span className="sv-h2 font-bold text-ink tabular-nums">
+                            {formatINR(order.orderAmount)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-end gap-0.5 min-w-0">
+                          <span className="sv-micro text-ink-secondary">
+                            Your Payout
+                          </span>
+                          <span className="sv-h2 font-bold text-accent tabular-nums">
+                            {formatINR(userPayout)}
+                          </span>
+                          <Chip tone={isPaid ? 'success' : 'warning'}>
+                            {isPaid ? 'Payout Received' : 'Payout Pending'}
+                          </Chip>
+                        </div>
+                      </div>
+
+                      {!isHalted && (
+                        <div className="sv-wait-progress-wrap">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              10-Day Wait · Day {progress.elapsedDays} of{' '}
+                              {progress.totalDays}
+                            </span>
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              {progress.percent}%
+                            </span>
+                          </div>
+                          <div className="sv-wait-progress-track" aria-hidden="true">
+                            <div
+                              className={`sv-wait-progress-fill ${
+                                progress.isComplete
+                                  ? 'sv-wait-progress-fill--done'
+                                  : ''
+                              }`.trim()}
+                              style={
+                                {
+                                  '--sv-progress': `${progress.percent}%`,
+                                } as CSSProperties
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {order.mediatorVerification.status === 'pending' &&
+                        !isDeadlineMissed && (
+                          <span className="sv-micro text-warning inline-flex items-center gap-1 tabular-nums">
+                            <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              {formatTickingCountdown(order.deadline, nowMs)}
+                            </span>
                           </span>
                         )}
-                        {order.mediatorVerification.status === 'pending' &&
-                          !isDeadlineMissed && (
-                            <span className="sv-label text-warning inline-flex items-center gap-1 pt-1 tabular-nums">
-                              <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                              <span>
-                                {formatTickingCountdown(order.deadline, nowMs)}
-                              </span>
-                            </span>
-                          )}
-                      </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
-                      <div className="flex flex-col gap-1">
-                        <span className="sv-label text-ink-secondary tabular-nums">
-                          Order Amount: {formatINR(order.orderAmount)}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="sv-h2 font-bold text-accent tabular-nums">
-                            Your Payout:{' '}
-                            {formatINR(
-                              calculateOrderFinances(
-                                order,
-                                product ??
-                                  order.product ??
-                                  (order.offerPrice !== undefined
-                                    ? { offerPrice: order.offerPrice }
-                                    : undefined),
-                                order.mediatorCommission ?? 0,
-                              ).userPayout,
-                            )}
-                          </span>
-                          <Chip
-                            tone={
-                              order.userPayoutStatus === 'PAID' ||
-                              order.payoutStatus === 'PAID_TO_USER'
-                                ? 'success'
-                                : 'warning'
-                            }
-                          >
-                            {order.userPayoutStatus === 'PAID' ||
-                            order.payoutStatus === 'PAID_TO_USER'
-                              ? 'Payout Received'
-                              : 'Payout Pending'}
-                          </Chip>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {escrow.canSubmitReview && (
+                      <div className="flex flex-col gap-2 pt-1">
+                        <div className="flex flex-wrap gap-2">
                           <Button
                             variant="primary"
-                            size="sm"
-                            onClick={() => setReviewTarget(order)}
+                            size="md"
+                            fullWidth
+                            leftIcon={<Clock className="w-4 h-4" aria-hidden="true" />}
+                            onClick={() => setTrackingOrder(order)}
                           >
-                            Submit Review
+                            Track Order
                           </Button>
-                        )}
-                        {escrow.canRequestRefund && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setRefundTarget(order)}
-                          >
-                            Request Refund
-                          </Button>
-                        )}
-                        {isDeadlineMissed && product && !escrow.canSubmitReview && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() =>
-                              setReopenTarget({ orderId: order.id, product })
-                            }
-                          >
-                            Reopen
-                          </Button>
-                        )}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {order.screenshotUrl && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setPreviewOrder(order)}
+                            >
+                              View Proof
+                            </Button>
+                          )}
+                          {escrow.canSubmitReview && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setReviewTarget(order)}
+                            >
+                              Submit Review
+                            </Button>
+                          )}
+                          {escrow.canRequestRefund && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setRefundTarget(order)}
+                            >
+                              Request Refund
+                            </Button>
+                          )}
+                          {isDeadlineMissed && product && !escrow.canSubmitReview && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                setReopenTarget({ orderId: order.id, product })
+                              }
+                            >
+                              Reopen
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </Card>
+                    </Card>
+                  </motion.div>
                 );
               })}
             </div>
@@ -720,6 +841,15 @@ export function OrdersPage() {
       <OrderTrackingSheet
         tracking={trackingResult}
         onClose={() => setTrackingResult(null)}
+      />
+
+      {/* Vertical Timeline Modal strictly scoped to viewerRole="user" */}
+      <DealDetailModal
+        open={Boolean(trackingOrder)}
+        onClose={() => setTrackingOrder(null)}
+        order={trackingOrder}
+        product={trackingOrder ? productById[trackingOrder.productId] : undefined}
+        viewerRole="user"
       />
 
       <Toast

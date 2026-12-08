@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  CheckCircle2,
   Clock,
   ExternalLink,
   Eye,
@@ -11,10 +13,13 @@ import {
   Search,
   Share2,
   ShieldAlert,
+  ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
+  BottomSheet,
   Button,
   Card,
   Chip,
@@ -50,6 +55,7 @@ import {
   formatINR,
   formatSubmittedAt,
   getReviewCountdownInfo,
+  getTenDayProgress,
 } from '../../lib/utils';
 
 type LedgerFilter = 'All' | DealStatus;
@@ -143,6 +149,7 @@ function toLocalYmd(isoOrDate?: string): string {
 }
 
 export function AdminDealsPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
   const [selectedBrandId, setSelectedBrandId] = useState('');
@@ -197,7 +204,11 @@ export function AdminDealsPage() {
     ordersLoading || productsLoading || brandsLoading || mediatorsLoading;
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [lightboxOrder, setLightboxOrder] = useState<OrderSubmission | null>(
+    null,
+  );
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [busyRowKey, setBusyRowKey] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
@@ -439,6 +450,9 @@ export function AdminDealsPage() {
       }),
     onMutate: async ({ order, decision }) => {
       setBusyAction(decision === 'VERIFIED' ? 'verify' : 'reject-order');
+      setBusyRowKey(
+        `${order.id}:${decision === 'VERIFIED' ? 'verify' : 'reject-order'}`,
+      );
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
       const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
         ordersQueryKey,
@@ -471,6 +485,7 @@ export function AdminDealsPage() {
     },
     onSettled: () => {
       setBusyAction(null);
+      setBusyRowKey(null);
     },
   });
 
@@ -484,6 +499,9 @@ export function AdminDealsPage() {
     }) => approveOrderReview(order.id, decision),
     onMutate: async ({ order, decision }) => {
       setBusyAction(decision === 'APPROVED' ? 'approve-review' : 'reject-review');
+      setBusyRowKey(
+        `${order.id}:${decision === 'APPROVED' ? 'approve-review' : 'reject-review'}`,
+      );
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
       const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
         ordersQueryKey,
@@ -514,6 +532,7 @@ export function AdminDealsPage() {
     },
     onSettled: () => {
       setBusyAction(null);
+      setBusyRowKey(null);
     },
   });
 
@@ -894,6 +913,17 @@ export function AdminDealsPage() {
                 </div>
               ))}
             </div>
+          ) : orders.length === 0 ? (
+            <div className="sv-ledger-list items-center justify-center p-6">
+              <EmptyState
+                title="No orders yet. Time to grab your first deal!"
+                description="Orders submitted by users and mediators will appear here in the deals ledger."
+                action={{
+                  label: 'Browse Deals',
+                  onClick: () => navigate('/admin/products'),
+                }}
+              />
+            </div>
           ) : filteredRows.length === 0 ? (
             <div className="sv-ledger-list items-center justify-center p-6">
               <EmptyState
@@ -970,6 +1000,14 @@ export function AdminDealsPage() {
                     const isCommissionPaid =
                       order.mediatorPayoutStatus === 'PAID' ||
                       order.payoutStatus === 'COMMISSION_PAID';
+                    const waitProgress = getTenDayProgress(order);
+                    const adminStatus = order.adminVerificationStatus ?? 'PENDING';
+                    const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
+                    const showWaitProgress =
+                      !order.finalReviewScreenshotUrl &&
+                      adminStatus !== 'REJECTED' &&
+                      order.refundStatus !== 'APPROVED';
+                    const rowBusy = busyRowKey?.startsWith(`${order.id}:`);
 
                     return (
                       <tr
@@ -1011,7 +1049,28 @@ export function AdminDealsPage() {
                         </td>
 
                         <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
-                          #{reference}
+                          <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                            <span>#{reference}</span>
+                            {order.screenshotUrl && (
+                              <button
+                                type="button"
+                                className="sv-order-proof-mini"
+                                aria-label={`Preview screenshot for order #${reference}`}
+                                title="Preview order screenshot"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLightboxOrder(order);
+                                }}
+                              >
+                                <img
+                                  src={order.screenshotUrl}
+                                  alt={`#${reference} preview`}
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              </button>
+                            )}
+                          </div>
                         </td>
 
                         <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
@@ -1066,27 +1125,55 @@ export function AdminDealsPage() {
                         </td>
 
                         <td className="text-left whitespace-nowrap">
-                          <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
-                            <Chip tone={escrow.tone}>{stateLabel}</Chip>
-                            {!order.finalReviewScreenshotUrl &&
-                              order.adminVerificationStatus !== 'REJECTED' &&
-                              order.refundStatus !== 'APPROVED' && (
+                          <div className="flex flex-col gap-1.5 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
+                              <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                              {showWaitProgress && (
                                 <Chip tone={reviewCountdown.tone}>
-                                  {reviewCountdown.label}
+                                  Day {waitProgress.elapsedDays} of{' '}
+                                  {waitProgress.totalDays}
                                 </Chip>
                               )}
+                            </div>
+                            {showWaitProgress && (
+                              <div className="sv-wait-progress-wrap">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="sv-micro text-ink-secondary whitespace-nowrap">
+                                    {reviewCountdown.label}
+                                  </span>
+                                  <span className="sv-micro text-ink-tertiary tabular-nums whitespace-nowrap">
+                                    {waitProgress.percent}%
+                                  </span>
+                                </div>
+                                <div className="sv-wait-progress-track" aria-hidden="true">
+                                  <div
+                                    className={`sv-wait-progress-fill ${
+                                      waitProgress.isComplete
+                                        ? 'sv-wait-progress-fill--done'
+                                        : ''
+                                    }`.trim()}
+                                    style={
+                                      {
+                                        '--sv-progress': `${waitProgress.percent}%`,
+                                      } as CSSProperties
+                                    }
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </td>
 
                         <td className="text-left whitespace-nowrap">
                           {order.screenshotUrl ? (
-                            <a
-                              href={order.screenshotUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="sv-proof-thumb-link whitespace-nowrap"
-                              aria-label={`View order proof for #${reference}`}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxOrder(order);
+                              }}
+                              className="sv-proof-thumb-link whitespace-nowrap bg-transparent border-0 p-0 cursor-pointer"
+                              aria-label={`Open screenshot preview for #${reference}`}
                             >
                               <img
                                 src={order.screenshotUrl}
@@ -1094,12 +1181,12 @@ export function AdminDealsPage() {
                                 loading="lazy"
                                 decoding="async"
                               />
-                              <span>View</span>
+                              <span>Preview</span>
                               <ExternalLink
                                 className="w-3.5 h-3.5 shrink-0"
                                 aria-hidden="true"
                               />
-                            </a>
+                            </button>
                           ) : (
                             <Chip tone="neutral">No proof</Chip>
                           )}
@@ -1109,17 +1196,90 @@ export function AdminDealsPage() {
                           className="text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            leftIcon={
-                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                            }
-                            onClick={() => setSelectedOrderId(order.id)}
-                          >
-                            View Details
-                          </Button>
+                          <div className="sv-quick-action-group">
+                            <button
+                              type="button"
+                              className="sv-quick-action-btn"
+                              aria-label={`View details for #${reference}`}
+                              title="View Details"
+                              onClick={() => setSelectedOrderId(order.id)}
+                            >
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                            </button>
+
+                            {adminStatus === 'PENDING' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(rowBusy)}
+                                  className="sv-quick-action-btn sv-quick-action-btn--success"
+                                  aria-label={`Verify order #${reference}`}
+                                  title="Verify Order"
+                                  onClick={() =>
+                                    handleVerifyOrder(order, 'VERIFIED')
+                                  }
+                                >
+                                  <ShieldCheck
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(rowBusy)}
+                                  className="sv-quick-action-btn sv-quick-action-btn--danger"
+                                  aria-label={`Reject order #${reference}`}
+                                  title="Reject Order"
+                                  onClick={() =>
+                                    handleVerifyOrder(order, 'REJECTED')
+                                  }
+                                >
+                                  <XCircle
+                                    className="w-4 h-4"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </>
+                            )}
+
+                            {order.finalReviewScreenshotUrl &&
+                              reviewApproval !== 'APPROVED' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(rowBusy)}
+                                    className="sv-quick-action-btn sv-quick-action-btn--success"
+                                    aria-label={`Approve review for #${reference}`}
+                                    title="Approve Review"
+                                    onClick={() =>
+                                      handleApproveReview(order, 'APPROVED')
+                                    }
+                                  >
+                                    <CheckCircle2
+                                      className="w-4 h-4"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                  {reviewApproval !== 'REJECTED' && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(rowBusy)}
+                                      className="sv-quick-action-btn sv-quick-action-btn--danger"
+                                      aria-label={`Reject review for #${reference}`}
+                                      title="Reject Review"
+                                      onClick={() =>
+                                        handleApproveReview(order, 'REJECTED')
+                                      }
+                                    >
+                                      <XCircle
+                                        className="w-4 h-4"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1175,6 +1335,63 @@ export function AdminDealsPage() {
         onApproveReview={handleApproveReview}
         onUpdatePayoutStatus={handleUpdatePayoutStatus}
       />
+
+      {/* Order Screenshot Preview Lightbox */}
+      <BottomSheet
+        open={Boolean(lightboxOrder)}
+        onClose={() => setLightboxOrder(null)}
+        title={
+          lightboxOrder
+            ? `Order #${lightboxOrder.orderId || lightboxOrder.id.slice(-6)} Proof`
+            : 'Screenshot Preview'
+        }
+        variant="modal"
+      >
+        {lightboxOrder && (
+          <div className="flex flex-col gap-4">
+            <img
+              src={lightboxOrder.screenshotUrl}
+              alt={`Order #${lightboxOrder.orderId || lightboxOrder.id.slice(-6)} screenshot`}
+              className="sv-lightbox-img"
+            />
+            {lightboxOrder.finalReviewScreenshotUrl && (
+              <div className="flex flex-col gap-2">
+                <span className="sv-micro text-ink-secondary">
+                  FINAL REVIEW SCREENSHOT
+                </span>
+                <img
+                  src={lightboxOrder.finalReviewScreenshotUrl}
+                  alt="Final review proof"
+                  className="sv-lightbox-img"
+                />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+              <div className="flex flex-col gap-0.5">
+                <span className="sv-label font-semibold text-ink">
+                  {lightboxOrder.reviewerProfileName ||
+                    lightboxOrder.forUserName ||
+                    'Customer'}{' '}
+                  · {formatINR(lightboxOrder.orderAmount)}
+                </span>
+                <span className="sv-micro text-ink-secondary">
+                  Mediator: {lightboxOrder.mediatorName || 'Direct'} ·{' '}
+                  {lightboxOrder.orderDate}
+                </span>
+              </div>
+              <a
+                href={lightboxOrder.screenshotUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sv-btn sv-btn--secondary sv-btn--sm no-underline"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Open Original</span>
+              </a>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
 
       <Toast
         message={toast}

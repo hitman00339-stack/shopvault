@@ -31,7 +31,7 @@ export interface DealDetailModalProps {
   order: OrderSubmission | null;
   product?: Product;
   brand?: Brand;
-  viewerRole?: 'admin' | 'mediator';
+  viewerRole?: 'admin' | 'mediator' | 'user';
   busyAction?: string | null;
   onVerifyOrder?: (
     order: OrderSubmission,
@@ -89,6 +89,8 @@ export function DealDetailModal({
   onUpdatePayoutStatus,
 }: DealDetailModalProps) {
   const isMediatorView = viewerRole === 'mediator';
+  const isUserView = viewerRole === 'user';
+  const isRestrictedView = isMediatorView || isUserView;
   if (!order) {
     return (
       <div className="sv-command-modal">
@@ -109,13 +111,24 @@ export function DealDetailModal({
   const stateLabel = getReadableStateLabel(escrow.code);
   const daysLeft = calculateReviewDaysLeft(order);
   const reviewCountdown = getReviewCountdownInfo(order);
-  const finances = isMediatorView
+  const finances = isRestrictedView
     ? null
     : calculateOrderFinances(
         order,
         product,
         order.mediatorCommission ?? 0,
       );
+  const userVisiblePayout = isUserView
+    ? calculateOrderFinances(
+        order,
+        product ??
+          order.product ??
+          (order.offerPrice !== undefined
+            ? { offerPrice: order.offerPrice }
+            : undefined),
+        0,
+      ).userPayout
+    : 0;
 
   const adminStatus = order.adminVerificationStatus ?? 'PENDING';
   const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
@@ -229,19 +242,25 @@ export function DealDetailModal({
       title: 'Completed',
       detail: isRejected || order.refundStatus === 'APPROVED'
         ? 'Order closed'
-        : isMediatorView
-          ? mediatorPaid
-            ? 'Commission payout completed'
+        : isUserView
+          ? userPaid
+            ? 'Payout transferred to your account'
             : reviewApproval === 'APPROVED'
-              ? 'Review approved · commission payout queued'
+              ? 'Review approved · payout queued'
               : 'Completes after review approval & payout'
-          : orderCompleted
-            ? allPayoutsSettled
-              ? 'All payouts settled & deal completed'
-              : 'User payout completed · awaiting remaining ledger settlement'
-            : reviewApproval === 'APPROVED'
-              ? 'Review approved · ready to mark payouts as paid'
-              : 'Completes after review approval & payout settlement',
+          : isMediatorView
+            ? mediatorPaid
+              ? 'Commission payout completed'
+              : reviewApproval === 'APPROVED'
+                ? 'Review approved · commission payout queued'
+                : 'Completes after review approval & payout'
+            : orderCompleted
+              ? allPayoutsSettled
+                ? 'All payouts settled & deal completed'
+                : 'User payout completed · awaiting remaining ledger settlement'
+              : reviewApproval === 'APPROVED'
+                ? 'Review approved · ready to mark payouts as paid'
+                : 'Completes after review approval & payout settlement',
       tone: isRejected || order.refundStatus === 'APPROVED'
         ? 'danger'
         : orderCompleted
@@ -312,7 +331,9 @@ export function DealDetailModal({
           {/* Parties Summary */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-line bg-surface">
             <div className="flex flex-col gap-1 min-w-0">
-              <span className="sv-micro text-ink-secondary">Customer &amp; Role</span>
+              <span className="sv-micro text-ink-secondary">
+                {isUserView ? 'Reviewer Profile' : 'Customer & Role'}
+              </span>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="sv-body font-medium text-ink truncate">
                   {customerName}
@@ -330,12 +351,12 @@ export function DealDetailModal({
 
             <div className="flex flex-col gap-1 min-w-0">
               <span className="sv-micro text-ink-secondary">
-                {isMediatorView ? 'Assigned Mediator' : 'Mediator & Settlement Info'}
+                {isRestrictedView ? 'Assigned Mediator' : 'Mediator & Settlement Info'}
               </span>
               <span className="sv-body font-medium text-ink truncate">
                 {order.mediatorName || 'Direct'}
               </span>
-              {!isMediatorView &&
+              {!isRestrictedView &&
                 (order.userBank?.accountNumber ? (
                   <span className="sv-micro text-ink-secondary truncate">
                     {order.userBank.bankName || 'Bank'} · {order.userBank.accountNumber}{' '}
@@ -449,7 +470,30 @@ export function DealDetailModal({
           </section>
 
           {/* Financials Breakdown Grid */}
-          {isMediatorView ? (
+          {isUserView ? (
+            <section aria-label="Payout summary" className="flex flex-col gap-2">
+              <h3 className="sv-micro text-ink-secondary">Order &amp; Payout</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                  <span className="sv-micro text-ink-secondary">Order Amount</span>
+                  <span className="sv-h2 font-bold text-ink tabular-nums">
+                    {formatINR(order.orderAmount)}
+                  </span>
+                </div>
+                <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="sv-micro text-ink-secondary">Your Payout</span>
+                    <Chip tone={payoutTone(userPaid)}>
+                      {userPaid ? 'Received' : 'Pending'}
+                    </Chip>
+                  </div>
+                  <span className="sv-h2 font-bold text-accent tabular-nums">
+                    {formatINR(userVisiblePayout)}
+                  </span>
+                </div>
+              </div>
+            </section>
+          ) : isMediatorView ? (
             <section aria-label="Commission summary" className="flex flex-col gap-2">
               <h3 className="sv-micro text-ink-secondary">Order &amp; Commission</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -578,7 +622,7 @@ export function DealDetailModal({
           </section>
 
           {/* Quick Command Center Actions (Admin only) */}
-          {!isMediatorView &&
+          {!isRestrictedView &&
             onVerifyOrder &&
             onApproveReview &&
             onUpdatePayoutStatus && (
