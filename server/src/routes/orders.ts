@@ -460,39 +460,77 @@ router.post(
         productMeta?.dealCategory === 'EMPTY_BOX';
       const isEveningWindow = isWithinEveningCallWindowIST();
 
-      const created = await prisma.order.create({
-        data: {
-          productId,
-          userId: req.user.userId,
-          submittedAt: now,
-          deadline,
-          orderId: effectiveOrderId || null,
-          userEmail: userEmail || null,
-          reviewerProfileName: reviewerProfileName || forUserName,
-          whatsappNumber: whatsappNumber || forUserPhone,
-          forUserName: forUserName || null,
-          forUserPhone: forUserPhone || null,
-          createdByRole: req.user.role,
-          orderDate,
-          orderAmount,
-          dealType,
-          mediatorName,
-          mediatorCommission: resolvedMediatorCommission,
-          dealFee: resolvedDealFee,
-          screenshotUrl,
-          status: isMediatorOrder ? 'approved' : 'pending',
-          verificationStatus: isMediatorOrder ? 'verified' : 'pending',
-          verifiedAt: isMediatorOrder ? now : null,
-          verificationNote: isMediatorOrder
-            ? 'Auto-verified (placed by Mediator).'
-            : null,
-          adminVerificationStatus: 'PENDING',
-          payoutStatus: 'PENDING',
-          refundStatus: 'NONE',
-          reviewApprovalStatus: 'NONE',
-          pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
-          userReviewText,
-        },
+      const created = await prisma.$transaction(async (tx) => {
+        const newOrder = await tx.order.create({
+          data: {
+            productId,
+            userId: req.user!.userId,
+            submittedAt: now,
+            deadline,
+            orderId: effectiveOrderId || null,
+            userEmail: userEmail || null,
+            reviewerProfileName: reviewerProfileName || forUserName,
+            whatsappNumber: whatsappNumber || forUserPhone,
+            forUserName: forUserName || null,
+            forUserPhone: forUserPhone || null,
+            createdByRole: req.user!.role,
+            orderDate,
+            orderAmount,
+            dealType,
+            mediatorName,
+            mediatorCommission: resolvedMediatorCommission,
+            dealFee: resolvedDealFee,
+            screenshotUrl,
+            status: isMediatorOrder ? 'approved' : 'pending',
+            verificationStatus: isMediatorOrder ? 'verified' : 'pending',
+            verifiedAt: isMediatorOrder ? now : null,
+            verificationNote: isMediatorOrder
+              ? 'Auto-verified (placed by Mediator).'
+              : null,
+            adminVerificationStatus: 'PENDING',
+            payoutStatus: 'PENDING',
+            refundStatus: 'NONE',
+            reviewApprovalStatus: 'NONE',
+            pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
+            userReviewText,
+          },
+        });
+
+        const currentProduct = await tx.product.findUnique({
+          where: { id: productId },
+          select: { available: true },
+        });
+
+        if (currentProduct && currentProduct.available > 0) {
+          const updatedProduct = await tx.product.update({
+            where: { id: productId },
+            data: {
+              available: { decrement: 1 },
+            },
+            select: { available: true },
+          });
+
+          if (updatedProduct.available <= 0) {
+            await tx.product.update({
+              where: { id: productId },
+              data: {
+                available: 0,
+                status: 'SOLD_OUT',
+              },
+            });
+          }
+        }
+
+        await tx.abandonedCart.updateMany({
+          where: {
+            userId: req.user!.userId,
+            productId,
+            isConverted: false,
+          },
+          data: { isConverted: true },
+        });
+
+        return newOrder;
       });
 
       if (isExchangeOrEmptyBox && isEveningWindow) {
@@ -529,15 +567,6 @@ router.post(
         }
       })().catch((err) => {
         console.warn('Admin order details email warning:', err);
-      });
-
-      await prisma.abandonedCart.updateMany({
-        where: {
-          userId: req.user.userId,
-          productId,
-          isConverted: false,
-        },
-        data: { isConverted: true },
       });
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));

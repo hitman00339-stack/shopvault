@@ -617,6 +617,7 @@ export function BuyNowSheet({
 
       const record = await submitOrder(formData);
       void markAbandonedCartConverted(activeProduct.id).catch(() => {});
+      void queryClient.invalidateQueries({ queryKey: ['products'] });
       submitLockRef.current = false;
       setIsSubmitting(false);
       setSubmittedOrder(record);

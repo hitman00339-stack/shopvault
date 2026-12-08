@@ -39,8 +39,20 @@ export function ProductCard({
 }: ProductCardProps) {
   const shouldReduceMotion = useReducedMotion();
   const isMediatorUser = (loadSession()?.role ?? '').toLowerCase() === 'mediator';
-  const isSoldOut = product.status === 'sold_out' || product.available === 0;
+  const isSoldOut =
+    (product.status ?? '').toLowerCase() === 'sold_out' ||
+    product.available <= 0;
   const isLowStock = !isSoldOut && product.available <= 5;
+  const slotBadgeClass = isSoldOut
+    ? 'sv-slot-badge--out'
+    : isLowStock
+      ? 'sv-slot-badge--low'
+      : 'sv-slot-badge--ok';
+  const slotBadgeText = isSoldOut
+    ? 'SOLD OUT'
+    : isLowStock
+      ? `ONLY ${product.available} LEFT!`
+      : `${product.available} SLOTS LEFT`;
   const isCommission =
     (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
   const netCost = isCommission
@@ -151,12 +163,16 @@ export function ProductCard({
           {/* Title */}
           <h3 className="sv-product-title text-ink">{product.name}</h3>
 
-          {/* Stock & Custom Deal Timer (hidden on mobile for compact Blinkit density) */}
-          <div className="hidden sm:flex flex-col gap-1">
-            <span className="sv-micro text-ink-secondary">
-              {isSoldOut ? 'Out of stock' : `${product.available} slots left`}
+          {/* High-Visibility Slot Availability Badge (Mobile & Desktop) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`sv-slot-badge ${slotBadgeClass}`}>
+              {slotBadgeText}
             </span>
-            {!isSoldOut && hasTimer && (
+          </div>
+
+          {/* Custom Deal Timer (hidden on mobile for compact Blinkit density) */}
+          {!isSoldOut && hasTimer && (
+            <div className="hidden sm:flex flex-col gap-1">
               <span
                 className={`sv-fomo-timer tabular-nums ${
                   isExpired ? 'sv-fomo-timer--expired' : ''
@@ -169,8 +185,8 @@ export function ProductCard({
                     : `Offer ends in ${formatRemainingDuration(remainingMs)}`}
                 </span>
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Bold Price */}
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">

@@ -130,7 +130,10 @@ function serializeProduct(
     available: p.available,
     actualPrice: p.actualPrice,
     offerPrice: p.offerPrice,
-    status: p.status,
+    status:
+      p.status.toLowerCase() === 'sold_out' || p.available <= 0
+        ? 'sold_out'
+        : p.status,
     isVisible: Boolean(p.isVisible),
     dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
     brandId: p.brandId,

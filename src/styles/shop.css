@@ -385,9 +385,44 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sv-chip.sv-low-stock-badge {
+  .sv-chip.sv-low-stock-badge,
+  .sv-slot-badge--low {
     animation: none;
   }
+}
+
+.sv-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: fit-content;
+  max-width: 100%;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--r-full);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  letter-spacing: var(--ls-micro);
+  text-transform: uppercase;
+  line-height: var(--lh-label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-slot-badge--ok {
+  background-color: var(--success-tint);
+  color: var(--success);
+}
+
+.sv-slot-badge--low {
+  background-color: var(--warning-tint);
+  color: var(--warning);
+  animation: sv-stock-pulse 1.6s ease-in-out infinite;
+}
+
+.sv-slot-badge--out {
+  background-color: var(--danger-tint);
+  color: var(--danger);
 }
 
 .sv-fomo-timer {

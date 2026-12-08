@@ -20,8 +20,20 @@ export function PublicProductCard({
 }: PublicProductCardProps) {
   const shouldReduceMotion = useReducedMotion();
   const isLoggedIn = Boolean(getAuthToken());
-  const isSoldOut = product.status === 'sold_out' || product.available === 0;
-  const stockText = isSoldOut ? 'Sold out' : `${product.available} left`;
+  const isSoldOut =
+    (product.status ?? '').toLowerCase() === 'sold_out' ||
+    product.available <= 0;
+  const isLowStock = !isSoldOut && product.available <= 5;
+  const slotBadgeClass = isSoldOut
+    ? 'sv-slot-badge--out'
+    : isLowStock
+      ? 'sv-slot-badge--low'
+      : 'sv-slot-badge--ok';
+  const stockText = isSoldOut
+    ? 'SOLD OUT'
+    : isLowStock
+      ? `ONLY ${product.available} LEFT`
+      : `${product.available} SLOTS LEFT`;
   const isCommission =
     (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
   const netCost = isCommission
@@ -54,11 +66,7 @@ export function PublicProductCard({
             />
 
             <div className="sv-stock-float">
-              <span
-                className={`sv-public-badge ${
-                  isSoldOut ? 'sv-public-badge--soldout' : 'sv-public-badge--stock'
-                }`}
-              >
+              <span className={`sv-slot-badge ${slotBadgeClass}`}>
                 {stockText}
               </span>
             </div>
@@ -83,6 +91,12 @@ export function PublicProductCard({
       >
         <div className="flex flex-col gap-2 flex-1">
           <h3 className="sv-product-title text-ink">{product.name}</h3>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`sv-slot-badge ${slotBadgeClass}`}>
+              {stockText}
+            </span>
+          </div>
 
           <div
             className={`flex flex-wrap items-baseline gap-2 pt-1 ${
