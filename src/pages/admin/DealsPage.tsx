@@ -870,34 +870,37 @@ export function AdminDealsPage() {
               >
                 <thead>
                   <tr>
-                    <th scope="col" className="text-left">
-                      Order No.
-                    </th>
-                    <th scope="col" className="text-left">
-                      Order Date
-                    </th>
-                    <th scope="col" className="text-left">
-                      Submitted At
-                    </th>
-                    <th scope="col" className="text-left">
-                      Reviewer Name
-                    </th>
-                    <th scope="col" className="text-left">
+                    <th
+                      scope="col"
+                      className="text-left whitespace-nowrap sv-sticky-col-head"
+                    >
                       Product
                     </th>
-                    <th scope="col" className="text-right">
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Order No.
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Order Date
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Submitted At
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Reviewer Name
+                    </th>
+                    <th scope="col" className="text-right whitespace-nowrap">
                       Amount
                     </th>
-                    <th scope="col" className="text-left">
+                    <th scope="col" className="text-left whitespace-nowrap">
                       Parties
                     </th>
-                    <th scope="col" className="text-left">
+                    <th scope="col" className="text-left whitespace-nowrap">
                       Status
                     </th>
-                    <th scope="col" className="text-left">
+                    <th scope="col" className="text-left whitespace-nowrap">
                       Order Proof
                     </th>
-                    <th scope="col" className="text-right">
+                    <th scope="col" className="text-right whitespace-nowrap">
                       Action
                     </th>
                   </tr>
@@ -936,32 +939,11 @@ export function AdminDealsPage() {
                             setSelectedOrderId(order.id);
                           }
                         }}
-                        className="sv-table-row--clickable"
+                        className="sv-table-row--clickable transition-colors"
                       >
-                        <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
-                          #{reference}
-                        </td>
-
-                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
-                          {order.orderDate || order.submittedAt.slice(0, 10)}
-                        </td>
-
-                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
-                          {formatSubmittedAt(order.createdAt || order.submittedAt)}
-                        </td>
-
-                        <td className="text-left text-xs sm:text-sm text-ink">
-                          <span
-                            className="block max-w-40 truncate font-medium"
-                            title={reviewerName}
-                          >
-                            {reviewerName}
-                          </span>
-                        </td>
-
-                        <td className="text-left text-xs sm:text-sm">
-                          <div className="flex items-center gap-2.5 min-w-0 max-w-60">
-                            <div className="sv-ledger-thumb">
+                        <td className="text-left whitespace-nowrap text-xs sm:text-sm sv-sticky-col-cell">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="sv-ledger-thumb shrink-0">
                               <img
                                 src={
                                   product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE
@@ -971,7 +953,7 @@ export function AdminDealsPage() {
                                 decoding="async"
                               />
                             </div>
-                            <div className="flex flex-col min-w-0">
+                            <div className="flex flex-col min-w-0 max-w-52">
                               <span
                                 className="font-semibold text-ink truncate"
                                 title={product?.name}
@@ -985,13 +967,34 @@ export function AdminDealsPage() {
                           </div>
                         </td>
 
+                        <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                          #{reference}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                          {order.orderDate || order.submittedAt.slice(0, 10)}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                          {formatSubmittedAt(order.createdAt || order.submittedAt)}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap text-xs sm:text-sm text-ink">
+                          <span
+                            className="font-medium whitespace-nowrap"
+                            title={reviewerName}
+                          >
+                            {reviewerName}
+                          </span>
+                        </td>
+
                         <td className="text-right whitespace-nowrap tabular-nums text-xs sm:text-sm">
-                          <div className="flex flex-col items-end gap-0.5">
-                            <span className="font-semibold text-ink">
+                          <div className="flex flex-col items-end gap-0.5 whitespace-nowrap">
+                            <span className="font-semibold text-ink whitespace-nowrap">
                               {formatINR(order.orderAmount)}
                             </span>
                             <span
-                              className={`sv-micro font-medium ${
+                              className={`sv-micro font-medium whitespace-nowrap ${
                                 isCommissionPaid
                                   ? 'text-success'
                                   : 'text-ink-secondary'
@@ -1004,8 +1007,8 @@ export function AdminDealsPage() {
                         </td>
 
                         <td className="text-left text-xs sm:text-sm whitespace-nowrap">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-medium text-ink truncate max-w-28">
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <span className="font-medium text-ink whitespace-nowrap">
                               {customerName}
                             </span>
                             <Chip tone="neutral">{roleLabel}</Chip>
@@ -1013,14 +1016,14 @@ export function AdminDealsPage() {
                               className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
                               aria-hidden="true"
                             />
-                            <span className="text-ink-secondary truncate max-w-28">
+                            <span className="text-ink-secondary whitespace-nowrap">
                               {order.mediatorName || 'Direct'}
                             </span>
                           </div>
                         </td>
 
                         <td className="text-left whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
                             <Chip tone={escrow.tone}>{stateLabel}</Chip>
                             {!order.finalReviewScreenshotUrl &&
                               order.adminVerificationStatus !== 'REJECTED' &&
@@ -1039,7 +1042,7 @@ export function AdminDealsPage() {
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="sv-proof-thumb-link"
+                              className="sv-proof-thumb-link whitespace-nowrap"
                               aria-label={`View order proof for #${reference}`}
                             >
                               <img

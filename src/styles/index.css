@@ -739,6 +739,7 @@
 
 .sv-main-inner {
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
 }
 

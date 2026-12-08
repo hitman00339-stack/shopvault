@@ -1156,7 +1156,9 @@
 
 /* Admin Deals Ledger Command Center (token-based Flex/Grid layout) */
 .sv-ledger-page {
-  min-height: calc(100dvh - var(--topbar-height) - var(--space-48));
+  width: 100%;
+  min-width: 0;
+  min-height: calc(var(--space-64) * 5);
 }
 
 .sv-ledger-filterbar {
@@ -1607,6 +1609,10 @@
 }
 
 .sv-ledger-spreadsheet-scroll {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: auto;
   background-color: var(--canvas);
   max-height: calc(var(--space-64) * 10);
 }
@@ -1616,5 +1622,28 @@
 }
 
 .sv-spreadsheet-table--xl {
-  min-width: calc(var(--space-64) * 21);
+  min-width: calc(var(--space-64) * 22);
+}
+
+.sv-sticky-col-head {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 20;
+  background-color: var(--surface);
+  box-shadow: var(--elev-1);
+}
+
+.sv-sticky-col-cell {
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  background-color: var(--surface);
+  box-shadow: var(--elev-1);
+}
+
+@media (hover: hover) {
+  .sv-spreadsheet-table tbody tr:hover .sv-sticky-col-cell {
+    background-color: color-mix(in srgb, var(--surface) 92%, var(--ink) 4%);
+  }
 }
