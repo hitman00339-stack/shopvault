@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -45,8 +45,10 @@ import {
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
 
+const loadBuyNowSheet = () => import('../../components/shop/BuyNowSheet');
+
 const BuyNowSheet = lazy(() =>
-  import('../../components/shop/BuyNowSheet').then((m) => ({
+  loadBuyNowSheet().then((m) => ({
     default: m.BuyNowSheet,
   })),
 );
@@ -127,7 +129,12 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [openingProductId, setOpeningProductId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    void loadBuyNowSheet();
+  }, []);
 
   const locationBtnRef = useRef<HTMLButtonElement>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
@@ -207,13 +214,18 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   };
 
   const handleBuyNow = (product: Product) => {
+    setOpeningProductId(product.id);
     setRecentIds(recordRecentProductId(product.id));
     if (onOpenBuyNow) {
       onOpenBuyNow(product);
-    } else {
-      setHasOpenedBuy(true);
-      setBuyProduct(product);
+      window.requestAnimationFrame(() => setOpeningProductId(null));
+      return;
     }
+    setHasOpenedBuy(true);
+    setBuyProduct(product);
+    void loadBuyNowSheet().finally(() => {
+      window.requestAnimationFrame(() => setOpeningProductId(null));
+    });
   };
 
   const handleInspect = (product: Product) => {
@@ -339,13 +351,16 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             </Button>
           );
         }
+        const isOpening = openingProductId === product.id;
         return (
           <Button
             variant="primary"
             size="sm"
+            loading={isOpening}
+            disabled={isOpening}
             onClick={() => handleBuyNow(product)}
           >
-            Buy Now
+            {isOpening ? 'Loading...' : 'Buy Now'}
           </Button>
         );
       },
@@ -567,6 +582,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                         <ProductCard
                           product={product}
                           saved={savedIds.includes(product.id)}
+                          isOpening={openingProductId === product.id}
                           onToggleSave={handleToggleSave}
                           onBuyNow={handleBuyNow}
                           onInspect={handleInspect}
@@ -674,9 +690,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                               <Button
                                 variant="primary"
                                 size="sm"
+                                loading={openingProductId === product.id}
+                                disabled={openingProductId === product.id}
                                 onClick={() => handleBuyNow(product)}
                               >
-                                Buy Now
+                                {openingProductId === product.id ? 'Loading...' : 'Buy Now'}
                               </Button>
                             )}
                           </div>
@@ -710,6 +728,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                       key={product.id}
                       product={product}
                       saved
+                      isOpening={openingProductId === product.id}
                       onToggleSave={handleToggleSave}
                       onBuyNow={handleBuyNow}
                       onInspect={handleInspect}
@@ -738,6 +757,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                       key={product.id}
                       product={product}
                       saved={savedIds.includes(product.id)}
+                      isOpening={openingProductId === product.id}
                       onToggleSave={handleToggleSave}
                       onBuyNow={handleBuyNow}
                       onInspect={handleInspect}

@@ -826,6 +826,25 @@ export function BuyNowSheet({
               </div>
             </div>
 
+            {/* Prominent Platform Order Page Link */}
+            <a
+              href={activeProduct.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sv-btn sv-btn--secondary sv-btn--lg sv-btn--full no-underline"
+            >
+              <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                Open{' '}
+                {activeProduct.sourcePlatform === 'flipkart'
+                  ? 'Flipkart'
+                  : activeProduct.sourcePlatform === 'amazon'
+                    ? 'Amazon'
+                    : 'Store'}{' '}
+                Order Page ↗
+              </span>
+            </a>
+
             {/* Review / Rating Instructions Callout */}
             {activeProduct.reviewInstructions && (
               <div className="sv-instructions-card">

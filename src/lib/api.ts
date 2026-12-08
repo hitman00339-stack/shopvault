@@ -859,6 +859,8 @@ export interface SharedLedgerFilterPayload {
   mediatorName?: string;
   startDate?: string;
   endDate?: string;
+  submittedStartDate?: string;
+  submittedEndDate?: string;
   statusFilter?: string;
   query?: string;
 }
@@ -894,12 +896,15 @@ export interface SharedLedgerOrderRow {
 export interface SharedLedgerResponse {
   id: string;
   createdAt: string;
+  isSnapshot?: boolean;
   filters: SharedLedgerFilterPayload;
   filterSummary: {
     brandName?: string;
     mediatorName?: string;
     startDate?: string;
     endDate?: string;
+    submittedStartDate?: string;
+    submittedEndDate?: string;
     statusFilter?: string;
     query?: string;
   };
@@ -908,18 +913,21 @@ export interface SharedLedgerResponse {
 
 export async function createSharedLedgerLink(
   filters: SharedLedgerFilterPayload,
-): Promise<{ id: string; createdAt: string }> {
-  return apiClient<{ id: string; createdAt: string }>('/api/orders/share-ledger', {
-    method: 'POST',
-    body: JSON.stringify(filters),
-  });
+): Promise<{ id: string; createdAt: string; snapshotCount?: number }> {
+  return apiClient<{ id: string; createdAt: string; snapshotCount?: number }>(
+    '/api/orders/share-ledger',
+    {
+      method: 'POST',
+      body: JSON.stringify(filters),
+    },
+  );
 }
 
 export async function fetchSharedLedger(
   id: string,
 ): Promise<SharedLedgerResponse> {
   const data = await apiClient<SharedLedgerResponse>(
-    `/api/orders/shared/${encodeURIComponent(id)}`,
+    `/api/public/ledger/${encodeURIComponent(id)}`,
   );
   return {
     ...data,
@@ -997,7 +1005,7 @@ export async function fetchAllOrders(filters?: {
   }
   const qs = params.toString();
   const orders = await apiClient<OrderSubmission[]>(
-    qs ? `/api/orders?${qs}` : '/api/orders',
+    qs ? `/api/orders/admin?${qs}` : '/api/orders/admin',
   );
   return orders.map(normalizeOrder);
 }

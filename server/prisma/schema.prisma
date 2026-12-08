@@ -187,9 +187,10 @@ model AbandonedCart {
 }
 
 model SharedLedger {
-  id        String   @id @default(uuid())
-  filters   Json
-  createdAt DateTime @default(now())
+  id           String   @id @default(uuid())
+  filters      Json
+  snapshotData Json?
+  createdAt    DateTime @default(now())
 }
 
 model SharedMediatorView {

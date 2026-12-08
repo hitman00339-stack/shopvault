@@ -4,10 +4,10 @@ import {
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
 import {
-  ADMIN_EXCHANGE_HINDI_MESSAGE,
   buildAbandonedCartHindiMessage,
   buildMediatorReminderHindiMessage,
   getShortProductName,
+  triggerAdminExchangeAlertCall,
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
 
@@ -68,7 +68,7 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
     console.log('Outside 6 PM - 12 AM IST window, skipping call.');
   } else if (adminPhone) {
     tasks.push(
-      triggerHindiVoiceCall(adminPhone, ADMIN_EXCHANGE_HINDI_MESSAGE, {
+      triggerAdminExchangeAlertCall(adminPhone, {
         type: 'ADMIN_EXCHANGE_ALERT',
         orderId: order.id,
         orderRef,
@@ -231,6 +231,9 @@ export async function processAbandonedCarts(): Promise<{
       isCalled: false,
       isConverted: false,
       createdAt: { lte: cutoff },
+      user: {
+        role: { notIn: ['admin', 'ADMIN'] },
+      },
     },
     include: {
       user: { select: { id: true, name: true, phone: true } },

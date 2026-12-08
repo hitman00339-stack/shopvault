@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { prisma } from '../prisma';
+import { handleGetSharedLedger } from './orders';
 
 const router = Router();
 
@@ -61,6 +62,8 @@ function derivePublicOrderState(o: {
 
   return { label: 'Pending Review', tone: 'orange' };
 }
+
+router.get('/ledger/:shareId', handleGetSharedLedger);
 
 router.get(
   '/mediator/:shareId',

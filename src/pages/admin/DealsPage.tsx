@@ -124,6 +124,24 @@ interface EnrichedLedgerEntry {
   finances: ReturnType<typeof calculateOrderFinances>;
 }
 
+function toSubmittedBoundaryIso(
+  dateStr: string,
+  edge: 'start' | 'end',
+): string | undefined {
+  const trimmed = dateStr.trim();
+  if (!trimmed) return undefined;
+  const suffix = edge === 'start' ? 'T00:00:00.000' : 'T23:59:59.999';
+  const parsed = new Date(`${trimmed}${suffix}`);
+  return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString();
+}
+
+function toLocalYmd(isoOrDate?: string): string {
+  if (!isoOrDate) return '';
+  const parsed = new Date(isoOrDate);
+  if (Number.isNaN(parsed.getTime())) return isoOrDate.slice(0, 10);
+  return parsed.toLocaleDateString('en-CA');
+}
+
 export function AdminDealsPage() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
@@ -136,6 +154,15 @@ export function AdminDealsPage() {
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounce(query, 250);
 
+  const submittedStartIso = useMemo(
+    () => toSubmittedBoundaryIso(submittedStartDate, 'start'),
+    [submittedStartDate],
+  );
+  const submittedEndIso = useMemo(
+    () => toSubmittedBoundaryIso(submittedEndDate, 'end'),
+    [submittedEndDate],
+  );
+
   const ordersQueryKey = queryKeys.adminOrdersFiltered(
     submittedStartDate,
     submittedEndDate,
@@ -145,8 +172,8 @@ export function AdminDealsPage() {
     queryKey: ordersQueryKey,
     queryFn: () =>
       fetchAllOrders({
-        submittedStartDate: submittedStartDate || undefined,
-        submittedEndDate: submittedEndDate || undefined,
+        submittedStartDate: submittedStartIso,
+        submittedEndDate: submittedEndIso,
       }),
     placeholderData: (prev) => prev,
   });
@@ -298,6 +325,18 @@ export function AdminDealsPage() {
         return false;
       }
 
+      if (submittedStartDate || submittedEndDate) {
+        const subYmd = toLocalYmd(
+          entry.order.createdAt || entry.order.submittedAt,
+        );
+        if (submittedStartDate && (!subYmd || subYmd < submittedStartDate)) {
+          return false;
+        }
+        if (submittedEndDate && (!subYmd || subYmd > submittedEndDate)) {
+          return false;
+        }
+      }
+
       if (!q) return true;
       const prodName = entry.product?.name ?? '';
       return (
@@ -316,6 +355,8 @@ export function AdminDealsPage() {
     selectedMediator,
     startDate,
     endDate,
+    submittedStartDate,
+    submittedEndDate,
     debouncedQuery,
   ]);
 
@@ -567,6 +608,8 @@ export function AdminDealsPage() {
         mediatorName: selectedMediator?.name ?? '',
         startDate,
         endDate,
+        submittedStartDate: submittedStartIso,
+        submittedEndDate: submittedEndIso,
         statusFilter,
         query: query.trim(),
       });

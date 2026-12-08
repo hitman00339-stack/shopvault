@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express';
+import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { prisma } from '../prisma';
 import {
@@ -249,6 +249,11 @@ router.post(
         return;
       }
 
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
+        return;
+      }
+
       const body = req.body as {
         productId?: string;
         orderId?: string;
@@ -460,84 +465,87 @@ router.post(
         productMeta?.dealCategory === 'EMPTY_BOX';
       const isEveningWindow = isWithinEveningCallWindowIST();
 
-      const created = await prisma.$transaction(async (tx) => {
-        const newOrder = await tx.order.create({
-          data: {
-            productId,
-            userId: req.user!.userId,
-            submittedAt: now,
-            deadline,
-            orderId: effectiveOrderId || null,
-            userEmail: userEmail || null,
-            reviewerProfileName: reviewerProfileName || forUserName,
-            whatsappNumber: whatsappNumber || forUserPhone,
-            forUserName: forUserName || null,
-            forUserPhone: forUserPhone || null,
-            createdByRole: req.user!.role,
-            orderDate,
-            orderAmount,
-            dealType,
-            mediatorName,
-            mediatorCommission: resolvedMediatorCommission,
-            dealFee: resolvedDealFee,
-            screenshotUrl,
-            status: isMediatorOrder ? 'approved' : 'pending',
-            verificationStatus: isMediatorOrder ? 'verified' : 'pending',
-            verifiedAt: isMediatorOrder ? now : null,
-            verificationNote: isMediatorOrder
-              ? 'Auto-verified (placed by Mediator).'
-              : null,
-            adminVerificationStatus: 'PENDING',
-            payoutStatus: 'PENDING',
-            refundStatus: 'NONE',
-            reviewApprovalStatus: 'NONE',
-            pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
-            userReviewText,
-          },
-        });
-
-        const currentProduct = await tx.product.findUnique({
-          where: { id: productId },
-          select: { available: true },
-        });
-
-        if (currentProduct && currentProduct.available > 0) {
-          const updatedProduct = await tx.product.update({
-            where: { id: productId },
+      const created = await prisma
+        .$transaction(async (tx) => {
+          const newOrder = await tx.order.create({
             data: {
-              available: { decrement: 1 },
+              productId,
+              userId: req.user!.userId,
+              submittedAt: now,
+              deadline,
+              orderId: effectiveOrderId || null,
+              userEmail: userEmail || null,
+              reviewerProfileName: reviewerProfileName || forUserName,
+              whatsappNumber: whatsappNumber || forUserPhone,
+              forUserName: forUserName || null,
+              forUserPhone: forUserPhone || null,
+              createdByRole: req.user!.role,
+              orderDate,
+              orderAmount,
+              dealType,
+              mediatorName,
+              mediatorCommission: resolvedMediatorCommission,
+              dealFee: resolvedDealFee,
+              screenshotUrl,
+              status: isMediatorOrder ? 'approved' : 'pending',
+              verificationStatus: isMediatorOrder ? 'verified' : 'pending',
+              verifiedAt: isMediatorOrder ? now : null,
+              verificationNote: isMediatorOrder
+                ? 'Auto-verified (placed by Mediator).'
+                : null,
+              adminVerificationStatus: 'PENDING',
+              payoutStatus: 'PENDING',
+              refundStatus: 'NONE',
+              reviewApprovalStatus: 'NONE',
+              pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
+              userReviewText,
             },
+          });
+
+          const currentProduct = await tx.product.findUnique({
+            where: { id: productId },
             select: { available: true },
           });
 
-          if (updatedProduct.available <= 0) {
-            await tx.product.update({
+          if (currentProduct && currentProduct.available > 0) {
+            const updatedProduct = await tx.product.update({
               where: { id: productId },
               data: {
-                available: 0,
-                status: 'SOLD_OUT',
+                available: { decrement: 1 },
               },
+              select: { available: true },
+            });
+
+            if (updatedProduct.available <= 0) {
+              await tx.product.update({
+                where: { id: productId },
+                data: {
+                  available: 0,
+                  status: 'SOLD_OUT',
+                },
+              });
+            }
+          }
+
+          await tx.abandonedCart.updateMany({
+            where: {
+              userId: req.user!.userId,
+              productId,
+              isConverted: false,
+            },
+            data: { isConverted: true },
+          });
+
+          return newOrder;
+        })
+        .then((newOrder) => {
+          if (isExchangeOrEmptyBox && isEveningWindow) {
+            void notifyAdminForExchangeOrder(newOrder.id).catch((err) => {
+              console.warn('Immediate exchange order alert warning:', err);
             });
           }
-        }
-
-        await tx.abandonedCart.updateMany({
-          where: {
-            userId: req.user!.userId,
-            productId,
-            isConverted: false,
-          },
-          data: { isConverted: true },
+          return newOrder;
         });
-
-        return newOrder;
-      });
-
-      if (isExchangeOrEmptyBox && isEveningWindow) {
-        void notifyAdminForExchangeOrder(created.id).catch((err) => {
-          console.warn('Immediate exchange order alert warning:', err);
-        });
-      }
 
       void (async () => {
         const adminUser = await prisma.user.findFirst({
@@ -587,6 +595,11 @@ router.post(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
 
@@ -645,6 +658,11 @@ router.post(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
 
@@ -715,8 +733,39 @@ interface SharedLedgerFilters {
   mediatorName?: string;
   startDate?: string;
   endDate?: string;
+  submittedStartDate?: string;
+  submittedEndDate?: string;
   statusFilter?: string;
   query?: string;
+}
+
+interface PublicSharedLedgerRow {
+  id: string;
+  orderId: string;
+  orderDate: string;
+  orderAmount: number;
+  submittedAt: string;
+  createdAt?: string;
+  dealType: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  sourcePlatform: string;
+  brandName: string;
+  customerName: string;
+  reviewerName: string;
+  createdByRole: string;
+  mediatorName: string;
+  screenshotUrl: string;
+  finalReviewScreenshotUrl?: string;
+  reviewLink?: string;
+  status: string;
+  verificationStatus: string;
+  verifiedAt?: string;
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  payoutStatus: string;
+  refundStatus: string;
 }
 
 function derivePublicDealStatus(order: {
@@ -743,6 +792,245 @@ function derivePublicDealStatus(order: {
   return 'Pending';
 }
 
+function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id : '';
+  if (!id) return null;
+  return {
+    id,
+    orderId: typeof r.orderId === 'string' ? r.orderId : id.slice(-6),
+    orderDate: typeof r.orderDate === 'string' ? r.orderDate : '',
+    orderAmount: Number(r.orderAmount ?? 0) || 0,
+    submittedAt: typeof r.submittedAt === 'string' ? r.submittedAt : '',
+    ...(typeof r.createdAt === 'string' ? { createdAt: r.createdAt } : {}),
+    dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
+    productId: typeof r.productId === 'string' ? r.productId : '',
+    productName:
+      typeof r.productName === 'string' ? r.productName : 'Shop Product',
+    productImageUrl:
+      typeof r.productImageUrl === 'string' ? r.productImageUrl : '',
+    sourcePlatform:
+      typeof r.sourcePlatform === 'string' ? r.sourcePlatform : 'amazon',
+    brandName: typeof r.brandName === 'string' ? r.brandName : 'Amazon',
+    customerName:
+      typeof r.customerName === 'string' ? r.customerName : 'Member',
+    reviewerName:
+      typeof r.reviewerName === 'string'
+        ? r.reviewerName
+        : typeof r.customerName === 'string'
+          ? r.customerName
+          : 'Member',
+    createdByRole:
+      typeof r.createdByRole === 'string' ? r.createdByRole : 'user',
+    mediatorName:
+      typeof r.mediatorName === 'string' ? r.mediatorName : 'Direct',
+    screenshotUrl:
+      typeof r.screenshotUrl === 'string' ? r.screenshotUrl : '',
+    ...(typeof r.finalReviewScreenshotUrl === 'string'
+      ? { finalReviewScreenshotUrl: r.finalReviewScreenshotUrl }
+      : {}),
+    ...(typeof r.reviewLink === 'string' ? { reviewLink: r.reviewLink } : {}),
+    status: typeof r.status === 'string' ? r.status : 'pending',
+    verificationStatus:
+      typeof r.verificationStatus === 'string'
+        ? r.verificationStatus
+        : 'pending',
+    ...(typeof r.verifiedAt === 'string' ? { verifiedAt: r.verifiedAt } : {}),
+    adminVerificationStatus:
+      typeof r.adminVerificationStatus === 'string'
+        ? r.adminVerificationStatus
+        : 'PENDING',
+    reviewApprovalStatus:
+      typeof r.reviewApprovalStatus === 'string'
+        ? r.reviewApprovalStatus
+        : 'NONE',
+    payoutStatus:
+      typeof r.payoutStatus === 'string' ? r.payoutStatus : 'PENDING',
+    refundStatus:
+      typeof r.refundStatus === 'string' ? r.refundStatus : 'NONE',
+  };
+}
+
+async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
+  const brandId = String(rawFilters.brandId ?? '').trim();
+  const mediatorId = String(rawFilters.mediatorId ?? '').trim();
+  const rawMediatorName = String(rawFilters.mediatorName ?? '').trim();
+  const startDate = String(rawFilters.startDate ?? '').trim();
+  const endDate = String(rawFilters.endDate ?? '').trim();
+  const submittedStartDate = String(
+    rawFilters.submittedStartDate ?? '',
+  ).trim();
+  const submittedEndDate = String(rawFilters.submittedEndDate ?? '').trim();
+  const statusFilter = String(rawFilters.statusFilter ?? 'All').trim() || 'All';
+  const query = String(rawFilters.query ?? '').trim();
+
+  let resolvedBrandName = '';
+  if (brandId) {
+    const brand = await prisma.brand.findUnique({
+      where: { id: brandId },
+      select: { name: true },
+    });
+    resolvedBrandName = brand?.name ?? '';
+  }
+
+  let resolvedMediatorName = rawMediatorName;
+  if (mediatorId && !resolvedMediatorName) {
+    const med = await prisma.user.findUnique({
+      where: { id: mediatorId },
+      select: { name: true },
+    });
+    resolvedMediatorName = med?.name ?? '';
+  }
+
+  return {
+    brandId,
+    mediatorId,
+    resolvedMediatorName,
+    resolvedBrandName,
+    startDate,
+    endDate,
+    submittedStartDate,
+    submittedEndDate,
+    statusFilter,
+    query,
+  };
+}
+
+async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
+  const meta = await resolveSharedFilterMeta(rawFilters);
+  const gte = parseSubmittedBoundaryDate(meta.submittedStartDate, 'start');
+  const lte = parseSubmittedBoundaryDate(meta.submittedEndDate, 'end');
+  const searchQuery = meta.query.toLowerCase();
+
+  const candidates = await prisma.order.findMany({
+    where: {
+      ...(gte || lte
+        ? {
+            createdAt: {
+              ...(gte ? { gte } : {}),
+              ...(lte ? { lte } : {}),
+            },
+          }
+        : {}),
+      ...(meta.brandId ? { product: { brandId: meta.brandId } } : {}),
+      ...(meta.mediatorId || meta.resolvedMediatorName
+        ? {
+            OR: [
+              ...(meta.mediatorId ? [{ userId: meta.mediatorId }] : []),
+              ...(meta.resolvedMediatorName
+                ? [
+                    {
+                      mediatorName: {
+                        equals: meta.resolvedMediatorName,
+                        mode: 'insensitive' as const,
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          }
+        : {}),
+    },
+    select: {
+      ...ORDER_LIST_SELECT,
+      user: { select: { name: true } },
+      product: {
+        select: {
+          id: true,
+          name: true,
+          sourcePlatform: true,
+          dealCategory: true,
+          dealModel: true,
+          updatedAt: true,
+          brand: { select: { id: true, name: true } },
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 500,
+  });
+
+  const filtered = candidates.filter((o) => {
+    const rawDate = (o.orderDate || o.submittedAt.toISOString().slice(0, 10)).slice(
+      0,
+      10,
+    );
+    if (meta.startDate && rawDate < meta.startDate) return false;
+    if (meta.endDate && rawDate > meta.endDate) return false;
+    if (meta.statusFilter !== 'All' && derivePublicDealStatus(o) !== meta.statusFilter) {
+      return false;
+    }
+    if (searchQuery) {
+      const prodName = (o.product?.name ?? '').toLowerCase();
+      const bName = (o.product?.brand?.name ?? '').toLowerCase();
+      const ref = (o.orderId || o.id.slice(-6)).toLowerCase();
+      const cust = (
+        o.forUserName ||
+        o.reviewerProfileName ||
+        o.user?.name ||
+        ''
+      ).toLowerCase();
+      const med = (o.mediatorName || '').toLowerCase();
+      if (
+        !prodName.includes(searchQuery) &&
+        !bName.includes(searchQuery) &&
+        !ref.includes(searchQuery) &&
+        !cust.includes(searchQuery) &&
+        !med.includes(searchQuery)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const rows: PublicSharedLedgerRow[] = filtered.map((o) => ({
+    id: o.id,
+    orderId: o.orderId || o.id.slice(-6),
+    orderDate: o.orderDate,
+    orderAmount: o.orderAmount,
+    submittedAt: o.submittedAt.toISOString(),
+    createdAt: o.createdAt.toISOString(),
+    dealType: o.dealType,
+    productId: o.productId,
+    productName: o.product?.name ?? 'Shop Product',
+    productImageUrl: `/api/products/${o.productId}/image?v=${
+      o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
+    }`,
+    sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
+    brandName:
+      o.product?.brand?.name ??
+      (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
+    customerName:
+      o.forUserName ||
+      o.reviewerProfileName ||
+      o.user?.name ||
+      'Member',
+    reviewerName:
+      o.reviewerProfileName ||
+      o.forUserName ||
+      o.user?.name ||
+      'Member',
+    createdByRole: o.createdByRole || 'user',
+    mediatorName: o.mediatorName || 'Direct',
+    screenshotUrl: o.screenshotUrl,
+    ...(o.finalReviewScreenshotUrl
+      ? { finalReviewScreenshotUrl: o.finalReviewScreenshotUrl }
+      : {}),
+    ...(o.reviewLink ? { reviewLink: o.reviewLink } : {}),
+    status: o.status,
+    verificationStatus: o.verificationStatus,
+    ...(o.verifiedAt ? { verifiedAt: o.verifiedAt.toISOString() } : {}),
+    adminVerificationStatus: o.adminVerificationStatus,
+    reviewApprovalStatus: o.reviewApprovalStatus,
+    payoutStatus: o.payoutStatus,
+    refundStatus: o.refundStatus,
+  }));
+
+  return { meta, rows };
+}
+
 router.post(
   '/share-ledger',
   authenticate,
@@ -756,12 +1044,23 @@ router.post(
         mediatorName: String(body.mediatorName ?? '').trim(),
         startDate: String(body.startDate ?? '').trim(),
         endDate: String(body.endDate ?? '').trim(),
+        submittedStartDate: String(body.submittedStartDate ?? '').trim(),
+        submittedEndDate: String(body.submittedEndDate ?? '').trim(),
         statusFilter: String(body.statusFilter ?? 'All').trim() || 'All',
         query: String(body.query ?? '').trim(),
       };
 
+      const { meta, rows } = await buildSharedLedgerSnapshot(filters);
+      const storedFilters: SharedLedgerFilters = {
+        ...filters,
+        mediatorName: meta.resolvedMediatorName || filters.mediatorName,
+      };
+
       const created = await prisma.sharedLedger.create({
-        data: { filters: filters as object },
+        data: {
+          filters: storedFilters as object,
+          snapshotData: rows as unknown as object,
+        },
         select: { id: true, filters: true, createdAt: true },
       });
 
@@ -769,6 +1068,7 @@ router.post(
         id: created.id,
         filters: created.filters,
         createdAt: created.createdAt.toISOString(),
+        snapshotCount: rows.length,
       });
     } catch (err) {
       console.error('Create shared ledger error:', err);
@@ -777,9 +1077,12 @@ router.post(
   },
 );
 
-router.get('/shared/:id', async (req, res: Response): Promise<void> => {
+export async function handleGetSharedLedger(
+  req: Request,
+  res: Response,
+): Promise<void> {
   try {
-    const id = String(req.params.id ?? '').trim();
+    const id = String(req.params.shareId ?? req.params.id ?? '').trim();
     if (!id) {
       res.status(400).json({ error: 'Share ID is required.' });
       return;
@@ -787,7 +1090,12 @@ router.get('/shared/:id', async (req, res: Response): Promise<void> => {
 
     const shared = await prisma.sharedLedger.findUnique({
       where: { id },
-      select: { id: true, filters: true, createdAt: true },
+      select: {
+        id: true,
+        filters: true,
+        snapshotData: true,
+        createdAt: true,
+      },
     });
     if (!shared) {
       res.status(404).json({ error: 'Shared ledger link not found.' });
@@ -798,171 +1106,78 @@ router.get('/shared/:id', async (req, res: Response): Promise<void> => {
       shared.filters && typeof shared.filters === 'object'
         ? (shared.filters as SharedLedgerFilters)
         : {};
-    const brandId = String(rawFilters.brandId ?? '').trim();
-    const mediatorId = String(rawFilters.mediatorId ?? '').trim();
-    const rawMediatorName = String(rawFilters.mediatorName ?? '').trim();
-    const startDate = String(rawFilters.startDate ?? '').trim();
-    const endDate = String(rawFilters.endDate ?? '').trim();
-    const statusFilter = String(rawFilters.statusFilter ?? 'All').trim() || 'All';
-    const searchQuery = String(rawFilters.query ?? '').trim().toLowerCase();
 
-    let resolvedBrandName = '';
-    if (brandId) {
-      const brand = await prisma.brand.findUnique({
-        where: { id: brandId },
-        select: { name: true },
-      });
-      resolvedBrandName = brand?.name ?? '';
-    }
+    if (Array.isArray(shared.snapshotData)) {
+      const meta = await resolveSharedFilterMeta(rawFilters);
+      const snapshotOrders = shared.snapshotData
+        .map(sanitizeSnapshotOrderRow)
+        .filter((row): row is PublicSharedLedgerRow => Boolean(row));
 
-    let resolvedMediatorName = rawMediatorName;
-    if (mediatorId && !resolvedMediatorName) {
-      const med = await prisma.user.findUnique({
-        where: { id: mediatorId },
-        select: { name: true },
-      });
-      resolvedMediatorName = med?.name ?? '';
-    }
-
-    const candidates = await prisma.order.findMany({
-      where: {
-        ...(brandId ? { product: { brandId } } : {}),
-        ...(mediatorId || resolvedMediatorName
-          ? {
-              OR: [
-                ...(mediatorId ? [{ userId: mediatorId }] : []),
-                ...(resolvedMediatorName
-                  ? [
-                      {
-                        mediatorName: {
-                          equals: resolvedMediatorName,
-                          mode: 'insensitive' as const,
-                        },
-                      },
-                    ]
-                  : []),
-              ],
-            }
-          : {}),
-      },
-      select: {
-        ...ORDER_LIST_SELECT,
-        user: { select: { name: true } },
-        product: {
-          select: {
-            id: true,
-            name: true,
-            sourcePlatform: true,
-            dealCategory: true,
-            dealModel: true,
-            updatedAt: true,
-            brand: { select: { id: true, name: true } },
-          },
+      res.json({
+        id: shared.id,
+        createdAt: shared.createdAt.toISOString(),
+        isSnapshot: true,
+        filters: {
+          brandId: meta.brandId,
+          mediatorId: meta.mediatorId,
+          mediatorName: meta.resolvedMediatorName,
+          startDate: meta.startDate,
+          endDate: meta.endDate,
+          submittedStartDate: meta.submittedStartDate,
+          submittedEndDate: meta.submittedEndDate,
+          statusFilter: meta.statusFilter,
+          query: meta.query,
         },
-      },
-      orderBy: { submittedAt: 'desc' },
-      take: 500,
-    });
+        filterSummary: {
+          brandName: meta.resolvedBrandName || undefined,
+          mediatorName: meta.resolvedMediatorName || undefined,
+          startDate: meta.startDate || undefined,
+          endDate: meta.endDate || undefined,
+          submittedStartDate: meta.submittedStartDate || undefined,
+          submittedEndDate: meta.submittedEndDate || undefined,
+          statusFilter: meta.statusFilter !== 'All' ? meta.statusFilter : undefined,
+          query: meta.query || undefined,
+        },
+        orders: snapshotOrders,
+      });
+      return;
+    }
 
-    const filtered = candidates.filter((o) => {
-      const rawDate = (o.orderDate || o.submittedAt.toISOString().slice(0, 10)).slice(
-        0,
-        10,
-      );
-      if (startDate && rawDate < startDate) return false;
-      if (endDate && rawDate > endDate) return false;
-      if (statusFilter !== 'All' && derivePublicDealStatus(o) !== statusFilter) {
-        return false;
-      }
-      if (searchQuery) {
-        const prodName = (o.product?.name ?? '').toLowerCase();
-        const bName = (o.product?.brand?.name ?? '').toLowerCase();
-        const ref = (o.orderId || o.id.slice(-6)).toLowerCase();
-        const cust = (
-          o.forUserName ||
-          o.reviewerProfileName ||
-          o.user?.name ||
-          ''
-        ).toLowerCase();
-        const med = (o.mediatorName || '').toLowerCase();
-        if (
-          !prodName.includes(searchQuery) &&
-          !bName.includes(searchQuery) &&
-          !ref.includes(searchQuery) &&
-          !cust.includes(searchQuery) &&
-          !med.includes(searchQuery)
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-
+    const { meta, rows } = await buildSharedLedgerSnapshot(rawFilters);
     res.json({
       id: shared.id,
       createdAt: shared.createdAt.toISOString(),
+      isSnapshot: false,
       filters: {
-        brandId,
-        mediatorId,
-        mediatorName: resolvedMediatorName,
-        startDate,
-        endDate,
-        statusFilter,
-        query: rawFilters.query ?? '',
+        brandId: meta.brandId,
+        mediatorId: meta.mediatorId,
+        mediatorName: meta.resolvedMediatorName,
+        startDate: meta.startDate,
+        endDate: meta.endDate,
+        submittedStartDate: meta.submittedStartDate,
+        submittedEndDate: meta.submittedEndDate,
+        statusFilter: meta.statusFilter,
+        query: meta.query,
       },
       filterSummary: {
-        brandName: resolvedBrandName || undefined,
-        mediatorName: resolvedMediatorName || undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        statusFilter: statusFilter !== 'All' ? statusFilter : undefined,
-        query: String(rawFilters.query ?? '').trim() || undefined,
+        brandName: meta.resolvedBrandName || undefined,
+        mediatorName: meta.resolvedMediatorName || undefined,
+        startDate: meta.startDate || undefined,
+        endDate: meta.endDate || undefined,
+        submittedStartDate: meta.submittedStartDate || undefined,
+        submittedEndDate: meta.submittedEndDate || undefined,
+        statusFilter: meta.statusFilter !== 'All' ? meta.statusFilter : undefined,
+        query: meta.query || undefined,
       },
-      orders: filtered.map((o) => ({
-        id: o.id,
-        orderId: o.orderId || o.id.slice(-6),
-        orderDate: o.orderDate,
-        orderAmount: o.orderAmount,
-        submittedAt: o.submittedAt.toISOString(),
-        dealType: o.dealType,
-        productId: o.productId,
-        productName: o.product?.name ?? 'Shop Product',
-        productImageUrl: `/api/products/${o.productId}/image?v=${
-          o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
-        }`,
-        sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
-        brandName:
-          o.product?.brand?.name ??
-          (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
-        customerName:
-          o.forUserName ||
-          o.reviewerProfileName ||
-          o.user?.name ||
-          'Member',
-        reviewerName:
-          o.reviewerProfileName ||
-          o.forUserName ||
-          o.user?.name ||
-          'Member',
-        createdByRole: o.createdByRole || 'user',
-        mediatorName: o.mediatorName || 'Direct',
-        screenshotUrl: o.screenshotUrl,
-        finalReviewScreenshotUrl: o.finalReviewScreenshotUrl ?? undefined,
-        reviewLink: o.reviewLink ?? undefined,
-        status: o.status,
-        verificationStatus: o.verificationStatus,
-        verifiedAt: o.verifiedAt ? o.verifiedAt.toISOString() : undefined,
-        adminVerificationStatus: o.adminVerificationStatus,
-        reviewApprovalStatus: o.reviewApprovalStatus,
-        payoutStatus: o.payoutStatus,
-        refundStatus: o.refundStatus,
-      })),
+      orders: rows,
     });
   } catch (err) {
     console.error('Get shared ledger error:', err);
     res.status(500).json({ error: 'Failed to load shared ledger view.' });
   }
-});
+}
+
+router.get('/shared/:id', handleGetSharedLedger);
 
 router.get(
   '/user',
@@ -971,6 +1186,11 @@ router.get(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
       const orders = await prisma.order.findMany({
@@ -1003,6 +1223,11 @@ router.get(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
       const orders = await prisma.order.findMany({
@@ -1044,6 +1269,11 @@ router.get(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
 
@@ -1455,6 +1685,11 @@ router.post(
         return;
       }
 
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
+        return;
+      }
+
       const id = String(req.params.id);
       const existing = await prisma.order.findUnique({ where: { id } });
       if (!existing) {
@@ -1637,6 +1872,11 @@ router.post(
     try {
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      if (req.user.role.toLowerCase() === 'admin') {
+        res.status(200).json({ ok: true, skipped: true });
         return;
       }
 

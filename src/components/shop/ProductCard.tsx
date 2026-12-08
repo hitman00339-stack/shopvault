@@ -24,6 +24,7 @@ export interface ProductCardProps {
   onToggleSave?: (id: string) => void;
   onBuyNow?: (product: Product) => void;
   onInspect?: (product: Product) => void;
+  isOpening?: boolean;
   className?: string;
 }
 
@@ -35,6 +36,7 @@ export function ProductCard({
   onToggleSave,
   onBuyNow,
   onInspect,
+  isOpening = false,
   className = '',
 }: ProductCardProps) {
   const shouldReduceMotion = useReducedMotion();
@@ -218,9 +220,13 @@ export function ProductCard({
                 variant="primary"
                 size="sm"
                 fullWidth
+                loading={isOpening}
+                disabled={isOpening}
                 onClick={() => onBuyNow?.(product)}
               >
-                {ctaLabel ?? (isMediatorUser ? 'Place Order' : 'Buy Now')}
+                {isOpening
+                  ? 'Loading...'
+                  : (ctaLabel ?? (isMediatorUser ? 'Place Order' : 'Buy Now'))}
               </Button>
             )}
 
