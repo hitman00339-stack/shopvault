@@ -1,13 +1,17 @@
 import { dispatchVoiceCall } from './voiceOtp';
 
 export const ADMIN_EXCHANGE_HINDI_MESSAGE =
-  'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें।';
+  'नमस्ते एडमिन। शॉपवॉल्ट में एक नया एक्सचेंज या एम्प्टी बॉक्स ऑर्डर आया है। कृपया अपना डैशबोर्ड चेक करें और सेलर को डिटेल्स भेजें। धन्यवाद।';
 
 export function getShortProductName(name: string, maxWords = 4): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return 'ShopVault Deal';
   if (words.length <= maxWords) return words.join(' ');
   return `${words.slice(0, maxWords).join(' ')}...`;
+}
+
+export function buildOtpHindiMessage(otp: string): string {
+  return `नमस्ते। आपका शॉपवॉल्ट वेरिफिकेशन कोड है: ${otp}। यह कोड 10 मिनट के लिए मान्य है। धन्यवाद।`;
 }
 
 export function buildMediatorReminderHindiMessage(productName: string): string {
@@ -17,7 +21,7 @@ export function buildMediatorReminderHindiMessage(productName: string): string {
 
 export function buildAbandonedCartHindiMessage(productName: string): string {
   const shortProductName = getShortProductName(productName, 4);
-  return `नमस्ते सर, आपने ShopVault पर ${shortProductName} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी।`;
+  return `नमस्ते सर, आपने 10 मिनट पहले शॉपवॉल्ट पर ${shortProductName} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी। धन्यवाद।`;
 }
 
 /**

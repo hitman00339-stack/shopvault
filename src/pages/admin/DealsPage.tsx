@@ -982,7 +982,7 @@ export function AdminDealsPage() {
                   <thead>
                     <tr>
                       <th scope="col" className="text-left">
-                        Date
+                        Order Date
                       </th>
                       <th scope="col" className="text-left">
                         Order No.
@@ -997,7 +997,7 @@ export function AdminDealsPage() {
                         Amount
                       </th>
                       <th scope="col" className="text-left">
-                        State / Timeline
+                        State
                       </th>
                       <th scope="col" className="text-right">
                         Action

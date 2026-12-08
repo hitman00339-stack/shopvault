@@ -155,6 +155,7 @@ export function BuyNowSheet({
   const sampleBtnRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const trackedCartKeyRef = useRef<string>('');
+  const submitLockRef = useRef(false);
   const session = loadSession();
   const isMediator = session?.role === 'mediator';
   const isOpen = open ?? Boolean(product);
@@ -188,7 +189,7 @@ export function BuyNowSheet({
   const [screenshotName, setScreenshotName] = useState('');
   const [screenshotSizeError, setScreenshotSizeError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | undefined>();
-  const [submitting, setSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
@@ -292,7 +293,8 @@ export function BuyNowSheet({
     setScreenshotName('');
     setScreenshotSizeError(undefined);
     setSubmitError(undefined);
-    setSubmitting(false);
+    submitLockRef.current = false;
+    setIsSubmitting(false);
     setDragOver(false);
     setConfirmed(false);
     setSampleOpen(false);
@@ -544,6 +546,7 @@ export function BuyNowSheet({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
     setSubmitAttempted(true);
     setSubmitError(undefined);
     setTouched({
@@ -558,6 +561,9 @@ export function BuyNowSheet({
     });
 
     if (!activeProduct || !canSubmit || !screenshotFile) return;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
 
     const formData = new FormData();
     formData.append('productId', activeProduct.id);
@@ -577,7 +583,6 @@ export function BuyNowSheet({
       formData.append('replacingOrderId', replacingOrderId);
     }
 
-    setSubmitting(true);
     try {
       const matchedMediator = approvedMediators.find(
         (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
@@ -612,19 +617,21 @@ export function BuyNowSheet({
 
       const record = await submitOrder(formData);
       void markAbandonedCartConverted(activeProduct.id).catch(() => {});
+      submitLockRef.current = false;
+      setIsSubmitting(false);
       setSubmittedOrder(record);
       onSubmitted?.(
         record,
         "Order submitted. Don't forget the 20-hour window.",
       );
     } catch (err) {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
       setSubmitError(
         err instanceof Error
           ? err.message
           : 'Failed to submit order. Please sign in and try again.',
       );
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -1135,11 +1142,11 @@ export function BuyNowSheet({
               variant="primary"
               size="lg"
               fullWidth
-              loading={submitting}
-              disabled={!canSubmit || submitting}
+              loading={isSubmitting}
+              disabled={!canSubmit || isSubmitting}
               className="sv-btn-lift"
             >
-              {submitting ? 'Submitting order...' : 'Submit Order Form →'}
+              {isSubmitting ? 'Submitting order...' : 'Submit Order Form →'}
             </Button>
 
             {/* SSL Footer Micro Text */}

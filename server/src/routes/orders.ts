@@ -17,6 +17,7 @@ import {
 } from '../jobs/reminders';
 
 const router = Router();
+const activeOrderSubmissions = new Set<string>();
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -320,7 +321,31 @@ router.post(
         return;
       }
 
-      const screenshotUrl = await uploadImageToSupabase(req.file, 'orders');
+      const duplicateSubmissionKey = `${req.user.userId}:${rawOrderId.toUpperCase()}`;
+      if (activeOrderSubmissions.has(duplicateSubmissionKey)) {
+        res.status(400).json({ error: 'This order ID has already been submitted.' });
+        return;
+      }
+
+      activeOrderSubmissions.add(duplicateSubmissionKey);
+      try {
+        const duplicateOrder = await prisma.order.findFirst({
+          where: {
+            userId: req.user.userId,
+            orderId: { equals: rawOrderId, mode: 'insensitive' },
+            ...(body.replacingOrderId
+              ? { id: { not: body.replacingOrderId } }
+              : {}),
+          },
+          select: { id: true },
+        });
+
+        if (duplicateOrder) {
+          res.status(400).json({ error: 'This order ID has already been submitted.' });
+          return;
+        }
+
+        const screenshotUrl = await uploadImageToSupabase(req.file, 'orders');
       const now = new Date();
       const deadline = new Date(now.getTime() + 20 * 60 * 60 * 1000);
       const effectiveOrderId =
@@ -513,6 +538,9 @@ router.post(
       });
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
+      } finally {
+        activeOrderSubmissions.delete(duplicateSubmissionKey);
+      }
     } catch (err) {
       console.error('Create order error:', err);
       res.status(500).json({ error: 'Failed to submit order.' });

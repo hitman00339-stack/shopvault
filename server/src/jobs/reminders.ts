@@ -4,10 +4,11 @@ import {
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
 import {
+  ADMIN_EXCHANGE_HINDI_MESSAGE,
+  buildAbandonedCartHindiMessage,
+  buildMediatorReminderHindiMessage,
   getShortProductName,
-  triggerAbandonedCartCall,
-  triggerAdminExchangeAlertCall,
-  triggerMediatorReminderCall,
+  triggerHindiVoiceCall,
 } from '../utils/voiceCall';
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
@@ -67,7 +68,8 @@ export async function notifyAdminForExchangeOrder(orderId: string): Promise<void
     console.log('Outside 6 PM - 12 AM IST window, skipping call.');
   } else if (adminPhone) {
     tasks.push(
-      triggerAdminExchangeAlertCall(adminPhone, {
+      triggerHindiVoiceCall(adminPhone, ADMIN_EXCHANGE_HINDI_MESSAGE, {
+        type: 'ADMIN_EXCHANGE_ALERT',
         orderId: order.id,
         orderRef,
         dealCategory: category,
@@ -181,13 +183,18 @@ export async function processMediatorTenDayReminders(): Promise<{
     const tasks: Array<Promise<unknown>> = [];
     if (targetPhone) {
       tasks.push(
-        triggerMediatorReminderCall(targetPhone, shortProductName, {
-          orderId: order.id,
-          orderRef,
-          mediatorId: mediatorUser?.id,
-          mediatorName: mediatorDisplayName,
-          productName: shortProductName,
-        }),
+        triggerHindiVoiceCall(
+          targetPhone,
+          buildMediatorReminderHindiMessage(shortProductName),
+          {
+            type: 'MEDIATOR_REMINDER',
+            orderId: order.id,
+            orderRef,
+            mediatorId: mediatorUser?.id,
+            mediatorName: mediatorDisplayName,
+            productName: shortProductName,
+          },
+        ),
       );
     }
 
@@ -247,12 +254,17 @@ export async function processAbandonedCarts(): Promise<{
       continue;
     }
 
-    const called = await triggerAbandonedCartCall(targetPhone, shortProductName, {
-      abandonedCartId: cart.id,
-      productId: cart.productId,
-      userId: cart.userId,
-      productName: shortProductName,
-    }).catch((err) => {
+    const called = await triggerHindiVoiceCall(
+      targetPhone,
+      buildAbandonedCartHindiMessage(shortProductName),
+      {
+        type: 'ABANDONED_CART',
+        abandonedCartId: cart.id,
+        productId: cart.productId,
+        userId: cart.userId,
+        productName: shortProductName,
+      },
+    ).catch((err) => {
       console.warn(`Abandoned cart AI call failed for ${cart.id}:`, err);
       return false;
     });

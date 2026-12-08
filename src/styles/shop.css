@@ -1189,8 +1189,13 @@
 }
 
 .sv-ledger-shell .sv-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   padding: var(--space-12) var(--space-16);
-  background-color: var(--canvas);
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
 }
 
 .sv-ledger-shell .sv-table tbody td {
@@ -1523,7 +1528,7 @@
 .sv-spreadsheet-table thead th {
   position: sticky;
   top: 0;
-  z-index: 6;
+  z-index: 10;
   background-color: var(--surface-elevated);
   backdrop-filter: var(--surface-elevated-filter);
   -webkit-backdrop-filter: var(--surface-elevated-filter);

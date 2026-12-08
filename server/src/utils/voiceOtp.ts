@@ -1,3 +1,5 @@
+import { buildOtpHindiMessage, triggerHindiVoiceCall } from './voiceCall';
+
 interface OmniDimensionClient {
   calls: {
     dispatch(body: {
@@ -95,16 +97,15 @@ export async function sendVoiceOtp(
   otp: string,
 ): Promise<void> {
   const spokenOtp = otp.split('').join(' ');
-  const messageText = `नमस्ते। आपका वेरिफिकेशन कोड है: ${otp}`;
-  await dispatchVoiceCall(
-    phoneNumber,
-    {
-      message: messageText,
-      otp,
-      spoken_otp: spokenOtp,
-    },
-    'Voice OTP',
-  );
+  const messageText = buildOtpHindiMessage(otp);
+  const called = await triggerHindiVoiceCall(phoneNumber, messageText, {
+    type: 'OTP',
+    otp,
+    spoken_otp: spokenOtp,
+  });
+  if (!called) {
+    throw new Error('Failed to dispatch OmniDimension Voice OTP.');
+  }
 }
 
 export async function sendVoiceAlert(
@@ -122,4 +123,4 @@ export async function sendVoiceAlert(
   );
 }
 
-export { triggerHindiVoiceCall } from './voiceCall';
+export { triggerHindiVoiceCall };
