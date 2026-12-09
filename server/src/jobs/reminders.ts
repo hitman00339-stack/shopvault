@@ -4,9 +4,9 @@ import {
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
 import {
-  buildAbandonedCartHindiMessage,
   buildMediatorReminderHindiMessage,
   getShortProductName,
+  triggerAbandonedCartCall,
   triggerAdminExchangeAlertCall,
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
@@ -257,9 +257,9 @@ export async function processAbandonedCarts(): Promise<{
       continue;
     }
 
-    const called = await triggerHindiVoiceCall(
+    const called = await triggerAbandonedCartCall(
       targetPhone,
-      buildAbandonedCartHindiMessage(shortProductName),
+      shortProductName,
       {
         type: 'ABANDONED_CART',
         abandonedCartId: cart.id,

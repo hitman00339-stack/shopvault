@@ -20,8 +20,8 @@ export function buildMediatorReminderHindiMessage(productName: string): string {
 }
 
 export function buildAbandonedCartHindiMessage(productName: string): string {
-  const shortProductName = getShortProductName(productName, 4);
-  return `नमस्ते सर, आपने 10 मिनट पहले शॉपवॉल्ट पर ${shortProductName} देखा था लेकिन ऑर्डर नहीं किया। अगर आप इसे खरीदना चाहते हैं, तो हमारी टीम जल्द ही आपसे संपर्क करेगी। धन्यवाद।`;
+  const shortName = getShortProductName(productName, 4);
+  return `नमस्ते, मैं ShopVault से बोल रहा हूँ। आपने 10 मिनट पहले ${shortName} देखा था लेकिन ऑर्डर नहीं किया। क्या आपको कोई दिक्कत आ रही है, या आप इसे खरीदना नहीं चाहते?`;
 }
 
 /**
@@ -87,6 +87,10 @@ export async function triggerAbandonedCartCall(
   return triggerHindiVoiceCall(
     phoneNumber,
     buildAbandonedCartHindiMessage(productName),
-    extraContext,
+    {
+      await_user_response: true,
+      conversation_mode: 'interactive',
+      ...extraContext,
+    },
   );
 }
