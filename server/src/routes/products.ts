@@ -58,6 +58,7 @@ const PUBLIC_LIST_PRODUCT_SELECT = {
   brandId: true,
   dealType: true,
   dealCategory: true,
+  category: true,
   reviewInstructions: true,
   dealModel: true,
   dealFee: true,
@@ -108,6 +109,7 @@ function serializeProduct(
     brandId: string;
     dealType: string;
     dealCategory: string;
+    category?: string;
     reviewInstructions: string;
     dealModel: string;
     sellerCommission?: number;
@@ -139,6 +141,7 @@ function serializeProduct(
     brandId: p.brandId,
     dealType: p.dealType,
     dealCategory: p.dealCategory || 'STANDARD',
+    category: (p.category ?? '').trim() || 'Electronics',
     reviewInstructions: p.reviewInstructions,
     dealModel: p.dealModel,
     dealFee: p.dealModel === 'COMMISSION' ? Math.max(0, p.dealFee ?? 0) : 0,
@@ -333,6 +336,7 @@ router.post(
         brandId?: string;
         dealType?: string;
         dealCategory?: string;
+        category?: string;
         reviewInstructions?: string;
         dealModel?: string;
         sellerCommission?: number;
@@ -370,6 +374,7 @@ router.post(
         body.dealCategory === 'EXCHANGE' || body.dealCategory === 'EMPTY_BOX'
           ? body.dealCategory
           : 'STANDARD';
+      const category = (body.category ?? '').trim() || 'Electronics';
       const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
       const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
       const dealFee =
@@ -408,6 +413,7 @@ router.post(
               ? body.dealType
               : 'review',
           dealCategory,
+          category,
           reviewInstructions,
           dealModel,
           sellerCommission,
@@ -447,6 +453,7 @@ router.put(
         brandId?: string;
         dealType?: string;
         dealCategory?: string;
+        category?: string;
         reviewInstructions?: string;
         dealModel?: string;
         sellerCommission?: number;
@@ -511,6 +518,9 @@ router.put(
           brandId: body.brandId,
           dealType: body.dealType,
           ...(nextDealCategory ? { dealCategory: nextDealCategory } : {}),
+          ...(body.category !== undefined
+            ? { category: body.category.trim() || 'Electronics' }
+            : {}),
           reviewInstructions: body.reviewInstructions?.trim(),
           ...(nextDealModel
             ? { dealModel: nextDealModel, adminEarningType: nextDealModel }

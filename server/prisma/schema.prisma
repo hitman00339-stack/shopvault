@@ -61,6 +61,7 @@ model Product {
   brand              Brand    @relation(fields: [brandId], references: [id])
   dealType            String   @default("review")
   dealCategory        String   @default("STANDARD")
+  category            String   @default("Electronics")
   reviewInstructions  String
   dealModel           String   @default("MARGIN")
   sellerCommission    Float    @default(0.0)
@@ -76,6 +77,7 @@ model Product {
 
   @@index([brandId])
   @@index([dealCategory])
+  @@index([category])
   @@index([isVisible])
 }
 

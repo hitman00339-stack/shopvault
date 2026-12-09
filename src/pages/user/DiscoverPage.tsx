@@ -26,11 +26,7 @@ import {
   Toast,
   type TableColumn,
 } from '../../components/ui';
-import {
-  matchesStoreCategory,
-  STORE_CATEGORIES,
-  type StoreCategory,
-} from '../../data/categories';
+import { extractProductCategoryPills } from '../../data/categories';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
 import type { OrderSubmission, Product } from '../../data/products';
 import {
@@ -121,7 +117,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const debouncedQuery = useDebounce(query, 300);
   const [selectedCategory, setSelectedCategory] =
     useState<DealCategoryFilter>('ALL');
-  const [activeCategory, setActiveCategory] = useState<StoreCategory>('All');
+  const [selectedProductCategory, setSelectedProductCategory] =
+    useState<string>('All');
   const [activeFilter, setActiveFilter] = useState<ShopFilter>('All');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [location, setLocation] = useState(DISCOVER_LOCATIONS[0]);
@@ -149,6 +146,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     [products],
   );
 
+  const productCategories = useMemo(
+    () => extractProductCategoryPills(visibleCatalog),
+    [visibleCatalog],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
     return visibleCatalog.filter((p) => {
@@ -158,7 +160,12 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       ) {
         return false;
       }
-      if (!matchesStoreCategory(p, activeCategory)) return false;
+      if (
+        selectedProductCategory !== 'All' &&
+        (p.category ?? 'Electronics').trim() !== selectedProductCategory
+      ) {
+        return false;
+      }
       if (activeFilter === 'Amazon' && p.sourcePlatform !== 'amazon')
         return false;
       if (activeFilter === 'Flipkart' && p.sourcePlatform !== 'flipkart')
@@ -186,10 +193,17 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        p.sourcePlatform.toLowerCase().includes(q)
+        p.sourcePlatform.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
       );
     });
-  }, [visibleCatalog, selectedCategory, activeCategory, activeFilter, debouncedQuery]);
+  }, [
+    visibleCatalog,
+    selectedCategory,
+    selectedProductCategory,
+    activeFilter,
+    debouncedQuery,
+  ]);
 
   const indexedRows = useMemo(
     () => filteredProducts.map((product, index) => ({ product, index: index + 1 })),
@@ -428,13 +442,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               onClick={() => setFilterSheetOpen(true)}
               className="sv-icon-btn sv-filter-btn"
               aria-label={
-                hasActiveFilter || activeCategory !== 'All'
+                hasActiveFilter || selectedProductCategory !== 'All'
                   ? `Filter products (${activeFilter} active)`
                   : 'Filter products'
               }
             >
               <SlidersHorizontal className="w-5 h-5" aria-hidden="true" />
-              {(hasActiveFilter || activeCategory !== 'All') && (
+              {(hasActiveFilter || selectedProductCategory !== 'All') && (
                 <span className="sv-filter-dot" aria-hidden="true" />
               )}
             </button>
@@ -496,15 +510,39 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         ) : (
           <div className="sv-content-crossfade flex flex-col gap-4 sm:gap-6">
             <section aria-label="Shop catalog" className="flex flex-col gap-2 sm:gap-3">
+              {/* Dynamic Product Category Pills */}
+              <div
+                role="group"
+                aria-label="Filter deals by product category"
+                className="sv-category-strip"
+              >
+                {productCategories.map((cat) => {
+                  const active = selectedProductCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedProductCategory(cat)}
+                      aria-pressed={active}
+                      className={`sv-category-pill ${
+                        active ? 'sv-category-pill--active' : ''
+                      }`.trim()}
+                    >
+                      <span>{cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {(hasActiveFilter ||
                 selectedCategory !== 'ALL' ||
-                activeCategory !== 'All' ||
+                selectedProductCategory !== 'All' ||
                 query.trim()) && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     {hasActiveFilter && <Chip tone="neutral">{activeFilter}</Chip>}
-                    {activeCategory !== 'All' && (
-                      <Chip tone="neutral">{activeCategory}</Chip>
+                    {selectedProductCategory !== 'All' && (
+                      <Chip tone="neutral">{selectedProductCategory}</Chip>
                     )}
                   </div>
                   <Button
@@ -513,7 +551,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                     onClick={() => {
                       setActiveFilter('All');
                       setSelectedCategory('ALL');
-                      setActiveCategory('All');
+                      setSelectedProductCategory('All');
                       setQuery('');
                     }}
                   >
@@ -547,7 +585,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                     onClick: () => {
                       setActiveFilter('All');
                       setSelectedCategory('ALL');
-                      setActiveCategory('All');
+                      setSelectedProductCategory('All');
                       setQuery('');
                     },
                   }}
@@ -785,13 +823,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               aria-label="Store category filters"
               className="flex flex-wrap gap-2"
             >
-              {STORE_CATEGORIES.map((cat) => (
+              {productCategories.map((cat) => (
                 <Chip
                   key={cat}
                   interactive
-                  active={activeCategory === cat}
+                  active={selectedProductCategory === cat}
                   onClick={() => {
-                    setActiveCategory(cat);
+                    setSelectedProductCategory(cat);
                     setFilterSheetOpen(false);
                   }}
                 >
@@ -824,13 +862,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             </div>
           </div>
 
-          {(hasActiveFilter || activeCategory !== 'All') && (
+          {(hasActiveFilter || selectedProductCategory !== 'All') && (
             <Button
               variant="secondary"
               fullWidth
               onClick={() => {
                 setActiveFilter('All');
-                setActiveCategory('All');
+                setSelectedProductCategory('All');
                 setFilterSheetOpen(false);
               }}
             >

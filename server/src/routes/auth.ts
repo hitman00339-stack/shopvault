@@ -540,7 +540,14 @@ router.get('/me', authenticate, async (req: AuthenticatedRequest, res: Response)
       res.status(404).json({ error: 'User not found.' });
       return;
     }
-    res.json({ user: formatUserResponse(user) });
+    const token = signToken({
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role.toLowerCase() as 'user' | 'mediator' | 'admin',
+      mediatorStatus: user.mediatorStatus,
+    });
+    res.json({ token, user: formatUserResponse(user) });
   } catch (err) {
     console.error('Get /me error:', err);
     res.status(500).json({ error: 'Failed to load profile.' });
@@ -608,8 +615,8 @@ router.patch(
       const updated = await prisma.user.update({
         where: { id },
         data: {
-          mediatorStatus: normalized,
-          ...(normalized === 'approved' ? { role: 'mediator' } : {}),
+          mediatorStatus: normalized.toUpperCase(),
+          ...(normalized === 'approved' ? { role: 'MEDIATOR' } : {}),
         },
       });
 

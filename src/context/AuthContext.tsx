@@ -17,6 +17,7 @@ import {
   apiClient,
   ApiHttpError,
   getAuthToken,
+  setAuthToken,
 } from '../lib/apiClient';
 
 export function getHomeRouteForRole(role?: string | null): string {
@@ -66,9 +67,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     try {
-      const data = await apiClient<{ user: AuthSession }>('/api/auth/me');
+      const data = await apiClient<{ token?: string; user: AuthSession }>(
+        '/api/auth/me',
+      );
+      if (data.token) {
+        setAuthToken(data.token);
+      }
+      const prevCached = loadSession();
       saveSession(data.user);
       setUserState(data.user);
+      if (
+        prevCached &&
+        (prevCached.role !== data.user.role ||
+          (prevCached.mediatorStatus ?? '') !==
+            (data.user.mediatorStatus ?? ''))
+      ) {
+        void queryClient.invalidateQueries();
+      }
       return data.user;
     } catch (err) {
       if (err instanceof ApiHttpError && (err.status === 401 || err.status === 404)) {
@@ -86,6 +101,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshUser();
+
+    const handleVisibilityOrFocus = () => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      if (getAuthToken()) {
+        void refreshUser();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
   }, [refreshUser]);
 
   return (

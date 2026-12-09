@@ -12,6 +12,7 @@ import {
   Skeleton,
   Toast,
 } from '../../components/ui';
+import { extractProductCategoryPills } from '../../data/categories';
 import type {
   DealCategory,
   OrderSubmission,
@@ -42,6 +43,8 @@ export function MediatorShopPage() {
 
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryFilter>('ALL');
+  const [selectedProductCategory, setSelectedProductCategory] =
+    useState<string>('All');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 250);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
@@ -58,6 +61,11 @@ export function MediatorShopPage() {
     queryFn: fetchMediatorProducts,
   });
 
+  const productCategories = useMemo(
+    () => extractProductCategoryPills(products),
+    [products],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     return products.filter((p) => {
@@ -68,13 +76,20 @@ export function MediatorShopPage() {
       ) {
         return false;
       }
+      if (
+        selectedProductCategory !== 'All' &&
+        (p.category ?? 'Electronics').trim() !== selectedProductCategory
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        p.sourcePlatform.toLowerCase().includes(q)
+        p.sourcePlatform.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
       );
     });
-  }, [products, selectedCategory, debouncedSearch]);
+  }, [products, selectedCategory, selectedProductCategory, debouncedSearch]);
 
   return (
     <AppShell variant="mediator" title="Mediator Deals">
@@ -123,6 +138,30 @@ export function MediatorShopPage() {
           </div>
         </header>
 
+        {/* Horizontal Scrollable Dynamic Product Category Pills */}
+        <div
+          role="group"
+          aria-label="Filter deals by product category"
+          className="sv-category-strip"
+        >
+          {productCategories.map((cat) => {
+            const active = selectedProductCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setSelectedProductCategory(cat)}
+                aria-pressed={active}
+                className={`sv-category-pill ${
+                  active ? 'sv-category-pill--active' : ''
+                }`.trim()}
+              >
+                <span>{cat}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {isLoading ? (
           <div
             className="sv-product-grid"
@@ -158,6 +197,7 @@ export function MediatorShopPage() {
               label: 'Reset Filters',
               onClick: () => {
                 setSelectedCategory('ALL');
+                setSelectedProductCategory('All');
                 setSearch('');
               },
             }}

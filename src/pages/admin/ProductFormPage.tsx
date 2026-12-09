@@ -4,6 +4,7 @@ import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { Button, Card, Input, Toast } from '../../components/ui';
+import { DEFAULT_PRODUCT_CATEGORIES } from '../../data/categories';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
@@ -60,6 +61,7 @@ export function ProductFormPage() {
   const [brandId, setBrandId] = useState('');
   const [dealType, setDealType] = useState<ProductDealType>('review');
   const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
+  const [category, setCategory] = useState<string>('Electronics');
   const [reviewInstructions, setReviewInstructions] = useState('');
   const [available, setAvailable] = useState(10);
   const [actualPrice, setActualPrice] = useState('');
@@ -98,6 +100,7 @@ export function ProductFormPage() {
             ? found.dealCategory
             : 'STANDARD',
         );
+        setCategory(found.category?.trim() || 'Electronics');
         setReviewInstructions(found.reviewInstructions);
         setAvailable(found.available);
         setActualPrice(String(found.actualPrice));
@@ -287,6 +290,7 @@ export function ProductFormPage() {
       brandId,
       dealType,
       dealCategory,
+      category: category.trim() || 'Electronics',
       reviewInstructions: reviewInstructions.trim(),
       dealModel,
       sellerCommission:
@@ -348,6 +352,7 @@ export function ProductFormPage() {
     brandId: brandId || brands[0]?.id || '',
     dealType,
     dealCategory,
+    category: category.trim() || 'Electronics',
     reviewInstructions:
       reviewInstructions.trim() || 'Submit verified feedback after delivery.',
     dealModel,
@@ -479,6 +484,48 @@ export function ProductFormPage() {
                   {brandError}
                 </span>
               )}
+            </div>
+
+            {/* Product Category Input + Suggestions */}
+            <div className="flex flex-col gap-2">
+              <Input
+                size="lg"
+                label="Category"
+                value={category}
+                maxLength={60}
+                list="sv-product-categories-datalist"
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="Electronics, Fashion, Home Decor, Solar & Lighting..."
+                required
+              />
+              <datalist id="sv-product-categories-datalist">
+                {DEFAULT_PRODUCT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat} />
+                ))}
+              </datalist>
+              <div
+                role="group"
+                aria-label="Category suggestions"
+                className="sv-category-strip"
+              >
+                {DEFAULT_PRODUCT_CATEGORIES.map((cat) => {
+                  const active =
+                    category.trim().toLowerCase() === cat.toLowerCase();
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategory(cat)}
+                      aria-pressed={active}
+                      className={`sv-category-pill ${
+                        active ? 'sv-category-pill--active' : ''
+                      }`.trim()}
+                    >
+                      <span>{cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Source Platform Tiles */}

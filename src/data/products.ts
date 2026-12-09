@@ -36,6 +36,7 @@ export interface Product {
   brandId: string;
   dealType: ProductDealType;
   dealCategory?: DealCategory;
+  category?: string;
   reviewInstructions: string;
   dealModel?: DealModel;
   sellerCommission?: number;

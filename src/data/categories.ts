@@ -104,6 +104,44 @@ const CATEGORY_KEYWORDS: Record<Exclude<StoreCategory, 'All'>, string[]> = {
   ],
 };
 
+export const DEFAULT_PRODUCT_CATEGORIES: readonly string[] = [
+  'Electronics',
+  'Fashion',
+  'Home Decor',
+  'Solar & Lighting',
+  'Kitchen',
+];
+
+/**
+ * Builds deduplicated horizontal category pills starting with 'All'
+ * followed by default categories and any custom categories on fetched products.
+ */
+export function extractProductCategoryPills(products: Product[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = ['All'];
+  seen.add('all');
+
+  for (const cat of DEFAULT_PRODUCT_CATEGORIES) {
+    const key = cat.trim().toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(cat);
+    }
+  }
+
+  for (const prod of products) {
+    const raw = (prod.category ?? '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(raw);
+    }
+  }
+
+  return result;
+}
+
 export function matchesStoreCategory(
   product: Product,
   category: StoreCategory,
