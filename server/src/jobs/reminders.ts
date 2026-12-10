@@ -232,11 +232,11 @@ export async function processAbandonedCarts(): Promise<{
       isConverted: false,
       createdAt: { lte: cutoff },
       user: {
-        role: { notIn: ['admin', 'ADMIN'] },
+        role: { equals: 'user', mode: 'insensitive' },
       },
     },
     include: {
-      user: { select: { id: true, name: true, phone: true } },
+      user: { select: { id: true, name: true, phone: true, role: true } },
       product: { select: { id: true, name: true } },
     },
     take: 50,
@@ -244,6 +244,9 @@ export async function processAbandonedCarts(): Promise<{
 
   const calledIds: string[] = [];
   for (const cart of dueCarts) {
+    if ((cart.user?.role ?? '').trim().toLowerCase() !== 'user') {
+      continue;
+    }
     const targetPhone = cart.user?.phone?.trim() || '';
     const shortProductName = getShortProductName(
       cart.product?.name || 'ShopVault Deal',

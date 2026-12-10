@@ -598,8 +598,12 @@ router.post(
         return;
       }
 
-      if (req.user.role.toLowerCase() === 'admin') {
-        res.status(200).json({ ok: true, skipped: true });
+      if (req.user.role.toLowerCase() !== 'user') {
+        res.status(200).json({
+          ok: true,
+          skipped: true,
+          message: 'Skipped abandoned cart tracking for non-users.',
+        });
         return;
       }
 
@@ -661,8 +665,12 @@ router.post(
         return;
       }
 
-      if (req.user.role.toLowerCase() === 'admin') {
-        res.status(200).json({ ok: true, skipped: true });
+      if (req.user.role.toLowerCase() !== 'user') {
+        res.status(200).json({
+          ok: true,
+          skipped: true,
+          message: 'Skipped abandoned cart conversion for non-users.',
+        });
         return;
       }
 
@@ -698,6 +706,11 @@ router.get(
   async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const carts = await prisma.abandonedCart.findMany({
+        where: {
+          user: {
+            role: { equals: 'user', mode: 'insensitive' },
+          },
+        },
         orderBy: { createdAt: 'desc' },
         take: 100,
         include: {

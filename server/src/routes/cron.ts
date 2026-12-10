@@ -78,7 +78,7 @@ router.post(
         const cart = await prisma.abandonedCart.findUnique({
           where: { id: requestedCartId },
           include: {
-            user: { select: { id: true, name: true, phone: true } },
+            user: { select: { id: true, name: true, phone: true, role: true } },
             product: { select: { id: true, name: true } },
           },
         });
@@ -86,6 +86,13 @@ router.post(
         if (!cart) {
           res.status(404).json({
             error: 'Abandoned cart record not found.',
+          });
+          return;
+        }
+
+        if ((cart.user?.role ?? '').trim().toLowerCase() !== 'user') {
+          res.status(400).json({
+            error: 'Abandoned cart AI calls are restricted to regular users.',
           });
           return;
         }
