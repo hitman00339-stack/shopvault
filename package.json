@@ -12,6 +12,7 @@
     "@fontsource-variable/inter": "^5.2.0",
     "@fontsource/inter": "^5.2.0",
     "@tanstack/react-query": "^5.108.6",
+    "browser-image-compression": "^2.0.2",
     "framer-motion": "^15.0.1",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",

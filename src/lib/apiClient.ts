@@ -54,39 +54,63 @@ export class ApiHttpError extends Error {
   }
 }
 
+export class RequestTimeoutError extends Error {
+  readonly isTimeout = true;
+  constructor(
+    message = 'Server is taking too long to respond. Please refresh.',
+  ) {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export interface ApiClientOptions extends RequestInit {
+  timeout?: number;
+}
+
 export async function apiClient<T>(
   path: string,
-  options: RequestInit = {},
+  options: ApiClientOptions = {},
 ): Promise<T> {
+  const { timeout, ...fetchOptions } = options;
   const token = getAuthToken();
-  const headers = new Headers(options.headers);
+  const headers = new Headers(fetchOptions.headers);
 
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
   const isFormData =
-    typeof FormData !== 'undefined' && options.body instanceof FormData;
-  if (!isFormData && options.body && !headers.has('Content-Type')) {
+    typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
+  if (!isFormData && fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const method = (options.method ?? 'GET').toUpperCase();
+  const method = (fetchOptions.method ?? 'GET').toUpperCase();
   const useMutationTimeout = method !== 'GET' && method !== 'HEAD';
+  const resolvedTimeoutMs =
+    typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+      ? timeout
+      : useMutationTimeout
+        ? 10000
+        : undefined;
   const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
-  const controller = useMutationTimeout ? new AbortController() : null;
+  const controller =
+    resolvedTimeoutMs !== undefined && !fetchOptions.signal
+      ? new AbortController()
+      : null;
   const timeoutId =
-    controller !== null
-      ? window.setTimeout(() => controller.abort(), 10000)
+    controller !== null && resolvedTimeoutMs !== undefined
+      ? window.setTimeout(() => controller.abort(), resolvedTimeoutMs)
       : undefined;
 
   try {
     let response: Response;
     try {
       response = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
-        signal: options.signal ?? controller?.signal,
+        signal: fetchOptions.signal ?? controller?.signal,
       });
     } catch (err) {
       if (
@@ -94,7 +118,7 @@ export async function apiClient<T>(
         (err instanceof DOMException &&
           (err.name === 'AbortError' || err.name === 'TimeoutError'))
       ) {
-        throw new Error('Server is taking too long to respond. Please refresh.');
+        throw new RequestTimeoutError();
       }
       if (err instanceof TypeError) {
         throw new ServerWakeUpError();
@@ -126,7 +150,7 @@ export async function apiClient<T>(
       (err instanceof DOMException &&
         (err.name === 'AbortError' || err.name === 'TimeoutError'))
     ) {
-      throw new Error('Server is taking too long to respond. Please refresh.');
+      throw new RequestTimeoutError();
     }
     throw err;
   } finally {

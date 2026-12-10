@@ -946,6 +946,7 @@ export async function submitOrder(formData: FormData): Promise<OrderSubmission> 
   const created = await apiClient<OrderSubmission>('/api/orders', {
     method: 'POST',
     body: formData,
+    timeout: 60000,
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.abandonedCarts });
   return normalizeOrder(created);

@@ -7,6 +7,7 @@ import {
   type FormEvent,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
+import imageCompression from 'browser-image-compression';
 import {
   Check,
   CheckCircle2,
@@ -21,7 +22,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { BottomSheet, Button, Chip, Input } from '../ui';
+import { BottomSheet, Button, Chip, Input, Toast } from '../ui';
 import type { MediatorProfile } from '../../data/mediator';
 import {
   type DealType,
@@ -39,12 +40,16 @@ import {
   submitOrder,
   trackAbandonedCart,
 } from '../../lib/api';
-import { getAuthToken } from '../../lib/apiClient';
+import {
+  ApiHttpError,
+  getAuthToken,
+  RequestTimeoutError,
+} from '../../lib/apiClient';
 import { queryClient, queryKeys } from '../../lib/queryClient';
 import { getCommissionRefundDisplay } from '../../lib/utils';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
-const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TEN_DIGIT_PHONE_REGEX = /^\d{10}$/;
 
@@ -189,6 +194,7 @@ export function BuyNowSheet({
   const [screenshotName, setScreenshotName] = useState('');
   const [screenshotSizeError, setScreenshotSizeError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | undefined>();
+  const [uploadErrorToast, setUploadErrorToast] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -293,6 +299,7 @@ export function BuyNowSheet({
     setScreenshotName('');
     setScreenshotSizeError(undefined);
     setSubmitError(undefined);
+    setUploadErrorToast(null);
     submitLockRef.current = false;
     setIsSubmitting(false);
     setDragOver(false);
@@ -430,7 +437,7 @@ export function BuyNowSheet({
       return;
     }
     if (file.size > MAX_SCREENSHOT_BYTES) {
-      setScreenshotSizeError('Screenshot exceeds 2MB limit. Choose a smaller image.');
+      setScreenshotSizeError('Screenshot exceeds 10MB limit. Choose a smaller image.');
       return;
     }
     setScreenshotSizeError(undefined);
@@ -564,26 +571,59 @@ export function BuyNowSheet({
 
     submitLockRef.current = true;
     setIsSubmitting(true);
-
-    const formData = new FormData();
-    formData.append('productId', activeProduct.id);
-    formData.append('orderId', cleanOrderId);
-    formData.append('platformOrderId', cleanOrderId);
-    if (userEmail.trim()) {
-      formData.append('userEmail', userEmail.trim());
-    }
-    formData.append('reviewerProfileName', reviewerProfileName.trim());
-    formData.append('whatsappNumber', cleanPhoneDigits);
-    formData.append('orderDate', orderDate);
-    formData.append('orderAmount', String(parsedAmount));
-    formData.append('dealType', dealType);
-    formData.append('mediatorName', mediatorName);
-    formData.append('screenshot', screenshotFile);
-    if (replacingOrderId) {
-      formData.append('replacingOrderId', replacingOrderId);
-    }
+    setUploadErrorToast(null);
 
     try {
+      let uploadScreenshot: File = screenshotFile;
+      try {
+        const options = {
+          maxSizeMB: 0.5,
+          maxWidthOrHeight: 1200,
+          useWebWorker: true,
+        };
+        const compressedFile = await imageCompression(screenshotFile, options);
+        uploadScreenshot =
+          compressedFile instanceof File
+            ? compressedFile
+            : new File(
+                [compressedFile],
+                screenshotFile.name || 'screenshot.jpg',
+                {
+                  type:
+                    (compressedFile as Blob).type ||
+                    screenshotFile.type ||
+                    'image/jpeg',
+                },
+              );
+      } catch (compressionErr) {
+        console.warn(
+          'Image compression fallback to original file:',
+          compressionErr,
+        );
+      }
+
+      const formData = new FormData();
+      formData.append('productId', activeProduct.id);
+      formData.append('orderId', cleanOrderId);
+      formData.append('platformOrderId', cleanOrderId);
+      if (userEmail.trim()) {
+        formData.append('userEmail', userEmail.trim());
+      }
+      formData.append('reviewerProfileName', reviewerProfileName.trim());
+      formData.append('whatsappNumber', cleanPhoneDigits);
+      formData.append('orderDate', orderDate);
+      formData.append('orderAmount', String(parsedAmount));
+      formData.append('dealType', dealType);
+      formData.append('mediatorName', mediatorName);
+      formData.append(
+        'screenshot',
+        uploadScreenshot,
+        uploadScreenshot.name || screenshotFile.name || 'screenshot.jpg',
+      );
+      if (replacingOrderId) {
+        formData.append('replacingOrderId', replacingOrderId);
+      }
+
       const matchedMediator = approvedMediators.find(
         (m) => m.name.toLowerCase() === mediatorName.trim().toLowerCase(),
       );
@@ -628,11 +668,25 @@ export function BuyNowSheet({
     } catch (err) {
       submitLockRef.current = false;
       setIsSubmitting(false);
-      setSubmitError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to submit order. Please sign in and try again.',
-      );
+      const isTimeout =
+        err instanceof RequestTimeoutError ||
+        (err instanceof ApiHttpError &&
+          (err.status === 408 || err.status === 503 || err.status === 504)) ||
+        (err instanceof Error &&
+          /taking too long|timed?\s*out|timeout/i.test(err.message));
+
+      if (isTimeout) {
+        const timeoutMsg =
+          'Upload timed out. Please check your internet connection or try a smaller image.';
+        setUploadErrorToast(timeoutMsg);
+        setSubmitError(timeoutMsg);
+      } else {
+        setSubmitError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to submit order. Please sign in and try again.',
+        );
+      }
     }
   };
 
@@ -1103,7 +1157,7 @@ export function BuyNowSheet({
                     Drop desktop or full-screen order screenshot here, or tap to browse
                   </span>
                   <span className="sv-micro text-ink-tertiary">
-                    PNG, JPG, or WebP up to 2MB
+                    PNG, JPG, or WebP (auto-compressed for fast upload)
                   </span>
                 </div>
               )}
@@ -1166,7 +1220,9 @@ export function BuyNowSheet({
               disabled={!canSubmit || isSubmitting}
               className="sv-btn-lift"
             >
-              {isSubmitting ? 'Submitting order...' : 'Submit Order Form →'}
+              {isSubmitting
+                ? 'Uploading screenshot... Please wait.'
+                : 'Submit Order Form →'}
             </Button>
 
             {/* SSL Footer Micro Text */}
@@ -1244,6 +1300,12 @@ export function BuyNowSheet({
           </div>
         </BottomSheet>
       </div>
+
+      <Toast
+        message={uploadErrorToast}
+        tone="danger"
+        onDismiss={() => setUploadErrorToast(null)}
+      />
     </>
   );
 }
