@@ -12,7 +12,10 @@ import {
   Skeleton,
   Toast,
 } from '../../components/ui';
-import { extractProductCategoryPills } from '../../data/categories';
+import {
+  extractProductCategoryPills,
+  matchesProductCategory,
+} from '../../data/categories';
 import type {
   DealCategory,
   OrderSubmission,
@@ -76,10 +79,7 @@ export function MediatorShopPage() {
       ) {
         return false;
       }
-      if (
-        selectedProductCategory !== 'All' &&
-        (p.category ?? 'Electronics').trim() !== selectedProductCategory
-      ) {
+      if (!matchesProductCategory(p, selectedProductCategory)) {
         return false;
       }
       if (!q) return true;

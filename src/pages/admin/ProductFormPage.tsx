@@ -4,7 +4,7 @@ import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { Button, Card, Input, Toast } from '../../components/ui';
-import { DEFAULT_PRODUCT_CATEGORIES } from '../../data/categories';
+import { PRODUCT_CATEGORIES } from '../../lib/constants';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
@@ -495,11 +495,11 @@ export function ProductFormPage() {
                 maxLength={60}
                 list="sv-product-categories-datalist"
                 onChange={(e) => setCategory(e.target.value)}
-                placeholder="Electronics, Fashion, Home Decor, Solar & Lighting..."
+                placeholder="Electronics, Fashion, Home Decor, Storage & Organizers..."
                 required
               />
               <datalist id="sv-product-categories-datalist">
-                {DEFAULT_PRODUCT_CATEGORIES.map((cat) => (
+                {PRODUCT_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat} />
                 ))}
               </datalist>
@@ -508,7 +508,7 @@ export function ProductFormPage() {
                 aria-label="Category suggestions"
                 className="sv-category-strip"
               >
-                {DEFAULT_PRODUCT_CATEGORIES.map((cat) => {
+                {PRODUCT_CATEGORIES.map((cat) => {
                   const active =
                     category.trim().toLowerCase() === cat.toLowerCase();
                   return (

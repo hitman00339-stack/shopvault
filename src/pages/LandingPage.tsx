@@ -6,6 +6,10 @@ import { ChevronRight, Lock, Moon, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import { Button, Card, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
 import type { DealCategory, Product } from '../data/products';
+import {
+  extractProductCategoryPills,
+  matchesProductCategory,
+} from '../data/categories';
 import { fetchProducts } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
@@ -37,6 +41,8 @@ export function LandingPage() {
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>('ALL');
+  const [selectedProductCategory, setSelectedProductCategory] =
+    useState<string>('All');
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -64,12 +70,22 @@ export function LandingPage() {
     [products],
   );
 
+  const productCategories = useMemo(
+    () => extractProductCategoryPills(liveOffers),
+    [liveOffers],
+  );
+
   const filteredOffers = useMemo(() => {
-    if (selectedCategory === 'ALL') return liveOffers;
-    return liveOffers.filter(
-      (p) => (p.dealCategory ?? 'STANDARD') === selectedCategory,
-    );
-  }, [liveOffers, selectedCategory]);
+    return liveOffers.filter((p) => {
+      if (
+        selectedCategory !== 'ALL' &&
+        (p.dealCategory ?? 'STANDARD') !== selectedCategory
+      ) {
+        return false;
+      }
+      return matchesProductCategory(p, selectedProductCategory);
+    });
+  }, [liveOffers, selectedCategory, selectedProductCategory]);
 
   return (
     <div className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
@@ -167,6 +183,31 @@ export function LandingPage() {
             </div>
           </div>
 
+          {productCategories.length > 1 && (
+            <div
+              role="group"
+              aria-label="Filter deals by product category"
+              className="sv-category-strip"
+            >
+              {productCategories.map((cat) => {
+                const active = selectedProductCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedProductCategory(cat)}
+                    aria-pressed={active}
+                    className={`sv-category-pill ${
+                      active ? 'sv-category-pill--active' : ''
+                    }`.trim()}
+                  >
+                    <span>{cat}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {loading ? (
             <div
               className="sv-product-grid"
@@ -261,7 +302,10 @@ export function LandingPage() {
               }
               action={{
                 label: 'Show all offers',
-                onClick: () => setSelectedCategory('ALL'),
+                onClick: () => {
+                  setSelectedCategory('ALL');
+                  setSelectedProductCategory('All');
+                },
               }}
             />
           ) : (

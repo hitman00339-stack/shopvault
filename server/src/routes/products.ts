@@ -374,7 +374,10 @@ router.post(
         body.dealCategory === 'EXCHANGE' || body.dealCategory === 'EMPTY_BOX'
           ? body.dealCategory
           : 'STANDARD';
-      const category = (body.category ?? '').trim() || 'Electronics';
+      const category =
+        typeof body.category === 'string' && body.category.trim().length > 0
+          ? body.category.trim()
+          : 'Electronics';
       const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
       const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
       const dealFee =
@@ -518,8 +521,8 @@ router.put(
           brandId: body.brandId,
           dealType: body.dealType,
           ...(nextDealCategory ? { dealCategory: nextDealCategory } : {}),
-          ...(body.category !== undefined
-            ? { category: body.category.trim() || 'Electronics' }
+          ...(typeof body.category === 'string' && body.category.trim().length > 0
+            ? { category: body.category.trim() }
             : {}),
           reviewInstructions: body.reviewInstructions?.trim(),
           ...(nextDealModel

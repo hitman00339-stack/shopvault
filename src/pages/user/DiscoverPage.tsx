@@ -26,7 +26,10 @@ import {
   Toast,
   type TableColumn,
 } from '../../components/ui';
-import { extractProductCategoryPills } from '../../data/categories';
+import {
+  extractProductCategoryPills,
+  matchesProductCategory,
+} from '../../data/categories';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
 import type { OrderSubmission, Product } from '../../data/products';
 import {
@@ -160,10 +163,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       ) {
         return false;
       }
-      if (
-        selectedProductCategory !== 'All' &&
-        (p.category ?? 'Electronics').trim() !== selectedProductCategory
-      ) {
+      if (!matchesProductCategory(p, selectedProductCategory)) {
         return false;
       }
       if (activeFilter === 'Amazon' && p.sourcePlatform !== 'amazon')
