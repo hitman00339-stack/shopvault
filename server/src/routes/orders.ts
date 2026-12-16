@@ -222,6 +222,7 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
     productName: resolvedProductName,
     productImage: resolvedProductImage || null,
     brandName: resolvedBrandName,
+    sourcePlatform: rawProduct?.sourcePlatform ?? null,
     userId: o.userId,
     submittedAt: o.submittedAt.toISOString(),
     createdAt: (o.createdAt ?? o.submittedAt).toISOString(),

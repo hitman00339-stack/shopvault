@@ -29,6 +29,7 @@ function serializeBrand(b: {
   sellerWhatsappNumber: string | null;
   amountReceived: number;
   amountReceivedFromSeller: number;
+  _count?: { products: number };
 }) {
   const received = Math.max(
     b.amountReceivedFromSeller ?? 0,
@@ -40,6 +41,9 @@ function serializeBrand(b: {
     sellerWhatsappNumber: b.sellerWhatsappNumber ?? undefined,
     amountReceived: received,
     amountReceivedFromSeller: received,
+    ...(typeof b._count?.products === 'number'
+      ? { productCount: b._count.products }
+      : {}),
   };
 }
 
@@ -47,6 +51,11 @@ router.get('/', async (req, res: Response): Promise<void> => {
   try {
     const admin = isAdminCaller(req);
     const brands = await prisma.brand.findMany({
+      include: {
+        _count: {
+          select: { products: true },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
     res.json(
@@ -56,6 +65,7 @@ router.get('/', async (req, res: Response): Promise<void> => {
           : {
               id: b.id,
               name: b.name,
+              productCount: b._count?.products ?? 0,
             },
       ),
     );

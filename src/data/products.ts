@@ -11,6 +11,7 @@ export interface Brand {
   sellerWhatsappNumber?: string;
   amountReceived?: number;
   amountReceivedFromSeller?: number;
+  productCount?: number;
 }
 
 export interface ProductMediatorCommission {
@@ -115,6 +116,7 @@ export interface OrderSubmission {
   productName?: string | null;
   productImage?: string | null;
   brandName?: string | null;
+  sourcePlatform?: string | null;
   product?: Partial<Product> & { brand?: { id: string; name: string } | null };
 }
 

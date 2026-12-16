@@ -64,12 +64,15 @@ export function BrandsPage() {
     return brands.map((brand) => {
       const brandProducts = products.filter((p) => p.brandId === brand.id);
       const brandOrders = orders.filter(
-        (o) => productById.get(o.productId)?.brandId === brand.id,
+        (o) =>
+          (productById.get(o.productId)?.brandId ??
+            o.product?.brandId ??
+            o.product?.brand?.id) === brand.id,
       );
       const revenue = brandOrders.reduce((s, o) => s + o.orderAmount, 0);
       return {
         brand,
-        productCount: brandProducts.length,
+        productCount: Math.max(brandProducts.length, brand.productCount ?? 0),
         orderCount: brandOrders.length,
         revenue,
       };

@@ -36,7 +36,11 @@ import {
   OrderTrackingSearchBar,
   OrderTrackingSheet,
 } from '../../components/shop/OrderTrackingSheet';
-import { calculateOrderFinances, getTenDayProgress } from '../../lib/utils';
+import {
+  calculateOrderFinances,
+  getTenDayProgress,
+  resolveOrderDisplayProduct,
+} from '../../lib/utils';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -196,19 +200,23 @@ export function OrdersPage() {
       align: 'left',
       render: (order) => {
         const product = productById[order.productId];
+        const { productName, productImage } = resolveOrderDisplayProduct(
+          order,
+          product,
+        );
         return (
           <div className="flex items-center gap-3 min-w-0">
             <div className="sv-table-thumb">
               <img
-                src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                alt={product?.name ?? 'Ordered product'}
+                src={productImage || DEFAULT_PRODUCT_IMAGE}
+                alt={productName}
                 loading="lazy"
                 decoding="async"
               />
             </div>
             <div className="flex flex-col min-w-0">
               <span className="sv-label font-medium text-ink truncate max-w-44">
-                {product?.name ?? 'Shop Product'}
+                {productName}
               </span>
               <span className="sv-micro text-ink-secondary">
                 #{order.orderId || order.id.slice(-6)} · {order.orderDate}
@@ -559,6 +567,9 @@ export function OrdersPage() {
                   order.adminVerificationStatus === 'REJECTED' ||
                   order.refundStatus === 'APPROVED';
 
+                const { productName, productImage } =
+                  resolveOrderDisplayProduct(order, product);
+
                 return (
                   <motion.div
                     key={order.id}
@@ -573,8 +584,8 @@ export function OrdersPage() {
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="sv-order-thumb shrink-0">
                           <img
-                            src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                            alt={product?.name ?? 'Ordered product'}
+                            src={productImage || DEFAULT_PRODUCT_IMAGE}
+                            alt={productName}
                             loading="lazy"
                             decoding="async"
                           />
@@ -591,7 +602,7 @@ export function OrdersPage() {
                             )}
                           </div>
                           <h2 className="sv-body font-semibold text-ink m-0">
-                            {product?.name ?? 'Shop Product'}
+                            {productName}
                           </h2>
                           <span className="sv-micro text-ink-secondary tabular-nums">
                             Order #{order.orderId || order.id.slice(-6)} ·{' '}

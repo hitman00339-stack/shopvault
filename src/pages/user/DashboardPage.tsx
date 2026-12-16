@@ -43,7 +43,10 @@ import {
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
-import { calculateOrderFinances } from '../../lib/utils';
+import {
+  calculateOrderFinances,
+  resolveOrderDisplayProduct,
+} from '../../lib/utils';
 
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
@@ -248,12 +251,16 @@ export function DashboardPage() {
       align: 'left',
       render: (row) => {
         const prod = productById[row.productId];
+        const { productImage, productName } = resolveOrderDisplayProduct(
+          row,
+          prod,
+        );
         return (
           <div className="flex items-center gap-3 min-w-0">
             <div className="sv-table-thumb">
               <img
-                src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                alt={prod?.name ?? 'Order item'}
+                src={productImage || DEFAULT_PRODUCT_IMAGE}
+                alt={productName}
                 loading="lazy"
                 decoding="async"
               />
@@ -271,13 +278,14 @@ export function DashboardPage() {
       align: 'left',
       render: (row) => {
         const prod = productById[row.productId];
+        const { productName } = resolveOrderDisplayProduct(row, prod);
         return (
           <div className="flex flex-col min-w-0">
             <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? row.product?.name ?? 'Shop Order'}
+              {productName}
             </span>
             <span className="sv-micro text-ink-secondary">
-              {(prod?.sourcePlatform ?? row.product?.sourcePlatform) === 'flipkart'
+              {(prod?.sourcePlatform ?? row.sourcePlatform ?? row.product?.sourcePlatform) === 'flipkart'
                 ? 'Flipkart'
                 : 'Amazon'}
             </span>
@@ -721,19 +729,15 @@ export function DashboardPage() {
                     prod,
                     row.mediatorCommission ?? 0,
                   ).userPayout;
+                  const { productName, productImage } =
+                    resolveOrderDisplayProduct(row, prod);
                   return (
                     <Card key={row.id} className="flex flex-col gap-3">
                       <div className="flex items-start gap-3">
                         <div className="sv-table-thumb">
                           <img
-                            src={
-                              productById[row.productId]?.imageUrl ??
-                              DEFAULT_PRODUCT_IMAGE
-                            }
-                            alt={
-                              productById[row.productId]?.name ??
-                              'Ordered product'
-                            }
+                            src={productImage || DEFAULT_PRODUCT_IMAGE}
+                            alt={productName}
                             loading="lazy"
                             decoding="async"
                           />
@@ -748,7 +752,7 @@ export function DashboardPage() {
                             </Chip>
                           </div>
                           <span className="sv-label font-semibold text-ink truncate">
-                            {productById[row.productId]?.name ?? 'Shop Order'}
+                            {productName}
                           </span>
                         </div>
                       </div>

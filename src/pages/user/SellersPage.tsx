@@ -18,6 +18,7 @@ import {
   fetchUserOrders,
   formatINR,
 } from '../../lib/api';
+import { resolveOrderDisplayProduct } from '../../lib/utils';
 
 interface SellerOrderRow {
   id: string;
@@ -73,8 +74,15 @@ export function SellersPage() {
     const groups = new Map<string, BrandGroup>();
     for (const order of completed) {
       const prod = prodById.get(order.productId);
-      const brandId = prod?.brandId ?? 'unassigned';
-      const brandName = brandById.get(brandId) ?? 'General Brand';
+      const brandId =
+        prod?.brandId ?? order.product?.brand?.id ?? 'unassigned';
+      const { productName, brandName: resolvedBrand } =
+        resolveOrderDisplayProduct(
+          order,
+          prod,
+          brandId !== 'unassigned' ? { name: brandById.get(brandId) } : undefined,
+        );
+      const brandName = resolvedBrand || '—';
       const reviewDate = order.reviewSubmittedAt
         ? order.reviewSubmittedAt.slice(0, 10)
         : order.mediatorVerification.verifiedAt
@@ -84,7 +92,7 @@ export function SellersPage() {
       const row: SellerOrderRow = {
         id: order.id,
         brandName,
-        productName: prod?.name ?? 'Shop Product',
+        productName,
         orderDate: order.orderDate,
         reviewDate,
         amount: order.orderAmount,

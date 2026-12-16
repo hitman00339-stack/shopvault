@@ -29,7 +29,11 @@ import {
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { queryKeys } from '../../lib/queryClient';
-import { formatINR, getTenDayProgress } from '../../lib/utils';
+import {
+  formatINR,
+  getTenDayProgress,
+  resolveOrderDisplayProduct,
+} from '../../lib/utils';
 
 const SubmitReviewSheet = lazy(() =>
   import('../../components/shop/SubmitReviewSheet').then((m) => ({
@@ -187,21 +191,25 @@ export function MyOrdersPage() {
       align: 'left',
       render: (row) => {
         const prod = productById[row.productId];
+        const { productName, productImage } = resolveOrderDisplayProduct(
+          row,
+          prod,
+        );
         return (
           <div className="flex items-center gap-3 min-w-0 max-w-xs">
             <div className="sv-ledger-thumb">
               <img
-                src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                alt={prod?.name ?? 'Product'}
+                src={productImage || DEFAULT_PRODUCT_IMAGE}
+                alt={productName}
                 loading="lazy"
                 decoding="async"
               />
             </div>
             <span
               className="sv-body font-semibold text-ink truncate"
-              title={prod?.name}
+              title={productName}
             >
-              {prod?.name ?? 'Shop Product'}
+              {productName}
             </span>
           </div>
         );
@@ -509,6 +517,8 @@ export function MyOrdersPage() {
                 const isHalted =
                   row.adminVerificationStatus === 'REJECTED' ||
                   row.refundStatus === 'APPROVED';
+                const { productName, productImage } =
+                  resolveOrderDisplayProduct(row, prod);
 
                 return (
                   <motion.div
@@ -524,8 +534,8 @@ export function MyOrdersPage() {
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="sv-order-thumb shrink-0">
                           <img
-                            src={prod?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                            alt={prod?.name ?? 'Product'}
+                            src={productImage || DEFAULT_PRODUCT_IMAGE}
+                            alt={productName}
                             loading="lazy"
                             decoding="async"
                           />
@@ -538,7 +548,7 @@ export function MyOrdersPage() {
                             </Chip>
                           </div>
                           <h2 className="sv-body font-semibold text-ink m-0">
-                            {prod?.name ?? 'Shop Product'}
+                            {productName}
                           </h2>
                           <span className="sv-micro text-ink-secondary tabular-nums">
                             #{row.orderId || row.id.slice(-6)} · {row.orderDate}
