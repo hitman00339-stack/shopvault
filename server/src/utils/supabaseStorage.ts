@@ -28,7 +28,7 @@ function getSupabaseClient(): SupabaseClient {
  */
 export async function uploadImageToSupabase(
   file: Express.Multer.File,
-  folder: 'orders' | 'reviews' | 'support',
+  folder: 'orders' | 'reviews' | 'support' | 'products',
 ): Promise<string> {
   const client = getSupabaseClient();
   const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
