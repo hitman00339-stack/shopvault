@@ -1034,7 +1034,9 @@
 
 .sv-auth-card {
   width: 100%;
-  background-color: var(--surface);
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
   border: var(--hairline) solid var(--line);
   border-radius: var(--r-lg);
   box-shadow: var(--elev-2);
@@ -1044,6 +1046,45 @@
 @media (min-width: 640px) {
   .sv-auth-card {
     padding: var(--space-32);
+  }
+}
+
+.sv-auth-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-mobile);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--r-sm);
+  border: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: var(--text-label);
+  line-height: var(--lh-label);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color var(--dur-press) var(--ease-press),
+    background-color var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-auth-link {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-auth-link:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring-accent);
+  outline-offset: var(--focus-offset);
+}
+
+@media (hover: hover) {
+  .sv-auth-link:hover {
+    background-color: var(--accent-soft);
+  }
+
+  [data-theme="dark"] .sv-auth-link:hover {
+    background-color: var(--success-tint);
   }
 }
 

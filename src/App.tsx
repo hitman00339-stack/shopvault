@@ -1,11 +1,10 @@
-import { useEffect } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { queryClient } from './lib/queryClient';
-import { getAuthToken } from './lib/apiClient';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { RequireAdmin } from './components/auth/RequireAdmin';
 import { RequireMediator } from './components/auth/RequireMediator';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
@@ -38,25 +37,11 @@ import { AdminDealsPage } from './pages/admin/DealsPage';
 import { SettingsPage } from './pages/admin/SettingsPage';
 import { SupportPage as AdminSupportPage } from './pages/admin/SupportPage';
 
-function AuthRouteSync() {
-  const { pathname } = useLocation();
-  const { refreshUser } = useAuth();
-
-  useEffect(() => {
-    if (getAuthToken()) {
-      void refreshUser();
-    }
-  }, [pathname, refreshUser]);
-
-  return null;
-}
-
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-        <AuthRouteSync />
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -283,7 +268,9 @@ export function App() {
             path="/admin"
             element={
               <ProtectedRoute allowedRoles={['admin']}>
-                <Navigate to="/admin/dashboard" replace />
+                <RequireAdmin>
+                  <Navigate to="/admin/dashboard" replace />
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />
@@ -291,7 +278,9 @@ export function App() {
             path="/admin/dashboard"
             element={
               <ProtectedRoute allowedRoles={['admin']}>
-                <DashboardPage />
+                <RequireAdmin>
+                  <DashboardPage />
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />

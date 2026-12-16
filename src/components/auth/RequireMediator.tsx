@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { Button, EmptyState } from '../ui';
+import { Button, EmptyState, Logo } from '../ui';
 
 export interface RequireMediatorProps {
   children: ReactNode;
@@ -10,7 +10,7 @@ export interface RequireMediatorProps {
 
 export function RequireMediator({ children }: RequireMediatorProps) {
   const navigate = useNavigate();
-  const { user, loading, refreshUser, logout } = useAuth();
+  const { user, isLoading, refreshUser, logout } = useAuth();
 
   const isMediator = (user?.role ?? '').trim().toUpperCase() === 'MEDIATOR';
   const mediatorStatus = (user?.mediatorStatus ?? '').trim().toUpperCase();
@@ -18,10 +18,10 @@ export function RequireMediator({ children }: RequireMediatorProps) {
   const isRejected = mediatorStatus === 'REJECTED';
 
   useEffect(() => {
-    if (!loading && !isApproved) {
-      void refreshUser();
+    if (!isLoading && !isApproved) {
+      void refreshUser(false);
     }
-  }, [loading, isApproved, refreshUser]);
+  }, [isLoading, isApproved, refreshUser]);
 
   const handleRefreshSession = () => {
     logout();
@@ -33,13 +33,14 @@ export function RequireMediator({ children }: RequireMediatorProps) {
     navigate('/login', { replace: true });
   };
 
-  if (loading) {
+  if (isLoading && !isApproved) {
     return (
       <div
-        className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-3 px-6"
+        className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6"
         role="status"
         aria-live="polite"
       >
+        <Logo size="md" />
         <span className="sv-spinner" aria-hidden="true" />
         <span className="sv-label text-ink-secondary">
           Checking mediator approval status...

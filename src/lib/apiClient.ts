@@ -2,6 +2,8 @@ export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
 const TOKEN_KEY = 'sv_auth_token';
+export const USER_KEY = 'sv_auth_user';
+const LEGACY_USER_KEY = 'sv_auth_session';
 
 export function getAuthToken(): string | null {
   try {
@@ -22,6 +24,16 @@ export function setAuthToken(token: string): void {
 export function clearAuthToken(): void {
   try {
     window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearStoredAuthStorage(): void {
+  clearAuthToken();
+  try {
+    window.localStorage.removeItem(USER_KEY);
+    window.localStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // Ignore storage errors
   }
@@ -136,6 +148,21 @@ export async function apiClient<T>(
       : await response.text();
 
     if (!response.ok) {
+      const isPublicAuthAttempt =
+        path.startsWith('/api/auth/login') ||
+        path.startsWith('/api/auth/signup') ||
+        path.startsWith('/api/auth/verify-otp') ||
+        path.startsWith('/api/auth/send-otp') ||
+        path.startsWith('/api/auth/set-password');
+
+      if (
+        token &&
+        !isPublicAuthAttempt &&
+        (response.status === 401 || response.status === 403)
+      ) {
+        clearStoredAuthStorage();
+      }
+
       const message =
         typeof payload === 'object' && payload !== null && 'error' in payload
           ? String((payload as { error: unknown }).error)

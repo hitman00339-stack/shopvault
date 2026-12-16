@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Navigate } from 'react-router-dom';
 import { getHomeRouteForRole, useAuth } from '../../context/AuthContext';
+import { Logo } from '../ui';
 
 export interface ProtectedRouteProps {
   children: ReactNode;
@@ -11,15 +12,16 @@ export function ProtectedRoute({
   children,
   allowedRoles,
 }: ProtectedRouteProps) {
-  const { user, loading } = useAuth();
+  const { user, isLoading } = useAuth();
 
-  if (loading) {
+  if (isLoading && !user) {
     return (
       <div
-        className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-3 px-6"
+        className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6"
         role="status"
         aria-live="polite"
       >
+        <Logo size="md" />
         <span className="sv-spinner" aria-hidden="true" />
         <span className="sv-label text-ink-secondary">
           Restoring your ShopVault session...
@@ -36,6 +38,21 @@ export function ProtectedRoute({
     const userRole = (user.role ?? 'user').toLowerCase();
     const allowed = allowedRoles.map((r) => r.toLowerCase());
     if (!allowed.includes(userRole)) {
+      if (isLoading) {
+        return (
+          <div
+            className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6"
+            role="status"
+            aria-live="polite"
+          >
+            <Logo size="md" />
+            <span className="sv-spinner" aria-hidden="true" />
+            <span className="sv-label text-ink-secondary">
+              Verifying account access...
+            </span>
+          </div>
+        );
+      }
       return <Navigate to={getHomeRouteForRole(user.role)} replace />;
     }
   }

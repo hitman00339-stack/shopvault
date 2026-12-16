@@ -11,7 +11,6 @@ import {
   Clock,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   Mail,
   Moon,
@@ -32,30 +31,10 @@ interface LoginLocationState {
   prefillEmail?: string;
 }
 
-const REMEMBER_EMAIL_KEY = 'sv_remember_email';
-
-const LOGIN_ROLES: Array<{ id: 'member' | 'mediator'; label: string }> = [
-  { id: 'member', label: 'Member' },
-  { id: 'mediator', label: 'Mediator' },
-];
-
-const AUTH_METHODS: Array<{ id: 'password' | 'otp'; label: string }> = [
-  { id: 'password', label: 'Password' },
-  { id: 'otp', label: 'OTP' },
-];
-
 const OTP_CHANNELS: Array<{ id: 'email' | 'voice'; label: string }> = [
   { id: 'email', label: 'Email OTP' },
   { id: 'voice', label: 'Voice Call' },
 ];
-
-function readRememberedEmail(): string {
-  try {
-    return window.localStorage.getItem(REMEMBER_EMAIL_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -66,15 +45,9 @@ export function LoginPage() {
   const shouldReduceMotion = useReducedMotion();
 
   const prefillState = location.state as LoginLocationState | null;
-  const rememberedEmail = readRememberedEmail();
   const initialEmail =
-    prefillState?.prefillEmail ?? searchParams.get('email') ?? rememberedEmail;
+    prefillState?.prefillEmail ?? searchParams.get('email') ?? '';
 
-  const [roleView, setRoleView] = useState<'member' | 'mediator'>(() =>
-    searchParams.get('role')?.toLowerCase() === 'mediator'
-      ? 'mediator'
-      : 'member',
-  );
   const [authMethod, setAuthMethod] = useState<'password' | 'otp'>('password');
   const [otpChannel, setOtpChannel] = useState<'email' | 'voice'>('email');
   const [otpStage, setOtpStage] = useState<'request' | 'verify'>('request');
@@ -84,7 +57,6 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [otp, setOtp] = useState('');
   const [resendSeconds, setResendSeconds] = useState(0);
-  const [rememberMe, setRememberMe] = useState(() => Boolean(rememberedEmail));
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
@@ -113,18 +85,6 @@ export function LoginPage() {
     setError(err instanceof Error ? err.message : fallback);
   };
 
-  const persistRememberedEmail = (trimmedEmail: string) => {
-    try {
-      if (rememberMe) {
-        window.localStorage.setItem(REMEMBER_EMAIL_KEY, trimmedEmail);
-      } else {
-        window.localStorage.removeItem(REMEMBER_EMAIL_KEY);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = email.trim();
@@ -143,7 +103,6 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await loginWithPassword({ email: trimmed, password });
-      persistRememberedEmail(trimmed);
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
@@ -201,7 +160,6 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await verifyOtp({ email: trimmed, otp });
-      persistRememberedEmail(trimmed);
       setUser(session);
       navigate(getHomeRouteForRole(session.role), { replace: true });
     } catch (err) {
@@ -211,11 +169,13 @@ export function LoginPage() {
     }
   };
 
-  const roleIndex = LOGIN_ROLES.findIndex((r) => r.id === roleView);
-  const methodIndex = AUTH_METHODS.findIndex((m) => m.id === authMethod);
   const channelIndex = OTP_CHANNELS.findIndex((c) => c.id === otpChannel);
 
-  const cardMotion = shouldReduceMotion
+  const shellCardMotion = shouldReduceMotion
+    ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
+    : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
+
+  const stepMotion = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } }
     : {
         initial: { opacity: 0, y: 8 },
@@ -233,7 +193,7 @@ export function LoginPage() {
 
   return (
     <div className="sv-auth-split">
-      {/* Left Deep Green Brand Panel */}
+      {/* Left Deep-Green Brand Panel */}
       <aside className="sv-auth-brand-panel" aria-label="ShopVault highlights">
         <div className="sv-auth-brand-glow" aria-hidden="true" />
         <div className="sv-auth-brand-glow-secondary" aria-hidden="true" />
@@ -251,10 +211,10 @@ export function LoginPage() {
         <div className="relative z-10 flex flex-col gap-4 max-w-lg my-auto py-12">
           <span className="sv-micro opacity-85">VERIFIED DEALS</span>
           <h1 className="sv-display">
-            Join the quiet place for loud deals.
+            The quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Claim Amazon and Flipkart offers, track your 10-day window, and settle payouts cleanly.
+            Claim curated offers, track your 10-day review window, and settle payouts cleanly.
           </p>
         </div>
 
@@ -264,32 +224,32 @@ export function LoginPage() {
             <div className="flex flex-col">
               <span className="sv-label font-semibold">Escrow Protected</span>
               <span className="sv-micro opacity-80">
-                Every claim backed by verified review &amp; settlement check
+                Every claim backed by verified proof and settlement tracking
               </span>
             </div>
           </div>
           <div className="sv-auth-trust-item">
-            <KeyRound className="w-5 h-5 shrink-0" aria-hidden="true" />
+            <Clock className="w-5 h-5 shrink-0" aria-hidden="true" />
             <div className="flex flex-col">
-              <span className="sv-label font-semibold">Flexible Sign-In</span>
+              <span className="sv-label font-semibold">Live 10-Day Timeline</span>
               <span className="sv-micro opacity-80">
-                Password login, Email OTP, or instant Hindi Voice Call OTP
+                Clear review windows and transparent payout milestones
               </span>
             </div>
           </div>
           <div className="sv-auth-trust-item">
             <ShieldCheck className="w-5 h-5 shrink-0" aria-hidden="true" />
             <div className="flex flex-col">
-              <span className="sv-label font-semibold">Mediator Ready</span>
+              <span className="sv-label font-semibold">Verified Ecosystem</span>
               <span className="sv-micro opacity-80">
-                Dedicated portal access for verified partners
+                Trusted by active shoppers, mediators, and partner brands
               </span>
             </div>
           </div>
         </div>
       </aside>
 
-      {/* Right Floating Card Form Panel */}
+      {/* Right Floating Glass Card Panel */}
       <div className="sv-auth-form-panel">
         <header className="lg:hidden sv-glass sticky top-0 z-20 border-b border-line">
           <div className="px-6 py-3 flex items-center justify-between gap-4">
@@ -335,87 +295,21 @@ export function LoginPage() {
         </div>
 
         <main className="flex-1 flex items-center justify-center px-4 py-6 sm:px-8">
-          <div className="w-full max-w-md sv-auth-card flex flex-col gap-5 overflow-hidden">
+          <motion.div
+            {...shellCardMotion}
+            transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+            className="w-full max-w-md sv-auth-card flex flex-col gap-5 overflow-hidden"
+          >
             <header className="flex flex-col gap-1">
-              <h2 className="sv-h1 font-bold text-ink">Sign in</h2>
+              <h2 className="sv-h1 font-bold text-ink">
+                {authMethod === 'otp' ? 'Sign in with OTP' : 'Sign in'}
+              </h2>
               <p className="sv-label text-ink-secondary m-0">
-                {roleView === 'mediator'
-                  ? 'Access your Mediator queue and commissions.'
-                  : 'Access your ShopVault deals and payouts.'}
+                {authMethod === 'otp'
+                  ? 'Verify using a 6-digit code sent to your account.'
+                  : 'Enter your email and password to continue.'}
               </p>
             </header>
-
-            {/* 1. Role Pill Segmented Control: Member | Mediator */}
-            <div
-              role="group"
-              aria-label="Account portal type"
-              className="sv-segmented-control"
-            >
-              <span
-                aria-hidden="true"
-                className="sv-segmented-slider"
-                style={{
-                  width: 'calc((100% - var(--space-8)) / 2)',
-                  transform: `translateX(${roleIndex * 100}%)`,
-                }}
-              />
-              {LOGIN_ROLES.map((item) => {
-                const selected = roleView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setRoleView(item.id);
-                      setError(undefined);
-                    }}
-                    aria-pressed={selected}
-                    className={`sv-segmented-option ${
-                      selected ? 'sv-segmented-option--active' : ''
-                    }`.trim()}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* 2. Auth Method Pill Segmented Control: Password | OTP */}
-            <div
-              role="group"
-              aria-label="Login method"
-              className="sv-segmented-control"
-            >
-              <span
-                aria-hidden="true"
-                className="sv-segmented-slider"
-                style={{
-                  width: 'calc((100% - var(--space-8)) / 2)',
-                  transform: `translateX(${methodIndex * 100}%)`,
-                }}
-              />
-              {AUTH_METHODS.map((item) => {
-                const selected = authMethod === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setAuthMethod(item.id);
-                      setOtpStage('request');
-                      setError(undefined);
-                      setWakeUpNotice(undefined);
-                    }}
-                    aria-pressed={selected}
-                    className={`sv-segmented-option ${
-                      selected ? 'sv-segmented-option--active' : ''
-                    }`.trim()}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
 
             <AnimatePresence mode="wait">
               {wakeUpNotice && (
@@ -437,8 +331,8 @@ export function LoginPage() {
               {authMethod === 'password' ? (
                 <motion.form
                   key="login-password-form"
-                  {...cardMotion}
-                  transition={{ duration: 0.22 }}
+                  {...stepMotion}
+                  transition={{ duration: 0.2 }}
                   onSubmit={handlePasswordSubmit}
                   noValidate
                   className="flex flex-col gap-4"
@@ -446,36 +340,24 @@ export function LoginPage() {
                   <Input
                     size="lg"
                     type="email"
-                    label="Email address"
+                    label="Email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="name@example.com"
+                    autoComplete="email"
                     required
                   />
 
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="sv-login-password"
-                        className="sv-label text-ink"
-                      >
-                        Password
-                      </label>
-                      <Link
-                        to="/forgot-password"
-                        state={{ prefillEmail: email.trim() }}
-                        className="sv-label font-semibold text-accent no-underline"
-                      >
-                        Forgot Password?
-                      </Link>
-                    </div>
+                  <div className="flex flex-col gap-1">
                     <Input
                       id="sv-login-password"
                       size="lg"
                       type={showPassword ? 'text' : 'password'}
+                      label="Password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter password"
+                      placeholder="Enter your password"
+                      autoComplete="current-password"
                       rightElement={
                         <button
                           type="button"
@@ -494,36 +376,16 @@ export function LoginPage() {
                       }
                       required
                     />
+                    <div className="flex justify-end">
+                      <Link
+                        to="/forgot-password"
+                        state={{ prefillEmail: email.trim() }}
+                        className="sv-auth-link font-medium text-accent"
+                      >
+                        Forgot password?
+                      </Link>
+                    </div>
                   </div>
-
-                  <label className="sv-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={rememberMe}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setRememberMe(checked);
-                        if (!checked) {
-                          try {
-                            window.localStorage.removeItem(REMEMBER_EMAIL_KEY);
-                          } catch {
-                            // Ignore storage errors
-                          }
-                        } else if (email.trim()) {
-                          try {
-                            window.localStorage.setItem(
-                              REMEMBER_EMAIL_KEY,
-                              email.trim(),
-                            );
-                          } catch {
-                            // Ignore storage errors
-                          }
-                        }
-                      }}
-                      className="sv-checkbox-input"
-                    />
-                    <span className="sv-label text-ink">Remember Me</span>
-                  </label>
 
                   {error && (
                     <span className="sv-label text-danger" role="alert">
@@ -537,17 +399,32 @@ export function LoginPage() {
                     size="lg"
                     fullWidth
                     loading={submitting}
-                    className="sv-btn-lift mt-1"
+                    className="sv-btn-lift"
                     rightIcon={<ArrowRight className="w-4 h-4" />}
                   >
                     {submitting ? 'Signing in...' : 'Sign In'}
                   </Button>
+
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMethod('otp');
+                        setOtpStage('request');
+                        setError(undefined);
+                        setWakeUpNotice(undefined);
+                      }}
+                      className="sv-auth-link font-medium text-ink-secondary"
+                    >
+                      Sign in with OTP instead
+                    </button>
+                  </div>
                 </motion.form>
               ) : otpStage === 'request' ? (
                 <motion.form
                   key="login-otp-request"
-                  {...cardMotion}
-                  transition={{ duration: 0.22 }}
+                  {...stepMotion}
+                  transition={{ duration: 0.2 }}
                   onSubmit={handleSendOtp}
                   noValidate
                   className="flex flex-col gap-4"
@@ -555,17 +432,17 @@ export function LoginPage() {
                   <Input
                     size="lg"
                     type="email"
-                    label="Email address"
+                    label="Email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="name@example.com"
+                    autoComplete="email"
                     required
                   />
 
-                  {/* 3. Small OTP Delivery Channel Toggle: Email OTP | Voice Call */}
                   <div className="flex flex-col gap-1.5">
                     <span className="sv-micro text-ink-secondary">
-                      OTP Delivery
+                      Verification Method
                     </span>
                     <div
                       role="group"
@@ -596,9 +473,15 @@ export function LoginPage() {
                             }`.trim()}
                           >
                             {ch.id === 'email' ? (
-                              <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <Mail
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <PhoneCall className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <PhoneCall
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
                             )}
                             <span>{ch.label}</span>
                           </button>
@@ -611,7 +494,7 @@ export function LoginPage() {
                     <Input
                       size="lg"
                       type="tel"
-                      label="Phone Number"
+                      label="Mobile number"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="10-digit mobile number"
@@ -642,12 +525,27 @@ export function LoginPage() {
                         ? 'Send Voice Call OTP'
                         : 'Send Email OTP'}
                   </Button>
+
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMethod('password');
+                        setOtpStage('request');
+                        setError(undefined);
+                        setWakeUpNotice(undefined);
+                      }}
+                      className="sv-auth-link font-medium text-ink-secondary"
+                    >
+                      Sign in with password instead
+                    </button>
+                  </div>
                 </motion.form>
               ) : (
                 <motion.form
                   key="login-otp-verify"
-                  {...cardMotion}
-                  transition={{ duration: 0.22 }}
+                  {...stepMotion}
+                  transition={{ duration: 0.2 }}
                   onSubmit={handleVerifyOtp}
                   noValidate
                   className="flex flex-col gap-4"
@@ -674,7 +572,7 @@ export function LoginPage() {
                         type="button"
                         disabled={submitting}
                         onClick={() => void handleSendOtp()}
-                        className="sv-label font-semibold text-accent bg-transparent border-0 p-0 cursor-pointer"
+                        className="sv-auth-link font-semibold text-accent"
                       >
                         Resend OTP
                       </button>
@@ -685,7 +583,7 @@ export function LoginPage() {
                         setError(undefined);
                         setOtpStage('request');
                       }}
-                      className="sv-label text-ink-secondary bg-transparent border-0 p-0 cursor-pointer"
+                      className="sv-auth-link text-ink-secondary"
                     >
                       Change channel
                     </button>
@@ -702,24 +600,45 @@ export function LoginPage() {
                   >
                     {submitting ? 'Verifying...' : 'Verify & Sign In'}
                   </Button>
+
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMethod('password');
+                        setOtpStage('request');
+                        setError(undefined);
+                        setWakeUpNotice(undefined);
+                      }}
+                      className="sv-auth-link font-medium text-ink-secondary"
+                    >
+                      Sign in with password instead
+                    </button>
+                  </div>
                 </motion.form>
               )}
             </AnimatePresence>
 
-            <div className="flex items-center justify-between gap-2 pt-3 border-t border-line">
-              <span className="sv-label text-ink-secondary">New to ShopVault?</span>
-              <Link
-                to={
-                  roleView === 'mediator'
-                    ? '/signup?role=mediator'
-                    : '/signup'
-                }
-                className="sv-tap-link sv-label font-semibold text-accent no-underline"
-              >
-                Create Account →
-              </Link>
-            </div>
-          </div>
+            <footer className="flex flex-col gap-2 pt-3 border-t border-line">
+              <div className="flex items-center justify-between gap-2">
+                <span className="sv-label text-ink-secondary">New to ShopVault?</span>
+                <Link
+                  to="/signup"
+                  className="sv-auth-link font-semibold text-accent"
+                >
+                  Create account
+                </Link>
+              </div>
+              <div className="flex justify-center">
+                <Link
+                  to="/signup?role=mediator"
+                  className="sv-auth-link text-ink-secondary"
+                >
+                  Become a Mediator
+                </Link>
+              </div>
+            </footer>
+          </motion.div>
         </main>
       </div>
     </div>

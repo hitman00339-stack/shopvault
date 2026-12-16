@@ -12,10 +12,11 @@ import type {
 } from '../data/products';
 import {
   apiClient,
-  clearAuthToken,
+  clearStoredAuthStorage,
   getAuthToken,
   resolveAssetUrl,
   setAuthToken,
+  USER_KEY,
 } from './apiClient';
 
 import { formatINR } from './utils';
@@ -44,7 +45,7 @@ interface AuthResponse {
   user: AuthSession;
 }
 
-const SESSION_KEY = 'sv_auth_session';
+const LEGACY_USER_KEY = 'sv_auth_session';
 const SAVED_KEY = 'sv_saved_products';
 const RECENT_KEY = 'sv_recent_products';
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
@@ -200,9 +201,16 @@ export function discountPercent(actual: number, offer: number): number {
 
 export function loadSession(): AuthSession | null {
   try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
+    const raw = window.localStorage.getItem(USER_KEY);
     if (raw) {
       return JSON.parse(raw) as AuthSession;
+    }
+    const legacyRaw = window.localStorage.getItem(LEGACY_USER_KEY);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw) as AuthSession;
+      window.localStorage.setItem(USER_KEY, JSON.stringify(parsed));
+      window.localStorage.removeItem(LEGACY_USER_KEY);
+      return parsed;
     }
   } catch {
     // Ignore storage errors
@@ -212,19 +220,15 @@ export function loadSession(): AuthSession | null {
 
 export function saveSession(session: AuthSession): void {
   try {
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    window.localStorage.setItem(USER_KEY, JSON.stringify(session));
+    window.localStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // Ignore storage quota errors
   }
 }
 
 export function clearSession(): void {
-  clearAuthToken();
-  try {
-    window.localStorage.removeItem(SESSION_KEY);
-  } catch {
-    // Ignore storage errors
-  }
+  clearStoredAuthStorage();
 }
 
 function normalizeOrder(order: OrderSubmission): OrderSubmission {
