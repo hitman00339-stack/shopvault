@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { prisma } from '../prisma';
 import { handleGetSharedLedger } from './orders';
+import { resolveProductImageUrl } from '../utils/productImage';
 
 const router = Router();
 
@@ -144,6 +145,7 @@ router.get(
             select: {
               id: true,
               name: true,
+              imageUrl: true,
               sourcePlatform: true,
               updatedAt: true,
               brand: {
@@ -185,13 +187,17 @@ router.get(
           orderAmount: o.orderAmount,
           screenshotUrl: o.screenshotUrl,
           productId: o.productId,
-          productName: o.product?.name ?? 'Shop Product',
-          productImageUrl: `/api/products/${o.productId}/image?v=${
-            o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
-          }`,
-          brandName:
-            o.product?.brand?.name ??
-            (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
+          productName:
+            o.product?.name?.trim() ||
+            (o.productId
+              ? `Product Unavailable (#${o.productId})`
+              : 'Product Unavailable'),
+          productImageUrl: resolveProductImageUrl(
+            o.product?.id ?? o.productId,
+            o.product?.imageUrl,
+            o.product?.updatedAt,
+          ),
+          brandName: o.product?.brand?.name?.trim() || '—',
           statusLabel: state.label,
           statusTone: state.tone,
           commission,

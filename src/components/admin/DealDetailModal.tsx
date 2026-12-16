@@ -23,6 +23,7 @@ import {
   calculateReviewDaysLeft,
   formatINR,
   getReviewCountdownInfo,
+  resolveOrderDisplayProduct,
 } from '../../lib/utils';
 
 export interface DealDetailModalProps {
@@ -111,18 +112,25 @@ export function DealDetailModal({
   const stateLabel = getReadableStateLabel(escrow.code);
   const daysLeft = calculateReviewDaysLeft(order);
   const reviewCountdown = getReviewCountdownInfo(order);
+  const effectiveProduct =
+    product ??
+    (order.product?.id ? (order.product as Partial<Product>) : undefined);
+  const { productName, productImage, brandName } = resolveOrderDisplayProduct(
+    order,
+    effectiveProduct,
+    brand,
+  );
   const finances = isRestrictedView
     ? null
     : calculateOrderFinances(
         order,
-        product,
+        effectiveProduct,
         order.mediatorCommission ?? 0,
       );
   const userVisiblePayout = isUserView
     ? calculateOrderFinances(
         order,
-        product ??
-          order.product ??
+        effectiveProduct ??
           (order.offerPrice !== undefined
             ? { offerPrice: order.offerPrice }
             : undefined),
@@ -300,18 +308,18 @@ export function DealDetailModal({
             <div className="flex items-center gap-3 min-w-0">
               <div className="sv-ledger-thumb">
                 <img
-                  src={product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE}
-                  alt={product?.name ?? 'Product thumbnail'}
+                  src={productImage || DEFAULT_PRODUCT_IMAGE}
+                  alt={productName}
                   loading="lazy"
                   decoding="async"
                 />
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="sv-body font-semibold text-ink truncate">
-                  {product?.name ?? 'Shop Product'}
+                  {productName}
                 </span>
                 <span className="sv-micro text-ink-secondary truncate">
-                  {brand?.name ?? product?.sourcePlatform?.toUpperCase() ?? 'Partner'} ·{' '}
+                  {brandName} ·{' '}
                   Order Date: {order.orderDate || '—'} ·{' '}
                   {order.dealType === 'rating' ? 'Rating Deal' : 'Review Deal'}
                 </span>

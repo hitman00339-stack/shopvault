@@ -6,6 +6,7 @@ import { prisma } from '../prisma';
 import { SUPABASE_BUCKET, uploadImageToSupabase } from '../utils/supabaseStorage';
 
 interface BasketProductSeed {
+  deterministicId: string;
   index: number;
   name: string;
   sourceUrl: string;
@@ -13,51 +14,61 @@ interface BasketProductSeed {
 
 const ROYAL_TREND_BASKETS: BasketProductSeed[] = [
   {
+    deterministicId: 'royal-trend-basket-01',
     index: 1,
     name: 'Yellow Bunny Rope Tote Basket Handbag',
     sourceUrl: 'https://www.amazon.in/dp/B0H9DGTYX4?th=1',
   },
   {
+    deterministicId: 'royal-trend-basket-02',
     index: 2,
     name: 'Green & White Woven Rope Storage Basket with Handles',
     sourceUrl: 'https://www.amazon.in/dp/B0GX5WPC82',
   },
   {
+    deterministicId: 'royal-trend-basket-03',
     index: 3,
     name: 'Beige & White Woven Rope Tote Basket',
     sourceUrl: 'https://www.amazon.in/dp/B0HVCYLHVG',
   },
   {
+    deterministicId: 'royal-trend-basket-04',
     index: 4,
     name: 'Grey Round Rope Organizer Baskets (Set of 2)',
     sourceUrl: 'https://www.amazon.in/dp/B0HV8D613N',
   },
   {
+    deterministicId: 'royal-trend-basket-05',
     index: 5,
     name: 'Beige Oval Woven Rope Tissue Box Holder',
     sourceUrl: 'https://www.amazon.in/dp/B0H9DGTYX4?th=1',
   },
   {
+    deterministicId: 'royal-trend-basket-06',
     index: 6,
     name: 'Red Reindeer Rope Storage Basket with Lid',
     sourceUrl: 'https://www.amazon.in/dp/B0GX5WPC82',
   },
   {
+    deterministicId: 'royal-trend-basket-07',
     index: 7,
     name: 'Beige Reindeer Rope Storage Basket with Lid',
     sourceUrl: 'https://www.amazon.in/dp/B0HVCYLHVG',
   },
   {
+    deterministicId: 'royal-trend-basket-08',
     index: 8,
     name: 'Grey Reindeer Rope Storage Basket with Lid',
     sourceUrl: 'https://www.amazon.in/dp/B0HV8D613N',
   },
   {
+    deterministicId: 'royal-trend-basket-09',
     index: 9,
     name: 'White Cat Face Woven Rope Organizer Basket',
     sourceUrl: 'https://www.amazon.in/dp/B0H9DGTYX4?th=1',
   },
   {
+    deterministicId: 'royal-trend-basket-10',
     index: 10,
     name: 'Pink & White Rope Tote Basket',
     sourceUrl: 'https://www.amazon.in/dp/B0GX5WPC82',
@@ -175,14 +186,24 @@ async function seedRoyalTrendBaskets(): Promise<void> {
       dealEndsAt,
     };
 
-    // Match by brand + exact product name (case-insensitive) because multiple products share Amazon ASIN links
+    // Safely upsert ONLY these 10 Royal Trend basket products by deterministic ID or (brandId + exact name).
+    // Never modifies or deletes other brands or products (even if ASIN URLs overlap).
     const existing = await prisma.product.findFirst({
       where: {
-        brandId: brand.id,
-        name: {
-          equals: item.name,
-          mode: 'insensitive',
-        },
+        OR: [
+          { id: item.deterministicId },
+          {
+            AND: [
+              { brandId: brand.id },
+              {
+                name: {
+                  equals: item.name,
+                  mode: 'insensitive',
+                },
+              },
+            ],
+          },
+        ],
       },
       select: { id: true },
     });
@@ -203,7 +224,10 @@ async function seedRoyalTrendBaskets(): Promise<void> {
       });
     } else {
       const created = await prisma.product.create({
-        data: payload,
+        data: {
+          id: item.deterministicId,
+          ...payload,
+        },
         select: { id: true, name: true, imageUrl: true },
       });
       results.push({

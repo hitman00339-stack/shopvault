@@ -56,6 +56,7 @@ import {
   formatSubmittedAt,
   getReviewCountdownInfo,
   getTenDayProgress,
+  resolveOrderDisplayProduct,
 } from '../../lib/utils';
 
 type LedgerFilter = 'All' | DealStatus;
@@ -117,6 +118,8 @@ function getReadableStateLabel(
 interface EnrichedLedgerEntry {
   order: OrderSubmission;
   product: Product | undefined;
+  productName: string;
+  productImage: string;
   brand: Brand | undefined;
   brandName: string;
   reference: string;
@@ -254,15 +257,24 @@ export function AdminDealsPage() {
     queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, updater);
   };
 
-  const selectedOrder = useMemo(
-    () => orders.find((o) => o.id === selectedOrderId) ?? null,
-    [orders, selectedOrderId],
-  );
-
   const enrichedOrders = useMemo<EnrichedLedgerEntry[]>(() => {
     return orders.map((order) => {
-      const product = productById.get(order.productId);
-      const brand = product ? brandById.get(product.brandId) : undefined;
+      const catalogProduct = productById.get(order.productId);
+      const embeddedProduct = order.product as Partial<Product> | undefined;
+      const product: Product | undefined =
+        catalogProduct ??
+        (embeddedProduct?.id ? (embeddedProduct as Product) : undefined);
+      const brandId = product?.brandId || order.product?.brand?.id;
+      const brand =
+        (brandId ? brandById.get(brandId) : undefined) ??
+        (order.product?.brand?.name
+          ? ({
+              id: order.product.brand.id || brandId || '',
+              name: order.product.brand.name,
+            } as Brand)
+          : undefined);
+      const { productName, productImage, brandName } =
+        resolveOrderDisplayProduct(order, product, brand);
       const dealStatus = deriveDealStatus(order);
       const escrow = deriveEscrowOrderState(order);
       const stateLabel = getReadableStateLabel(escrow.code);
@@ -280,14 +292,13 @@ export function AdminDealsPage() {
         'Member';
       const roleLabel: 'Mediator' | 'User' =
         order.createdByRole === 'mediator' ? 'Mediator' : 'User';
-      const brandName =
-        brand?.name ??
-        (product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon');
       const reference = order.orderId || `#${order.id.slice(-6)}`;
 
       return {
         order,
         product,
+        productName,
+        productImage,
         brand,
         brandName,
         reference,
@@ -303,6 +314,15 @@ export function AdminDealsPage() {
     });
   }, [orders, productById, brandById]);
 
+  const selectedEntry = useMemo(
+    () =>
+      selectedOrderId
+        ? (enrichedOrders.find((e) => e.order.id === selectedOrderId) ?? null)
+        : null,
+    [enrichedOrders, selectedOrderId],
+  );
+  const selectedOrder = selectedEntry?.order ?? null;
+
   const filteredRows = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
     const targetMedName = selectedMediator?.name.trim().toLowerCase() ?? '';
@@ -311,7 +331,10 @@ export function AdminDealsPage() {
       if (statusFilter !== 'All' && entry.dealStatus !== statusFilter) {
         return false;
       }
-      if (selectedBrandId && entry.product?.brandId !== selectedBrandId) {
+      if (
+        selectedBrandId &&
+        (entry.product?.brandId || entry.brand?.id) !== selectedBrandId
+      ) {
         return false;
       }
       if (selectedMediatorId) {
@@ -349,9 +372,8 @@ export function AdminDealsPage() {
       }
 
       if (!q) return true;
-      const prodName = entry.product?.name ?? '';
       return (
-        prodName.toLowerCase().includes(q) ||
+        entry.productName.toLowerCase().includes(q) ||
         entry.brandName.toLowerCase().includes(q) ||
         entry.reference.toLowerCase().includes(q) ||
         entry.customerName.toLowerCase().includes(q) ||
@@ -982,7 +1004,8 @@ export function AdminDealsPage() {
                   {filteredRows.map((item) => {
                     const {
                       order,
-                      product,
+                      productName,
+                      productImage,
                       brandName,
                       reference,
                       customerName,
@@ -1026,10 +1049,8 @@ export function AdminDealsPage() {
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="sv-ledger-thumb shrink-0">
                               <img
-                                src={
-                                  product?.imageUrl ?? DEFAULT_PRODUCT_IMAGE
-                                }
-                                alt={product?.name ?? 'Product'}
+                                src={productImage || DEFAULT_PRODUCT_IMAGE}
+                                alt={productName}
                                 loading="lazy"
                                 decoding="async"
                               />
@@ -1037,9 +1058,9 @@ export function AdminDealsPage() {
                             <div className="flex flex-col min-w-0 max-w-52">
                               <span
                                 className="font-semibold text-ink truncate"
-                                title={product?.name}
+                                title={productName}
                               >
-                                {product?.name ?? 'Shop Product'}
+                                {productName}
                               </span>
                               <span className="sv-micro text-ink-secondary truncate">
                                 {brandName}
@@ -1322,14 +1343,8 @@ export function AdminDealsPage() {
         open={Boolean(selectedOrder)}
         onClose={() => setSelectedOrderId(null)}
         order={selectedOrder}
-        product={
-          selectedOrder ? productById.get(selectedOrder.productId) : undefined
-        }
-        brand={(() => {
-          if (!selectedOrder) return undefined;
-          const p = productById.get(selectedOrder.productId);
-          return p ? brandById.get(p.brandId) : undefined;
-        })()}
+        product={selectedEntry?.product}
+        brand={selectedEntry?.brand}
         busyAction={busyAction}
         onVerifyOrder={handleVerifyOrder}
         onApproveReview={handleApproveReview}

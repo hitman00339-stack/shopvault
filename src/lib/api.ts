@@ -238,6 +238,17 @@ function normalizeOrder(order: OrderSubmission): OrderSubmission {
     finalReviewScreenshotUrl: order.finalReviewScreenshotUrl
       ? resolveAssetUrl(order.finalReviewScreenshotUrl)
       : undefined,
+    productImage: order.productImage
+      ? resolveAssetUrl(order.productImage)
+      : order.productImage,
+    product: order.product
+      ? {
+          ...order.product,
+          imageUrl: order.product.imageUrl
+            ? resolveAssetUrl(order.product.imageUrl)
+            : order.product.imageUrl,
+        }
+      : order.product,
   };
 }
 

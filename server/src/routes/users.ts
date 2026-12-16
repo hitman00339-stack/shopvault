@@ -5,6 +5,7 @@ import {
   requireRole,
   type AuthenticatedRequest,
 } from '../middleware/auth';
+import { resolveProductImageUrl } from '../utils/productImage';
 
 const router = Router();
 
@@ -415,6 +416,7 @@ router.get(
             select: {
               id: true,
               name: true,
+              imageUrl: true,
               sourcePlatform: true,
               actualPrice: true,
               offerPrice: true,
@@ -483,12 +485,12 @@ router.get(
           totalOrders: orders.length,
         },
         orders: orders.map((o) => {
-          const brandName =
-            o.product?.brand?.name ??
-            (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon');
-          const productImageUrl = `/api/products/${o.productId}/image?v=${
-            o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
-          }`;
+          const brandName = o.product?.brand?.name?.trim() || '—';
+          const productImageUrl = resolveProductImageUrl(
+            o.product?.id ?? o.productId,
+            o.product?.imageUrl,
+            o.product?.updatedAt,
+          );
           return {
             id: o.id,
             productId: o.productId,

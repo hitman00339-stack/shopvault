@@ -10,7 +10,11 @@ import {
   fetchMediators,
   fetchProducts,
 } from '../../lib/api';
-import { calculateOrderFinances, formatINR } from '../../lib/utils';
+import {
+  calculateOrderFinances,
+  formatINR,
+  resolveOrderDisplayProduct,
+} from '../../lib/utils';
 
 export interface ExportSheetProps {
   open: boolean;
@@ -84,9 +88,17 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const exportRows = useMemo(() => {
     return orders
       .map((order) => {
-        const product = productById.get(order.productId);
-        const brandId = product?.brandId ?? '';
-        const brandName = brandById.get(brandId) ?? 'Unassigned Brand';
+        const product =
+          productById.get(order.productId) ??
+          (order.product?.id ? (order.product as Product) : undefined);
+        const brandId = product?.brandId ?? order.product?.brand?.id ?? '';
+        const { productName, brandName: resolvedBrand } =
+          resolveOrderDisplayProduct(
+            order,
+            product,
+            brandId ? { name: brandById.get(brandId) } : undefined,
+          );
+        const brandName = resolvedBrand || '—';
         const mediatorPayout = order.mediatorCommission ?? 0;
         const { adminProfit: adminCommission } = calculateOrderFinances(
           order,
@@ -110,7 +122,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
 
         return {
           order,
-          productName: product?.name ?? 'Shop Product',
+          productName,
           brandId,
           brandName,
           adminCommission,

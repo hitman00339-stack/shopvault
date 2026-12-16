@@ -112,7 +112,10 @@ export interface OrderSubmission {
   adminNotifiedAt?: string;
   mediatorReminderSentAt?: string;
   userBank?: OrderUserBank;
-  product?: Partial<Product>;
+  productName?: string | null;
+  productImage?: string | null;
+  brandName?: string | null;
+  product?: Partial<Product> & { brand?: { id: string; name: string } | null };
 }
 
 export { AVAILABLE_MEDIATORS } from './mediator';

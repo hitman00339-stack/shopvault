@@ -49,6 +49,7 @@ import {
   calculateOrderFinances,
   formatINR,
   formatSubmittedAt,
+  resolveOrderDisplayProduct,
 } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
 
@@ -501,7 +502,9 @@ export function DashboardPage() {
 
   const openWhatsappModal = (order: OrderSubmission) => {
     const prod = productById.get(order.productId);
-    const brand = prod ? brandById.get(prod.brandId) : undefined;
+    const brandId = prod?.brandId || order.product?.brand?.id;
+    const brand = brandId ? brandById.get(brandId) : undefined;
+    const { productName } = resolveOrderDisplayProduct(order, prod, brand);
     const catLabel =
       prod?.dealCategory === 'EMPTY_BOX'
         ? 'Empty Box'
@@ -512,7 +515,7 @@ export function DashboardPage() {
     setWhatsappOrder(order);
     setWhatsappPhoneOverride(brand?.sellerWhatsappNumber ?? '');
     setWhatsappMessage(
-      `Hello${brand?.name ? ` ${brand.name}` : ''},\nNew ${catLabel} Order Details:\nOrder ID: #${orderRef}\nProduct: ${prod?.name ?? 'Shop Product'}\nOrder Amount: ₹${order.orderAmount}\nReviewer: ${order.reviewerProfileName}\nOrder Date: ${order.orderDate}`,
+      `Hello${brand?.name ? ` ${brand.name}` : ''},\nNew ${catLabel} Order Details:\nOrder ID: #${orderRef}\nProduct: ${productName}\nOrder Amount: ₹${order.orderAmount}\nReviewer: ${order.reviewerProfileName}\nOrder Date: ${order.orderDate}`,
     );
   };
 
@@ -853,10 +856,11 @@ export function DashboardPage() {
       align: 'left',
       render: (row) => {
         const prod = productById.get(row.productId);
+        const { productName } = resolveOrderDisplayProduct(row, prod);
         return (
           <div className="flex flex-col min-w-0">
             <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? 'Shop Product'}
+              {productName}
             </span>
             <span className="sv-micro text-ink-secondary">
               {row.forUserName || row.reviewerProfileName} ·{' '}
@@ -1707,7 +1711,7 @@ export function DashboardPage() {
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex flex-col min-w-0">
                             <span className="sv-body font-semibold text-ink truncate">
-                              {prod?.name ?? 'Shop Product'}
+                              {resolveOrderDisplayProduct(row, prod).productName}
                             </span>
                             <span className="sv-micro text-ink-secondary tabular-nums">
                               #{row.orderId || row.id.slice(-6)} · {row.orderDate}

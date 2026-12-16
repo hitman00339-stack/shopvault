@@ -256,6 +256,13 @@ export function SharedLedgerPage() {
                     const reviewerName = row.reviewerName || row.customerName;
                     const roleLabel =
                       row.createdByRole === 'mediator' ? 'Mediator' : 'User';
+                    const resolvedProductName =
+                      row.productName && row.productName !== 'Shop Product'
+                        ? row.productName
+                        : row.productId
+                          ? `Product Unavailable (#${row.productId})`
+                          : 'Product Unavailable';
+                    const resolvedBrandName = row.brandName?.trim() || '—';
 
                     return (
                       <tr key={row.id} className="transition-colors">
@@ -281,7 +288,7 @@ export function SharedLedgerPage() {
                             <div className="sv-ledger-thumb shrink-0">
                               <img
                                 src={row.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                                alt={row.productName}
+                                alt={resolvedProductName}
                                 loading="lazy"
                                 decoding="async"
                               />
@@ -289,12 +296,12 @@ export function SharedLedgerPage() {
                             <div className="flex flex-col min-w-0 max-w-52">
                               <span
                                 className="font-semibold text-ink truncate"
-                                title={row.productName}
+                                title={resolvedProductName}
                               >
-                                {row.productName}
+                                {resolvedProductName}
                               </span>
                               <span className="sv-micro text-ink-secondary truncate">
-                                {row.brandName}
+                                {resolvedBrandName}
                               </span>
                             </div>
                           </div>

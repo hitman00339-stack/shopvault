@@ -11,6 +11,7 @@ import {
   sendApprovalEmail,
 } from '../utils/mailer';
 import { uploadImageToSupabase } from '../utils/supabaseStorage';
+import { resolveProductImageUrl } from '../utils/productImage';
 import {
   isWithinEveningCallWindowIST,
   notifyAdminForExchangeOrder,
@@ -124,21 +125,62 @@ const ORDER_PRODUCT_SUMMARY_SELECT = {
   id: true,
   name: true,
   imageUrl: true,
+  updatedAt: true,
   sourcePlatform: true,
   offerPrice: true,
   actualPrice: true,
   dealModel: true,
   dealFee: true,
   dealCategory: true,
+  brandId: true,
+  brand: {
+    select: {
+      id: true,
+      name: true,
+    },
+  },
 } as const;
+
+const ADMIN_ORDER_PRODUCT_SELECT = {
+  ...ORDER_PRODUCT_SUMMARY_SELECT,
+  sellerCommission: true,
+  sellerDealAmount: true,
+  adminProfit: true,
+  category: true,
+  status: true,
+} as const;
+
+type SerializableProductRecord = {
+  id?: string;
+  name?: string;
+  imageUrl?: string;
+  updatedAt?: Date | string;
+  sourcePlatform?: string;
+  offerPrice?: number;
+  actualPrice?: number;
+  dealModel?: string;
+  dealFee?: number;
+  dealCategory?: string;
+  brandId?: string;
+  brand?: { id?: string; name?: string } | null;
+  adminProfit?: number;
+  sellerCommission?: number;
+  sellerDealAmount?: number;
+};
 
 function sanitizeProductRelation(
   product: Record<string, unknown> | null | undefined,
   includeAdminFields: boolean,
+  resolvedImageUrl?: string | null,
 ) {
   if (!product) return undefined;
-  if (includeAdminFields) return product;
-  const sanitized = { ...product };
+  const sanitized = {
+    ...product,
+    ...(resolvedImageUrl !== undefined && resolvedImageUrl !== null
+      ? { imageUrl: resolvedImageUrl }
+      : {}),
+  } as Record<string, unknown>;
+  if (includeAdminFields) return sanitized;
   delete sanitized.adminProfit;
   delete sanitized.sellerCommission;
   delete sanitized.sellerDealAmount;
@@ -146,16 +188,40 @@ function sanitizeProductRelation(
 }
 
 function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
+  const rawProduct = o.product as SerializableProductRecord | null | undefined;
+  const resolvedProductImage =
+    rawProduct?.id
+      ? resolveProductImageUrl(
+          rawProduct.id,
+          rawProduct.imageUrl,
+          rawProduct.updatedAt,
+        )
+      : null;
   const sanitizedProduct = sanitizeProductRelation(
     o.product,
     includeAdminFields,
+    resolvedProductImage,
   );
   const rawOfferPrice =
-    typeof o.product?.offerPrice === 'number' ? o.product.offerPrice : undefined;
+    typeof rawProduct?.offerPrice === 'number'
+      ? rawProduct.offerPrice
+      : undefined;
+  const resolvedProductName =
+    typeof rawProduct?.name === 'string' && rawProduct.name.trim().length > 0
+      ? rawProduct.name.trim()
+      : null;
+  const resolvedBrandName =
+    typeof rawProduct?.brand?.name === 'string' &&
+    rawProduct.brand.name.trim().length > 0
+      ? rawProduct.brand.name.trim()
+      : '—';
 
   const basePayload = {
     id: o.id,
     productId: o.productId,
+    productName: resolvedProductName,
+    productImage: resolvedProductImage || null,
+    brandName: resolvedBrandName,
     userId: o.userId,
     submittedAt: o.submittedAt.toISOString(),
     createdAt: (o.createdAt ?? o.submittedAt).toISOString(),
@@ -445,6 +511,9 @@ router.post(
               verificationNote: null,
               userReviewText,
             },
+            include: {
+              product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
+            },
           });
           await prisma.abandonedCart.updateMany({
             where: {
@@ -499,6 +568,9 @@ router.post(
               reviewApprovalStatus: 'NONE',
               pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
               userReviewText,
+            },
+            include: {
+              product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
             },
           });
 
@@ -810,6 +882,18 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
   const r = raw as Record<string, unknown>;
   const id = typeof r.id === 'string' ? r.id : '';
   if (!id) return null;
+  const rawProductId = typeof r.productId === 'string' ? r.productId : '';
+  const rawProductName =
+    typeof r.productName === 'string' ? r.productName.trim() : '';
+  const safeProductName =
+    rawProductName && rawProductName !== 'Shop Product'
+      ? rawProductName
+      : rawProductId
+        ? `Product Unavailable (#${rawProductId})`
+        : 'Product Unavailable';
+  const rawBrandName =
+    typeof r.brandName === 'string' ? r.brandName.trim() : '';
+
   return {
     id,
     orderId: typeof r.orderId === 'string' ? r.orderId : id.slice(-6),
@@ -818,14 +902,13 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
     submittedAt: typeof r.submittedAt === 'string' ? r.submittedAt : '',
     ...(typeof r.createdAt === 'string' ? { createdAt: r.createdAt } : {}),
     dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
-    productId: typeof r.productId === 'string' ? r.productId : '',
-    productName:
-      typeof r.productName === 'string' ? r.productName : 'Shop Product',
+    productId: rawProductId,
+    productName: safeProductName,
     productImageUrl:
       typeof r.productImageUrl === 'string' ? r.productImageUrl : '',
     sourcePlatform:
       typeof r.sourcePlatform === 'string' ? r.sourcePlatform : 'amazon',
-    brandName: typeof r.brandName === 'string' ? r.brandName : 'Amazon',
+    brandName: rawBrandName || '—',
     customerName:
       typeof r.customerName === 'string' ? r.customerName : 'Member',
     reviewerName:
@@ -952,6 +1035,7 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
         select: {
           id: true,
           name: true,
+          imageUrl: true,
           sourcePlatform: true,
           dealCategory: true,
           dealModel: true,
@@ -1007,14 +1091,18 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
     createdAt: o.createdAt.toISOString(),
     dealType: o.dealType,
     productId: o.productId,
-    productName: o.product?.name ?? 'Shop Product',
-    productImageUrl: `/api/products/${o.productId}/image?v=${
-      o.product?.updatedAt ? o.product.updatedAt.getTime() : 0
-    }`,
+    productName:
+      o.product?.name?.trim() ||
+      (o.productId
+        ? `Product Unavailable (#${o.productId})`
+        : 'Product Unavailable'),
+    productImageUrl: resolveProductImageUrl(
+      o.product?.id ?? o.productId,
+      o.product?.imageUrl,
+      o.product?.updatedAt,
+    ),
     sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
-    brandName:
-      o.product?.brand?.name ??
-      (o.product?.sourcePlatform === 'flipkart' ? 'Flipkart' : 'Amazon'),
+    brandName: o.product?.brand?.name?.trim() || '—',
     customerName:
       o.forUserName ||
       o.reviewerProfileName ||
@@ -1350,6 +1438,7 @@ router.get(
               id: true,
               name: true,
               imageUrl: true,
+              updatedAt: true,
               sourcePlatform: true,
               offerPrice: true,
               actualPrice: true,
@@ -1357,6 +1446,10 @@ router.get(
               sellerCommission: true,
               sellerDealAmount: true,
               dealFee: true,
+              brandId: true,
+              brand: {
+                select: { id: true, name: true },
+              },
             },
           },
         },
@@ -1611,6 +1704,9 @@ async function handleGetAdminOrders(
             ifscCode: true,
           },
         },
+        product: {
+          select: ADMIN_ORDER_PRODUCT_SELECT,
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -1676,6 +1772,9 @@ router.patch(
           verifiedAt: status === 'pending' ? null : new Date(),
           verificationNote: note?.trim() || null,
           ...(adminStatus ? { adminVerificationStatus: adminStatus } : {}),
+        },
+        include: {
+          product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
 
@@ -1743,6 +1842,9 @@ router.post(
           reviewSubmittedAt: new Date(),
           reviewApprovalStatus: 'PENDING',
         },
+        include: {
+          product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
+        },
       });
 
       res.json(serializeOrder(updated));
@@ -1788,11 +1890,7 @@ router.patch(
             },
           },
           product: {
-            select: {
-              name: true,
-              offerPrice: true,
-              dealModel: true,
-            },
+            select: ADMIN_ORDER_PRODUCT_SELECT,
           },
         },
       });
@@ -1930,6 +2028,9 @@ router.post(
       const updated = await prisma.order.update({
         where: { id },
         data: { refundStatus: 'REQUESTED' },
+        include: {
+          product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
+        },
       });
 
       res.json(serializeOrder(updated));
@@ -1967,6 +2068,7 @@ router.patch(
               ifscCode: true,
             },
           },
+          product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
 
@@ -2047,6 +2149,7 @@ router.patch(
               ifscCode: true,
             },
           },
+          product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
 
@@ -2115,6 +2218,7 @@ router.patch(
               ifscCode: true,
             },
           },
+          product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
 
@@ -2151,6 +2255,7 @@ router.patch(
               ifscCode: true,
             },
           },
+          product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
       res.json(serializeOrder(updated, true));

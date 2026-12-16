@@ -468,7 +468,12 @@ export function MediatorDetailModal({
             row.reviewerProfileName ||
             row.userEmail ||
             'Member',
-          productName: row.product?.name || 'Shop Product',
+          productName:
+            row.product?.name?.trim() ||
+            row.productName?.trim() ||
+            (row.productId
+              ? `Product Unavailable (#${row.productId})`
+              : 'Product Unavailable'),
           brandName: row.brandName,
           orderAmount: row.orderAmount,
           commission: row.mediatorCommission ?? 0,

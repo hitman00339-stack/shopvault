@@ -7,6 +7,7 @@ import {
   type AuthenticatedRequest,
   type AuthPayload,
 } from '../middleware/auth';
+import { resolveProductImageUrl } from '../utils/productImage';
 
 const router = Router();
 
@@ -86,11 +87,12 @@ const ADMIN_PRODUCT_SELECT = {
   adminProfit: true,
 } as const;
 
-function resolvePublicImagePath(id: string, imageUrl: string | undefined, updatedAt: Date): string {
-  if (imageUrl && !imageUrl.startsWith('data:')) {
-    return imageUrl;
-  }
-  return `/api/products/${id}/image?v=${updatedAt.getTime()}`;
+function resolvePublicImagePath(
+  id: string,
+  imageUrl: string | undefined,
+  updatedAt: Date,
+): string {
+  return resolveProductImageUrl(id, imageUrl, updatedAt);
 }
 
 function serializeProduct(
@@ -178,7 +180,6 @@ router.get('/', async (req, res: Response): Promise<void> => {
       where: isAdmin ? undefined : { isVisible: true },
       select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
       orderBy: { createdAt: 'desc' },
-      take: 30,
     });
     res.json(products.map((p) => serializeProduct(p, isAdmin)));
   } catch (err) {
@@ -215,7 +216,6 @@ router.get(
           },
         },
         orderBy: { createdAt: 'desc' },
-        take: 30,
       });
       res.json(
         products

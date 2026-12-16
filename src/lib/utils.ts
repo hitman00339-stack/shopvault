@@ -273,3 +273,61 @@ export const formatSubmittedAt = (dateString?: string): string => {
     hour12: true,
   });
 };
+
+export interface OrderProductDisplay {
+  productName: string;
+  productImage: string;
+  brandName: string;
+}
+
+/**
+ * Resolves display product name, image URL, and brand name for an order row
+ * using catalog maps first and embedded order serialization fields as fallback.
+ */
+export function resolveOrderDisplayProduct(
+  order: {
+    productId: string;
+    productName?: string | null;
+    productImage?: string | null;
+    brandName?: string | null;
+    product?: {
+      name?: string;
+      imageUrl?: string;
+      brandId?: string;
+      brand?: { id?: string; name?: string } | null;
+    } | null;
+  },
+  catalogProduct?: {
+    name?: string;
+    imageUrl?: string;
+    brandId?: string;
+  } | null,
+  catalogBrand?: { name?: string } | null,
+): OrderProductDisplay {
+  const rawName =
+    catalogProduct?.name?.trim() ||
+    order.product?.name?.trim() ||
+    order.productName?.trim() ||
+    '';
+  const productName =
+    rawName && rawName !== 'Shop Product'
+      ? rawName
+      : order.productId
+        ? `Product Unavailable (#${order.productId})`
+        : 'Product Unavailable';
+
+  const productImage =
+    catalogProduct?.imageUrl?.trim() ||
+    order.productImage?.trim() ||
+    order.product?.imageUrl?.trim() ||
+    '';
+
+  const rawBrand =
+    catalogBrand?.name?.trim() ||
+    order.product?.brand?.name?.trim() ||
+    order.brandName?.trim() ||
+    '';
+  const brandName = rawBrand || '—';
+
+  return { productName, productImage, brandName };
+}
