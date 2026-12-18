@@ -24,6 +24,7 @@ import { ThreadPage } from './pages/user/ThreadPage';
 import { MediatorDashboard } from './pages/mediator/MediatorDashboard';
 import { MediatorShopPage } from './pages/mediator/MediatorShopPage';
 import { MyOrdersPage } from './pages/mediator/MyOrdersPage';
+import { PendingReviewsPage } from './pages/mediator/PendingReviewsPage';
 import { QueuePage } from './pages/mediator/QueuePage';
 import { CasePage } from './pages/mediator/CasePage';
 import { LogPage } from './pages/mediator/LogPage';
@@ -178,6 +179,16 @@ export function App() {
               <ProtectedRoute allowedRoles={['mediator']}>
                 <RequireMediator>
                   <MyOrdersPage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/overdue-reviews"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <PendingReviewsPage />
                 </RequireMediator>
               </ProtectedRoute>
             }

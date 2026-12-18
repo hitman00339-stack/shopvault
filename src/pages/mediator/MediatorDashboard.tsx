@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
@@ -23,6 +24,7 @@ import {
 import {
   deriveEscrowOrderState,
   fetchMediatorOrders,
+  fetchMediatorOverdueReviews,
   fetchMediatorProducts,
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
@@ -57,6 +59,11 @@ export function MediatorDashboard() {
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.mediatorProducts,
     queryFn: fetchMediatorProducts,
+  });
+
+  const { data: overdueOrders = [] } = useQuery({
+    queryKey: queryKeys.mediatorOverdueReviews({}),
+    queryFn: () => fetchMediatorOverdueReviews(),
   });
 
   const loading = ordersLoading || productsLoading;
@@ -257,7 +264,7 @@ export function MediatorDashboard() {
           className="flex flex-col gap-2"
         >
           <h2 className="sv-h2 text-ink">Quick Actions</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Button
               type="button"
               variant="primary"
@@ -282,6 +289,19 @@ export function MediatorDashboard() {
               className="justify-between sv-btn-lift"
             >
               Go to Verify Queue ({stats.pendingQueueCount})
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              leftIcon={<AlertTriangle className="w-5 h-5 text-warning" aria-hidden="true" />}
+              rightIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+              onClick={() => navigate('/mediator/overdue-reviews')}
+              className="justify-between sv-btn-lift"
+            >
+              Pending Reviews ({overdueOrders.length})
             </Button>
           </div>
         </motion.section>

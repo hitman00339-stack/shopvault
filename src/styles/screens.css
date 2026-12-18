@@ -1338,6 +1338,42 @@
   pointer-events: none;
 }
 
+.sv-nav-count-pill {
+  margin-left: auto;
+  min-width: var(--space-20);
+  height: var(--space-20);
+  padding: 0 var(--space-8);
+  border-radius: var(--r-full);
+  background-color: var(--danger);
+  color: var(--on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sv-tab-count-badge {
+  position: absolute;
+  top: calc(var(--space-4) * -1);
+  right: calc(var(--space-8) * -1);
+  min-width: var(--space-16);
+  height: var(--space-16);
+  padding: 0 var(--space-4);
+  border-radius: var(--r-full);
+  background-color: var(--danger);
+  color: var(--on-accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
 .sv-payout-toggle {
   display: inline-flex;
   align-items: center;

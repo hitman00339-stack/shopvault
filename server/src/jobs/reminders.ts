@@ -134,13 +134,13 @@ export async function processMediatorTenDayReminders(): Promise<{
 }> {
   const candidates = await prisma.order.findMany({
     where: {
+      adminVerificationStatus: 'VERIFIED',
       OR: [
         { finalReviewScreenshotUrl: null },
         { finalReviewScreenshotUrl: '' },
       ],
       mediatorReminderSentAt: null,
-      reviewApprovalStatus: { not: 'APPROVED' },
-      mediatorName: { not: '' },
+      reviewApprovalStatus: 'NONE',
     },
     include: {
       product: { select: { name: true } },
@@ -148,26 +148,33 @@ export async function processMediatorTenDayReminders(): Promise<{
     take: 50,
   });
 
+  const adminUsers = await prisma.user.findMany({
+    where: { role: { in: ['admin', 'ADMIN'] } },
+    select: { id: true },
+  });
+
   const now = Date.now();
   const remindedIds: string[] = [];
 
   for (const order of candidates) {
-    const orderTimestamp = Date.parse(order.orderDate);
-    const baseline = Number.isFinite(orderTimestamp)
-      ? orderTimestamp
-      : order.submittedAt.getTime();
-    if (baseline + TEN_DAYS_MS >= now) continue;
+    const baseline = (order.createdAt ?? order.submittedAt).getTime();
+    if (!Number.isFinite(baseline) || baseline + TEN_DAYS_MS > now) continue;
 
+    const daysOverdue = Math.max(
+      1,
+      Math.floor((now - (baseline + TEN_DAYS_MS)) / (24 * 60 * 60 * 1000)),
+    );
     const cleanMedName = order.mediatorName.trim();
-    if (!cleanMedName) continue;
 
-    const mediatorUser = await prisma.user.findFirst({
-      where: {
-        name: { equals: cleanMedName, mode: 'insensitive' },
-        role: { in: ['mediator', 'MEDIATOR'] },
-      },
-      select: { id: true, name: true, phone: true, email: true },
-    });
+    const mediatorUser = cleanMedName
+      ? await prisma.user.findFirst({
+          where: {
+            name: { equals: cleanMedName, mode: 'insensitive' },
+            role: { in: ['mediator', 'MEDIATOR'] },
+          },
+          select: { id: true, name: true, phone: true, email: true },
+        })
+      : null;
 
     await prisma.order.update({
       where: { id: order.id },
@@ -180,8 +187,56 @@ export async function processMediatorTenDayReminders(): Promise<{
     const mediatorDisplayName = mediatorUser?.name || cleanMedName;
     const targetPhone = mediatorUser?.phone || order.whatsappNumber || '';
 
+    const notificationRows: Array<{
+      userId: string;
+      title: string;
+      message: string;
+      type: string;
+    }> = [];
+
+    for (const admin of adminUsers) {
+      notificationRows.push({
+        userId: admin.id,
+        title: `Overdue Review (${daysOverdue}d)`,
+        message: `Order #${orderRef} (${productName}${mediatorDisplayName ? ` · Mediator: ${mediatorDisplayName}` : ''}) passed 10 days without a review/rating upload.`,
+        type: 'WARNING',
+      });
+    }
+
+    if (mediatorUser?.id) {
+      notificationRows.push({
+        userId: mediatorUser.id,
+        title: `Pending Review Overdue (${daysOverdue}d)`,
+        message: `Order #${orderRef} (${productName}) passed its 10-day window. Please submit or request the review/rating proof.`,
+        type: 'WARNING',
+      });
+    }
+
+    if (
+      order.userId &&
+      order.userId !== mediatorUser?.id &&
+      !adminUsers.some((a) => a.id === order.userId)
+    ) {
+      notificationRows.push({
+        userId: order.userId,
+        title: '10-Day Review Window Open',
+        message: `Order #${orderRef} (${productName}) is ready for review/rating proof upload in My Orders.`,
+        type: 'WARNING',
+      });
+    }
+
     const tasks: Array<Promise<unknown>> = [];
-    if (targetPhone) {
+    if (notificationRows.length > 0) {
+      tasks.push(
+        prisma.notification
+          .createMany({ data: notificationRows })
+          .catch((err) => {
+            console.warn('Overdue review in-app notification warning:', err);
+          }),
+      );
+    }
+
+    if (targetPhone && cleanMedName) {
       tasks.push(
         triggerHindiVoiceCall(
           targetPhone,

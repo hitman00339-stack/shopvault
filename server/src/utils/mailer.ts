@@ -412,3 +412,46 @@ export async function sendMediatorReviewReminderEmail(
     throw new Error(result.error.message || 'Failed to send mediator reminder email.');
   }
 }
+
+export async function sendOverdueReviewReminderEmail(
+  recipientEmail: string,
+  params: {
+    orderRef: string;
+    productName: string;
+    orderDate: string;
+    reviewerProfileName: string;
+    daysOverdue: number;
+    recipientRole?: 'USER' | 'MEDIATOR' | 'ADMIN';
+  },
+): Promise<void> {
+  const resend = getResendClient();
+  const isUser = params.recipientRole === 'USER';
+  const html = renderMinimalEmailLayout({
+    eyebrow: 'OVERDUE REVIEW REMINDER',
+    title: `${params.daysOverdue}d Overdue — Review Proof Pending`,
+    lead: isUser
+      ? 'Your 10-day escrow wait is over. Please upload your review or rating proof in My Orders to unlock your payout.'
+      : 'This verified order has passed its 10-day window and still needs a review or rating submission.',
+    metaRows: [
+      { label: 'Order Ref', value: `#${params.orderRef}` },
+      { label: 'Product', value: params.productName },
+      { label: 'Order Date', value: params.orderDate },
+      { label: 'Reviewer', value: params.reviewerProfileName },
+      { label: 'Overdue By', value: `${params.daysOverdue} day(s)` },
+    ],
+    footer: isUser
+      ? 'Open ShopVault -> My Orders -> Submit Review/Rating.'
+      : 'Follow up with the reviewer or upload review proof from Pending Reviews.',
+  });
+
+  const result = await resend.emails.send({
+    from: `ShopVault Queue <${getFromEmail()}>`,
+    to: [recipientEmail],
+    subject: `[Overdue ${params.daysOverdue}d] Submit review proof for Order #${params.orderRef}`,
+    html,
+  });
+
+  if (result.error) {
+    throw new Error(result.error.message || 'Failed to send overdue review reminder email.');
+  }
+}

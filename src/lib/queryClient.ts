@@ -40,6 +40,25 @@ export const queryKeys = {
       filters?.endDate ?? '',
       filters?.search ?? '',
     ] as const,
+  adminOverdueReviews: (filters?: {
+    brandId?: string;
+    mediatorId?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+  }) =>
+    [
+      'orders',
+      'admin',
+      'overdue-reviews',
+      filters?.brandId ?? '',
+      filters?.mediatorId ?? '',
+      filters?.startDate ?? '',
+      filters?.endDate ?? '',
+      filters?.search ?? '',
+    ] as const,
+  mediatorOverdueReviews: (filters?: { search?: string }) =>
+    ['orders', 'mediator', 'overdue-reviews', filters?.search ?? ''] as const,
   notifications: ['notifications'] as const,
   mediators: ['mediators'] as const,
   adminUsers: ['users', 'admin'] as const,

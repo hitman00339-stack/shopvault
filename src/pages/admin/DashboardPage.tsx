@@ -3,10 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
+  AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
   Download,
   ExternalLink,
+  Eye,
   IndianRupee,
   MessageCircle,
   PhoneCall,
@@ -45,6 +48,7 @@ import {
   createSharedLedgerLink,
   deriveEscrowOrderState,
   fetchAbandonedCarts,
+  fetchAdminOverdueReviews,
   fetchAllOrders,
   fetchAllUsers,
   fetchBrands,
@@ -52,6 +56,7 @@ import {
   fetchMediators,
   fetchProducts,
   markOrderSentToSeller,
+  sendOverdueReviewReminder,
   triggerTestAbandonedCall,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
@@ -72,9 +77,16 @@ const ExportSheet = lazy(() =>
   })),
 );
 
+const DealDetailModal = lazy(() =>
+  import('../../components/admin/DealDetailModal').then((m) => ({
+    default: m.DealDetailModal,
+  })),
+);
+
 type AdminTab =
   | 'Overview'
   | 'Reviews to Approve'
+  | 'Overdue Reviews'
   | 'All Done'
   | 'Financials'
   | 'Abandoned Carts'
@@ -85,6 +97,7 @@ type AdminTab =
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
   'Reviews to Approve',
+  'Overdue Reviews',
   'All Done',
   'Financials',
   'Abandoned Carts',
@@ -119,6 +132,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 function resolveTabFromQueryParam(rawParam: string | null): AdminTab | null {
   const norm = (rawParam ?? '').trim().toLowerCase();
   if (norm === 'reviews') return 'Reviews to Approve';
+  if (norm === 'overdue' || norm === 'overdue-reviews') return 'Overdue Reviews';
   if (norm === 'all-done' || norm === 'alldone') return 'All Done';
   if (norm === 'overview') return 'Overview';
   if (norm === 'financials') return 'Financials';
@@ -190,6 +204,17 @@ export function DashboardPage() {
   const [allDoneQuery, setAllDoneQuery] = useState('');
   const debouncedAllDoneQuery = useDebounce(allDoneQuery, 250);
   const [allDoneSharing, setAllDoneSharing] = useState(false);
+
+  const [overdueBrandId, setOverdueBrandId] = useState('');
+  const [overdueMediatorId, setOverdueMediatorId] = useState('');
+  const [overdueStartDate, setOverdueStartDate] = useState('');
+  const [overdueEndDate, setOverdueEndDate] = useState('');
+  const [overdueQuery, setOverdueQuery] = useState('');
+  const debouncedOverdueQuery = useDebounce(overdueQuery, 250);
+  const [overdueIncludeVoiceCall, setOverdueIncludeVoiceCall] = useState(false);
+  const [remindingOverdueId, setRemindingOverdueId] = useState<string | null>(null);
+  const [overdueDetailOrder, setOverdueDetailOrder] =
+    useState<OrderSubmission | null>(null);
 
   const [reviewLightboxOrder, setReviewLightboxOrder] =
     useState<OrderSubmission | null>(null);
@@ -286,6 +311,38 @@ export function DashboardPage() {
   const { data: allDoneOrders = [], isLoading: allDoneLoading } = useQuery({
     queryKey: queryKeys.adminCompletedOrders(allDoneQueryFilters),
     queryFn: () => fetchCompletedAdminOrders(allDoneQueryFilters),
+    placeholderData: (prev) => prev,
+  });
+
+  const overdueQueryFilters = useMemo(
+    () => ({
+      brandId: overdueBrandId || undefined,
+      mediatorId: overdueMediatorId || undefined,
+      startDate: overdueStartDate || undefined,
+      endDate: overdueEndDate || undefined,
+      search: debouncedOverdueQuery.trim() || undefined,
+    }),
+    [
+      overdueBrandId,
+      overdueMediatorId,
+      overdueStartDate,
+      overdueEndDate,
+      debouncedOverdueQuery,
+    ],
+  );
+
+  const { data: allOverdueOrders = [] } = useQuery({
+    queryKey: queryKeys.adminOverdueReviews({}),
+    queryFn: () => fetchAdminOverdueReviews(),
+  });
+
+  const {
+    data: overdueOrders = [],
+    isLoading: overdueLoading,
+    refetch: refetchOverdueOrders,
+  } = useQuery({
+    queryKey: queryKeys.adminOverdueReviews(overdueQueryFilters),
+    queryFn: () => fetchAdminOverdueReviews(overdueQueryFilters),
     placeholderData: (prev) => prev,
   });
 
@@ -634,6 +691,47 @@ export function DashboardPage() {
     setAllDoneStartDate('');
     setAllDoneEndDate('');
     setAllDoneQuery('');
+  };
+
+  const hasOverdueFilters = Boolean(
+    overdueBrandId ||
+      overdueMediatorId ||
+      overdueStartDate ||
+      overdueEndDate ||
+      overdueQuery.trim(),
+  );
+
+  const resetOverdueFilters = () => {
+    setOverdueBrandId('');
+    setOverdueMediatorId('');
+    setOverdueStartDate('');
+    setOverdueEndDate('');
+    setOverdueQuery('');
+  };
+
+  const handleSendOverdueReminder = async (order: OrderSubmission) => {
+    if (remindingOverdueId) return;
+    setRemindingOverdueId(order.id);
+    try {
+      const res = await sendOverdueReviewReminder(order.id, {
+        includeVoiceCall: overdueIncludeVoiceCall,
+      });
+      setToastTone('success');
+      setToast(
+        `${res.message} (#${order.orderId || order.id.slice(-6)})`,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+      void queryClient.invalidateQueries({
+        queryKey: ['orders', 'admin', 'overdue-reviews'],
+      });
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to send overdue reminder.',
+      );
+    } finally {
+      setRemindingOverdueId(null);
+    }
   };
 
   const reviewApprovalMutation = useMutation({
@@ -1776,9 +1874,11 @@ export function DashboardPage() {
               const tabBadgeCount =
                 tab === 'Reviews to Approve'
                   ? pendingReviews.length
-                  : tab === 'All Done'
-                    ? completedCountBadge
-                    : 0;
+                  : tab === 'Overdue Reviews'
+                    ? allOverdueOrders.length
+                    : tab === 'All Done'
+                      ? completedCountBadge
+                      : 0;
               return (
                 <button
                   key={tab}
@@ -1798,7 +1898,11 @@ export function DashboardPage() {
                     {tabBadgeCount > 0 && (
                       <Chip
                         tone={
-                          tab === 'Reviews to Approve' ? 'warning' : 'success'
+                          tab === 'Overdue Reviews'
+                            ? 'danger'
+                            : tab === 'Reviews to Approve'
+                              ? 'warning'
+                              : 'success'
                         }
                       >
                         {tabBadgeCount}
@@ -2655,6 +2759,343 @@ export function DashboardPage() {
           </section>
         )}
 
+        {!loading && activeTab === 'Overdue Reviews' && (
+          <section
+            aria-label="Overdue 10-day review submissions"
+            className="sv-tab-panel flex flex-col gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="sv-h2 text-ink truncate">Overdue Reviews</h2>
+                  <Chip tone={overdueOrders.length > 0 ? 'danger' : 'neutral'}>
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{overdueOrders.length} overdue</span>
+                  </Chip>
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Admin-verified orders past 10 days with missing Review or Rating submission.
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={overdueIncludeVoiceCall}
+                  onClick={() => setOverdueIncludeVoiceCall((prev) => !prev)}
+                  className={`sv-payout-toggle ${overdueIncludeVoiceCall ? 'sv-payout-toggle--paid' : ''}`.trim()}
+                >
+                  <PhoneCall className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <span className="sv-label font-medium text-ink">
+                    Include AI Call: {overdueIncludeVoiceCall ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                {hasOverdueFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    leftIcon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
+                    onClick={resetOverdueFilters}
+                  >
+                    Reset
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void refetchOverdueOrders()}
+                >
+                  Refresh
+                </Button>
+              </div>
+            </div>
+
+            <section
+              aria-label="Overdue Reviews filters"
+              className="sv-ledger-shell flex flex-col gap-3"
+            >
+              <div className="sv-filter-bar sv-filter-bar--wide">
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="overdue-brand-filter"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Brand
+                  </label>
+                  <select
+                    id="overdue-brand-filter"
+                    value={overdueBrandId}
+                    onChange={(e) => setOverdueBrandId(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  >
+                    <option value="">All Brands</option>
+                    {brands.map((brand) => (
+                      <option key={brand.id} value={brand.id}>
+                        {brand.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="overdue-mediator-filter"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Mediator
+                  </label>
+                  <select
+                    id="overdue-mediator-filter"
+                    value={overdueMediatorId}
+                    onChange={(e) => setOverdueMediatorId(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  >
+                    <option value="">All Mediators</option>
+                    {mediators.map((med) => (
+                      <option key={med.id} value={med.id}>
+                        {med.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="overdue-start-date"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    From Date
+                  </label>
+                  <input
+                    id="overdue-start-date"
+                    type="date"
+                    value={overdueStartDate}
+                    onChange={(e) => setOverdueStartDate(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  />
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="overdue-end-date"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    To Date
+                  </label>
+                  <input
+                    id="overdue-end-date"
+                    type="date"
+                    value={overdueEndDate}
+                    onChange={(e) => setOverdueEndDate(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  />
+                </div>
+
+                <div className="sv-filter-search">
+                  <label
+                    htmlFor="overdue-search"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Search
+                  </label>
+                  <Input
+                    id="overdue-search"
+                    size="lg"
+                    type="search"
+                    leftIcon={
+                      <Search
+                        className="w-4 h-4 text-ink-tertiary"
+                        aria-hidden="true"
+                      />
+                    }
+                    value={overdueQuery}
+                    onChange={(e) => setOverdueQuery(e.target.value)}
+                    placeholder="Order #, reviewer, mediator, product..."
+                  />
+                </div>
+              </div>
+
+              {overdueLoading ? (
+                <div className="p-4 flex flex-col gap-3" aria-busy="true">
+                  <Skeleton variant="text" />
+                  <Skeleton variant="text" />
+                  <Skeleton variant="text" />
+                </div>
+              ) : overdueOrders.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    title="No overdue review submissions"
+                    description="Every verified order past its 10-day window has already submitted proof or matches no active filter."
+                    action={
+                      hasOverdueFilters
+                        ? {
+                            label: 'Reset filters',
+                            onClick: resetOverdueFilters,
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
+                  <table
+                    className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
+                    aria-label="Admin Overdue Reviews Spreadsheet"
+                  >
+                    <thead>
+                      <tr>
+                        <th
+                          scope="col"
+                          className="text-left whitespace-nowrap sv-sticky-col-head"
+                        >
+                          Product
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Brand
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Order No.
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Order Date
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Submitted At
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          10-Day Deadline / Overdue
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Reviewer Name
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Parties
+                        </th>
+                        <th scope="col" className="text-right whitespace-nowrap">
+                          Amount
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Action
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {overdueOrders.map((row) => {
+                        const prod = productById.get(row.productId);
+                        const bId = prod?.brandId || row.product?.brand?.id;
+                        const brandObj = bId ? brandById.get(bId) : undefined;
+                        const { productName, productImage, brandName } =
+                          resolveOrderDisplayProduct(row, prod, brandObj);
+                        const daysOver = row.daysOverdue ?? 1;
+                        const deadlineDate = row.tenDayDeadlineAt
+                          ? row.tenDayDeadlineAt.slice(0, 10)
+                          : '10d elapsed';
+                        const buyerName =
+                          row.forUserName || row.user?.name || row.reviewerProfileName;
+                        const mediatorLabel =
+                          row.mediator?.name || row.mediatorName || 'Direct';
+                        const reminding = remindingOverdueId === row.id;
+
+                        return (
+                          <tr key={row.id} className="transition-colors">
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm sv-sticky-col-cell">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="sv-ledger-thumb shrink-0">
+                                  <img
+                                    src={productImage || DEFAULT_PRODUCT_IMAGE}
+                                    alt={productName}
+                                    loading="lazy"
+                                    decoding="async"
+                                  />
+                                </div>
+                                <span
+                                  className="font-semibold text-ink truncate max-w-52"
+                                  title={productName}
+                                >
+                                  {productName}
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm text-ink">
+                              {brandName}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                              #{row.orderId || row.id.slice(-6)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                              {row.orderDate || row.submittedAt.slice(0, 10)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                              {formatSubmittedAt(row.createdAt || row.submittedAt)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm">
+                              <div className="flex items-center gap-2">
+                                <span className="tabular-nums text-ink-secondary">
+                                  {deadlineDate}
+                                </span>
+                                <Chip tone={daysOver >= 3 ? 'danger' : 'orange'}>
+                                  {daysOver} {daysOver === 1 ? 'Day' : 'Days'} Overdue
+                                </Chip>
+                              </div>
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-ink text-xs sm:text-sm font-medium">
+                              {row.reviewerProfileName ||
+                                row.forUserName ||
+                                row.user?.name ||
+                                'Member'}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-ink-secondary text-xs sm:text-sm">
+                              {buyerName} → {mediatorLabel}
+                            </td>
+
+                            <td className="text-right whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                              {formatINR(row.orderAmount)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm">
+                              <div className="inline-flex items-center gap-2">
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  leftIcon={<Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+                                  onClick={() => setOverdueDetailOrder(row)}
+                                >
+                                  View Details
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="primary"
+                                  size="sm"
+                                  loading={reminding}
+                                  leftIcon={<Bell className="w-3.5 h-3.5" aria-hidden="true" />}
+                                  onClick={() => void handleSendOverdueReminder(row)}
+                                >
+                                  Send Reminder
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </section>
+        )}
+
         {!loading && activeTab === 'All Done' && (
           <section
             aria-label="All Done verified and approved deals ledger"
@@ -3370,6 +3811,36 @@ export function DashboardPage() {
         tone={toastTone}
         onDismiss={() => setToast(null)}
       />
+
+      {overdueDetailOrder && (
+        <Suspense fallback={null}>
+          <DealDetailModal
+            open={Boolean(overdueDetailOrder)}
+            onClose={() => setOverdueDetailOrder(null)}
+            order={overdueDetailOrder}
+            product={productById.get(overdueDetailOrder.productId)}
+            brand={(() => {
+              const p = productById.get(overdueDetailOrder.productId);
+              const bId = p?.brandId || overdueDetailOrder.product?.brand?.id;
+              return bId ? brandById.get(bId) : undefined;
+            })()}
+            viewerRole="admin"
+            onVerifyOrder={handleAdminVerify}
+            onApproveReview={async (order, decision) => {
+              await reviewApprovalMutation.mutateAsync({ order, decision });
+              setOverdueDetailOrder(null);
+            }}
+            onUpdatePayoutStatus={async (order, payload) => {
+              const updated = await updateOrderTriplePayoutStatus(
+                order.id,
+                payload,
+              );
+              replaceOrderInState(updated);
+              setOverdueDetailOrder(updated);
+            }}
+          />
+        </Suspense>
+      )}
     </AppShell>
   );
 }

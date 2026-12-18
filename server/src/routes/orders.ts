@@ -9,6 +9,7 @@ import {
 import {
   sendAdminOrderDetailsEmail,
   sendApprovalEmail,
+  sendOverdueReviewReminderEmail,
 } from '../utils/mailer';
 import { uploadImageToSupabase } from '../utils/supabaseStorage';
 import { resolveProductImageUrl } from '../utils/productImage';
@@ -16,6 +17,11 @@ import {
   isWithinEveningCallWindowIST,
   notifyAdminForExchangeOrder,
 } from '../jobs/reminders';
+import {
+  buildMediatorReminderHindiMessage,
+  getShortProductName,
+  triggerHindiVoiceCall,
+} from '../utils/voiceCall';
 
 const router = Router();
 const activeOrderSubmissions = new Set<string>();
@@ -124,6 +130,42 @@ const ORDER_LIST_SELECT = {
 } as const;
 
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function computeOverdueTiming(createdAtDate: Date, nowMs = Date.now()): {
+  tenDayDeadlineAt: string;
+  daysOverdue: number;
+  isOverdue: boolean;
+} {
+  const createdMs = createdAtDate.getTime();
+  const deadlineMs = createdMs + TEN_DAYS_MS;
+  const overdueMs = nowMs - deadlineMs;
+  const isOverdue = nowMs - createdMs >= TEN_DAYS_MS;
+  const daysOverdue = isOverdue
+    ? Math.max(1, Math.floor(overdueMs / ONE_DAY_MS))
+    : 0;
+  return {
+    tenDayDeadlineAt: new Date(deadlineMs).toISOString(),
+    daysOverdue,
+    isOverdue,
+  };
+}
+
+function buildOverdueReviewBaseClauses(
+  tenDaysAgo: Date,
+): Record<string, unknown>[] {
+  return [
+    { adminVerificationStatus: 'VERIFIED' },
+    { createdAt: { lte: tenDaysAgo } },
+    {
+      OR: [
+        { finalReviewScreenshotUrl: null },
+        { finalReviewScreenshotUrl: '' },
+      ],
+    },
+    { reviewApprovalStatus: { in: ['NONE', ''] } },
+  ];
+}
 
 /**
  * Broadcasts an in-app notification to all ADMIN user accounts safely.
@@ -1438,6 +1480,100 @@ router.get(
 );
 
 router.get(
+  '/mediator/overdue-reviews',
+  authenticate,
+  requireRole('mediator', 'admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const search =
+        typeof req.query.search === 'string'
+          ? req.query.search.trim().toLowerCase()
+          : '';
+      const nowMs = Date.now();
+      const tenDaysAgo = new Date(nowMs - TEN_DAYS_MS);
+      const cleanMedName = req.user.name.trim();
+
+      const andClauses: Record<string, unknown>[] = [
+        ...buildOverdueReviewBaseClauses(tenDaysAgo),
+        {
+          OR: [
+            { userId: req.user.userId },
+            ...(cleanMedName
+              ? [
+                  {
+                    mediatorName: {
+                      equals: cleanMedName,
+                      mode: 'insensitive',
+                    },
+                  },
+                ]
+              : []),
+          ],
+        },
+      ];
+
+      const orders = await prisma.order.findMany({
+        where: { AND: andClauses },
+        select: {
+          ...ORDER_LIST_SELECT,
+          product: {
+            select: ORDER_PRODUCT_SUMMARY_SELECT,
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const filtered = search
+        ? orders.filter((o) => {
+            const prodName = (o.product?.name ?? '').toLowerCase();
+            const bName = (o.product?.brand?.name ?? '').toLowerCase();
+            const oid = (o.orderId || o.id.slice(-6)).toLowerCase();
+            const reviewer = (o.reviewerProfileName || '').toLowerCase();
+            const forUser = (o.forUserName || '').toLowerCase();
+            return (
+              prodName.includes(search) ||
+              bName.includes(search) ||
+              oid.includes(search) ||
+              reviewer.includes(search) ||
+              forUser.includes(search)
+            );
+          })
+        : orders;
+
+      res.json(
+        filtered.map((o) => {
+          const timing = computeOverdueTiming(
+            o.createdAt ?? o.submittedAt,
+            nowMs,
+          );
+          const safeSerialized = serializeOrder(o, false) as Record<
+            string,
+            unknown
+          >;
+          delete safeSerialized.adminProfit;
+          delete safeSerialized.sellerCommission;
+          delete safeSerialized.sellerDealAmount;
+          delete safeSerialized.sentToSeller;
+          return {
+            ...safeSerialized,
+            daysOverdue: timing.daysOverdue,
+            tenDayDeadlineAt: timing.tenDayDeadlineAt,
+          };
+        }),
+      );
+    } catch (err) {
+      console.error('Get mediator overdue reviews error:', err);
+      res.status(500).json({ error: 'Failed to fetch overdue reviews.' });
+    }
+  },
+);
+
+router.get(
   '/track/:orderId',
   authenticate,
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
@@ -1885,6 +2021,188 @@ async function handleGetAdminOrders(
 }
 
 router.get(
+  '/admin/overdue-reviews',
+  authenticate,
+  requireRole('admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const brandId =
+        typeof req.query.brandId === 'string' ? req.query.brandId.trim() : '';
+      const mediatorId =
+        typeof req.query.mediatorId === 'string'
+          ? req.query.mediatorId.trim()
+          : '';
+      const startDate =
+        typeof req.query.startDate === 'string'
+          ? req.query.startDate.trim()
+          : '';
+      const endDate =
+        typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+      const search =
+        typeof req.query.search === 'string'
+          ? req.query.search.trim().toLowerCase()
+          : '';
+
+      const nowMs = Date.now();
+      const tenDaysAgo = new Date(nowMs - TEN_DAYS_MS);
+
+      let resolvedMediatorName = '';
+      if (mediatorId) {
+        const med = await prisma.user.findUnique({
+          where: { id: mediatorId },
+          select: { name: true },
+        });
+        resolvedMediatorName = med?.name?.trim() ?? '';
+      }
+
+      const andClauses: Record<string, unknown>[] = [
+        ...buildOverdueReviewBaseClauses(tenDaysAgo),
+      ];
+
+      if (brandId) {
+        andClauses.push({ product: { brandId } });
+      }
+
+      if (mediatorId || resolvedMediatorName) {
+        andClauses.push({
+          OR: [
+            ...(mediatorId ? [{ userId: mediatorId }] : []),
+            ...(resolvedMediatorName
+              ? [
+                  {
+                    mediatorName: {
+                      equals: resolvedMediatorName,
+                      mode: 'insensitive',
+                    },
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
+
+      const orders = await prisma.order.findMany({
+        where: { AND: andClauses },
+        select: {
+          ...ORDER_LIST_SELECT,
+          sentToSeller: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              bankName: true,
+              accountNumber: true,
+              ifscCode: true,
+            },
+          },
+          product: {
+            select: ADMIN_ORDER_PRODUCT_SELECT,
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const filtered = orders.filter((o) => {
+        if (startDate || endDate) {
+          const rawDate = (
+            o.orderDate || o.submittedAt.toISOString().slice(0, 10)
+          ).slice(0, 10);
+          if (startDate && rawDate < startDate) return false;
+          if (endDate && rawDate > endDate) return false;
+        }
+        if (search) {
+          const prodName = (o.product?.name ?? '').toLowerCase();
+          const bName = (o.product?.brand?.name ?? '').toLowerCase();
+          const oid = (o.orderId || o.id.slice(-6)).toLowerCase();
+          const reviewer = (o.reviewerProfileName || '').toLowerCase();
+          const forUser = (o.forUserName || '').toLowerCase();
+          const email = (o.userEmail || o.user?.email || '').toLowerCase();
+          const med = (o.mediatorName || '').toLowerCase();
+          if (
+            !prodName.includes(search) &&
+            !bName.includes(search) &&
+            !oid.includes(search) &&
+            !reviewer.includes(search) &&
+            !forUser.includes(search) &&
+            !email.includes(search) &&
+            !med.includes(search)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      const mediatorNames = Array.from(
+        new Set(
+          filtered
+            .map((o) => o.mediatorName?.trim())
+            .filter((name): name is string => Boolean(name)),
+        ),
+      );
+      const mediatorMap = new Map<
+        string,
+        { id: string; name: string; email: string; phone: string | null }
+      >();
+      if (mediatorNames.length > 0) {
+        const medRows = await prisma.user.findMany({
+          where: {
+            role: { in: ['mediator', 'MEDIATOR'] },
+            OR: mediatorNames.map((n) => ({
+              name: { equals: n, mode: 'insensitive' },
+            })),
+          },
+          select: { id: true, name: true, email: true, phone: true },
+        });
+        for (const m of medRows) {
+          mediatorMap.set(m.name.trim().toLowerCase(), m);
+        }
+      }
+
+      res.json(
+        filtered.map((o) => {
+          const timing = computeOverdueTiming(
+            o.createdAt ?? o.submittedAt,
+            nowMs,
+          );
+          const matchedMediator = o.mediatorName
+            ? mediatorMap.get(o.mediatorName.trim().toLowerCase())
+            : undefined;
+          return {
+            ...serializeOrder(o, true),
+            user: o.user
+              ? {
+                  id: o.user.id,
+                  name: o.user.name,
+                  email: o.user.email,
+                  phone: o.user.phone ?? undefined,
+                }
+              : undefined,
+            mediator: matchedMediator
+              ? {
+                  id: matchedMediator.id,
+                  name: matchedMediator.name,
+                  email: matchedMediator.email,
+                  phone: matchedMediator.phone ?? undefined,
+                }
+              : o.mediatorName
+                ? { name: o.mediatorName }
+                : undefined,
+            daysOverdue: timing.daysOverdue,
+            tenDayDeadlineAt: timing.tenDayDeadlineAt,
+          };
+        }),
+      );
+    } catch (err) {
+      console.error('Get admin overdue reviews error:', err);
+      res.status(500).json({ error: 'Failed to fetch overdue reviews.' });
+    }
+  },
+);
+
+router.get(
   '/admin/completed',
   authenticate,
   requireRole('admin'),
@@ -1906,6 +2224,204 @@ router.get(
   requireRole('admin'),
   (req: AuthenticatedRequest, res: Response) =>
     handleGetAdminOrders(req, res, false),
+);
+
+router.post(
+  '/:id/send-overdue-reminder',
+  authenticate,
+  requireRole('mediator', 'admin'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const id = String(req.params.id);
+      const { includeVoiceCall = false } = (req.body ?? {}) as {
+        includeVoiceCall?: boolean;
+      };
+
+      const existing = await prisma.order.findUnique({
+        where: { id },
+        include: {
+          product: { select: { name: true } },
+          user: { select: { id: true, name: true, email: true, phone: true } },
+        },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const callerRole = req.user.role.toLowerCase();
+      if (callerRole === 'mediator') {
+        const ownsOrder =
+          existing.userId === req.user.userId ||
+          existing.mediatorName.trim().toLowerCase() ===
+            req.user.name.trim().toLowerCase();
+        if (!ownsOrder) {
+          res.status(403).json({
+            error: 'Not authorized to send overdue reminders for this order.',
+          });
+          return;
+        }
+      }
+
+      if (existing.adminVerificationStatus !== 'VERIFIED') {
+        res.status(400).json({
+          error: 'Only admin-verified orders can trigger an overdue reminder.',
+        });
+        return;
+      }
+
+      if (
+        (existing.finalReviewScreenshotUrl &&
+          existing.finalReviewScreenshotUrl.trim().length > 0) ||
+        (existing.reviewApprovalStatus &&
+          existing.reviewApprovalStatus !== 'NONE')
+      ) {
+        res.status(400).json({
+          error: 'Review proof has already been submitted for this order.',
+        });
+        return;
+      }
+
+      const anchorDate = existing.createdAt ?? existing.submittedAt;
+      const timing = computeOverdueTiming(anchorDate);
+      if (!timing.isOverdue) {
+        res.status(400).json({
+          error: 'This order is still within its 10-day escrow hold period.',
+        });
+        return;
+      }
+
+      const orderRef = existing.orderId || existing.id.slice(-6);
+      const productName = existing.product?.name || 'ShopVault Deal';
+      const shortProductName = getShortProductName(productName);
+      const cleanMedName = existing.mediatorName.trim();
+
+      const mediatorUser = cleanMedName
+        ? await prisma.user.findFirst({
+            where: {
+              name: { equals: cleanMedName, mode: 'insensitive' },
+              role: { in: ['mediator', 'MEDIATOR'] },
+            },
+            select: { id: true, name: true, email: true, phone: true },
+          })
+        : null;
+
+      const notificationRows: Array<{
+        userId: string;
+        title: string;
+        message: string;
+        type: string;
+      }> = [];
+
+      if (existing.userId) {
+        notificationRows.push({
+          userId: existing.userId,
+          title: `Overdue Review Reminder (${timing.daysOverdue}d)`,
+          message: `Order #${orderRef} (${productName}) is ${timing.daysOverdue} day(s) past the 10-day wait. Please submit your review or rating proof.`,
+          type: 'WARNING',
+        });
+      }
+
+      if (
+        callerRole === 'admin' &&
+        mediatorUser?.id &&
+        mediatorUser.id !== existing.userId
+      ) {
+        notificationRows.push({
+          userId: mediatorUser.id,
+          title: `Admin Reminder: Review Overdue (${timing.daysOverdue}d)`,
+          message: `Order #${orderRef} (${productName}) is ${timing.daysOverdue} day(s) overdue. Please follow up on review/rating submission.`,
+          type: 'WARNING',
+        });
+      }
+
+      let notificationSent = false;
+      if (notificationRows.length > 0) {
+        await prisma.notification
+          .createMany({ data: notificationRows })
+          .then(() => {
+            notificationSent = true;
+          })
+          .catch((err) => {
+            console.warn('Manual overdue notification warning:', err);
+          });
+      }
+
+      const emailTargets = new Map<string, 'USER' | 'MEDIATOR'>();
+      if (callerRole === 'admin' && mediatorUser?.email) {
+        emailTargets.set(mediatorUser.email.trim().toLowerCase(), 'MEDIATOR');
+      }
+      const buyerEmail = (existing.userEmail || existing.user?.email || '').trim();
+      if (buyerEmail && !emailTargets.has(buyerEmail.toLowerCase())) {
+        emailTargets.set(buyerEmail.toLowerCase(), 'USER');
+      }
+
+      const emailResults = await Promise.allSettled(
+        Array.from(emailTargets.entries()).map(([email, role]) =>
+          sendOverdueReviewReminderEmail(email, {
+            orderRef,
+            productName,
+            orderDate: existing.orderDate,
+            reviewerProfileName: existing.reviewerProfileName,
+            daysOverdue: timing.daysOverdue,
+            recipientRole: role,
+          }),
+        ),
+      );
+      const emailSent = emailResults.some((r) => r.status === 'fulfilled');
+
+      let voiceCallSent = false;
+      if (includeVoiceCall) {
+        const targetPhone =
+          callerRole === 'admin'
+            ? mediatorUser?.phone || existing.whatsappNumber || existing.forUserPhone || ''
+            : existing.forUserPhone || existing.whatsappNumber || existing.user?.phone || '';
+        if (targetPhone.trim()) {
+          voiceCallSent = await triggerHindiVoiceCall(
+            targetPhone.trim(),
+            buildMediatorReminderHindiMessage(shortProductName),
+            {
+              type: 'MANUAL_OVERDUE_REMINDER',
+              orderId: existing.id,
+              orderRef,
+              mediatorName: mediatorUser?.name || cleanMedName,
+              productName: shortProductName,
+              daysOverdue: timing.daysOverdue,
+            },
+          );
+        }
+      }
+
+      await prisma.order.update({
+        where: { id: existing.id },
+        data: { mediatorReminderSentAt: new Date() },
+      });
+
+      res.json({
+        ok: true,
+        orderId: existing.id,
+        daysOverdue: timing.daysOverdue,
+        channels: {
+          notification: notificationSent,
+          email: emailSent,
+          voiceCall: voiceCallSent,
+        },
+        message: voiceCallSent
+          ? 'Overdue reminder sent via notification, email, and AI voice call.'
+          : emailSent
+            ? 'Overdue reminder sent via in-app notification and email.'
+            : 'In-app overdue reminder notification created.',
+      });
+    } catch (err) {
+      console.error('Send overdue reminder error:', err);
+      res.status(500).json({ error: 'Failed to send overdue reminder.' });
+    }
+  },
 );
 
 router.patch(

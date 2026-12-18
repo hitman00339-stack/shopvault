@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
+  AlertTriangle,
   Bell,
   Briefcase,
   ClipboardList,
@@ -29,6 +30,8 @@ import {
 import { Avatar, BottomSheet, Button, Chip, EmptyState, Logo } from '../ui';
 import { useAuth } from '../../context/AuthContext';
 import {
+  fetchAdminOverdueReviews,
+  fetchMediatorOverdueReviews,
   fetchMyNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -44,6 +47,7 @@ interface NavItem {
   label: string;
   shortLabel: string;
   end?: boolean;
+  badgeKey?: 'overdue';
   icon: ReactNode;
 }
 
@@ -112,6 +116,13 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
+      to: '/mediator/overdue-reviews',
+      label: 'Pending Reviews',
+      shortLabel: 'Overdue',
+      badgeKey: 'overdue',
+      icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/mediator/queue',
       label: 'Verify Queue',
       shortLabel: 'Verify Queue',
@@ -148,6 +159,13 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Dashboard',
       shortLabel: 'Overview',
       icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/dashboard?tab=overdue',
+      label: 'Overdue Reviews',
+      shortLabel: 'Overdue',
+      badgeKey: 'overdue',
+      icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/products',
@@ -231,13 +249,20 @@ const MEDIATOR_MOBILE_TABS: NavItem[] = [
   {
     to: '/mediator/orders',
     label: 'My Orders',
-    shortLabel: 'My Orders',
+    shortLabel: 'Orders',
     icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/mediator/overdue-reviews',
+    label: 'Pending Reviews',
+    shortLabel: 'Overdue',
+    badgeKey: 'overdue',
+    icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
     to: '/mediator/queue',
     label: 'Verify Queue',
-    shortLabel: 'Verify Queue',
+    shortLabel: 'Queue',
     icon: <Scale className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
@@ -245,6 +270,40 @@ const MEDIATOR_MOBILE_TABS: NavItem[] = [
     label: 'Profile',
     shortLabel: 'Profile',
     icon: <User className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+];
+
+const ADMIN_MOBILE_TABS: NavItem[] = [
+  {
+    to: '/admin/dashboard',
+    label: 'Dashboard',
+    shortLabel: 'Overview',
+    icon: <LayoutDashboard className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/admin/dashboard?tab=overdue',
+    label: 'Overdue Reviews',
+    shortLabel: 'Overdue',
+    badgeKey: 'overdue',
+    icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/admin/products',
+    label: 'Products',
+    shortLabel: 'Products',
+    icon: <Package className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/admin/deals',
+    label: 'Deals Ledger',
+    shortLabel: 'Deals',
+    icon: <Briefcase className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/admin/users',
+    label: 'Users & Mediators',
+    shortLabel: 'Users',
+    icon: <Users className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
 ];
 
@@ -277,6 +336,33 @@ export function AppShell({ variant, children }: AppShellProps) {
     refetchInterval: 30000,
   });
 
+  const { data: adminOverdueList = [] } = useQuery({
+    queryKey: queryKeys.adminOverdueReviews({}),
+    queryFn: () => fetchAdminOverdueReviews(),
+    enabled:
+      Boolean(session) &&
+      variant === 'admin' &&
+      session?.role === 'admin',
+    refetchInterval: 60000,
+  });
+
+  const { data: mediatorOverdueList = [] } = useQuery({
+    queryKey: queryKeys.mediatorOverdueReviews({}),
+    queryFn: () => fetchMediatorOverdueReviews(),
+    enabled:
+      Boolean(session) &&
+      variant === 'mediator' &&
+      session?.role === 'mediator',
+    refetchInterval: 60000,
+  });
+
+  const overdueBadgeCount =
+    variant === 'admin'
+      ? adminOverdueList.length
+      : variant === 'mediator'
+        ? mediatorOverdueList.length
+        : 0;
+
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [location.pathname]);
@@ -306,12 +392,27 @@ export function AppShell({ variant, children }: AppShellProps) {
     }
     if (variant === 'admin') {
       const upperType = (item.type || '').toUpperCase();
-      if (upperType === 'REVIEW') {
+      if (
+        upperType === 'WARNING' ||
+        item.title.toLowerCase().includes('overdue')
+      ) {
+        setNotifOpen(false);
+        navigate('/admin/dashboard?tab=overdue');
+      } else if (upperType === 'REVIEW') {
         setNotifOpen(false);
         navigate('/admin/dashboard?tab=reviews');
       } else if (upperType === 'ORDER') {
         setNotifOpen(false);
         navigate('/admin/dashboard?tab=overview');
+      }
+    } else if (variant === 'mediator') {
+      const upperType = (item.type || '').toUpperCase();
+      if (
+        upperType === 'WARNING' ||
+        item.title.toLowerCase().includes('overdue')
+      ) {
+        setNotifOpen(false);
+        navigate('/mediator/overdue-reviews');
       }
     }
   };
@@ -330,15 +431,31 @@ export function AppShell({ variant, children }: AppShellProps) {
 
   const navItems = PORTAL_NAV[variant];
 
+  const isNavItemActive = (item: NavItem, routerIsActive: boolean): boolean => {
+    if (item.to === '/admin/dashboard?tab=overdue') {
+      return (
+        location.pathname === '/admin/dashboard' &&
+        location.search.toLowerCase().includes('tab=overdue')
+      );
+    }
+    if (item.to === '/admin/dashboard') {
+      return (
+        location.pathname === '/admin/dashboard' &&
+        !location.search.toLowerCase().includes('tab=overdue')
+      );
+    }
+    return routerIsActive;
+  };
+
   const bottomTabs = useMemo(() => {
     if (variant === 'user') {
       return USER_MOBILE_TABS;
     }
     if (variant === 'admin') {
-      return navItems.slice(0, 5);
+      return ADMIN_MOBILE_TABS;
     }
     return MEDIATOR_MOBILE_TABS;
-  }, [navItems, variant]);
+  }, [variant]);
 
   const themeLabel =
     theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
@@ -435,32 +552,54 @@ export function AppShell({ variant, children }: AppShellProps) {
           className="flex flex-col gap-1 flex-1"
           aria-label={`${variant} portal navigation`}
         >
-          {navItems.map((item, idx) => (
-            <motion.div
-              key={item.to}
-              initial={shouldReduceMotion ? false : { opacity: 0, x: -12 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{
-                duration: 0.22,
-                delay: idx * 0.03,
-                ease: [0.2, 0.8, 0.2, 1],
-              }}
-            >
-              <NavLink
-                to={item.to}
-                end={item.end}
-                title={railCollapsed ? item.label : undefined}
-                className={({ isActive }) =>
-                  `sv-sidebar-item ${isActive ? 'sv-sidebar-item--active' : ''} ${
-                    railCollapsed ? 'justify-center px-0' : ''
-                  }`.trim()
-                }
+          {navItems.map((item, idx) => {
+            const badgeCount =
+              item.badgeKey === 'overdue' ? overdueBadgeCount : 0;
+            return (
+              <motion.div
+                key={item.to}
+                initial={shouldReduceMotion ? false : { opacity: 0, x: -12 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{
+                  duration: 0.22,
+                  delay: idx * 0.03,
+                  ease: [0.2, 0.8, 0.2, 1],
+                }}
               >
-                {item.icon}
-                {!railCollapsed && <span className="truncate">{item.label}</span>}
-              </NavLink>
-            </motion.div>
-          ))}
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  title={railCollapsed ? item.label : undefined}
+                  className={({ isActive }) =>
+                    `sv-sidebar-item ${
+                      isNavItemActive(item, isActive)
+                        ? 'sv-sidebar-item--active'
+                        : ''
+                    } ${railCollapsed ? 'justify-center px-0' : ''}`.trim()
+                  }
+                >
+                  <span className="relative inline-flex shrink-0">
+                    {item.icon}
+                    {railCollapsed && badgeCount > 0 && (
+                      <span className="sv-tab-count-badge">
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                  </span>
+                  {!railCollapsed && (
+                    <>
+                      <span className="truncate">{item.label}</span>
+                      {badgeCount > 0 && (
+                        <span className="sv-nav-count-pill tabular-nums">
+                          {badgeCount > 99 ? '99+' : badgeCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              </motion.div>
+            );
+          })}
         </nav>
 
         <div className="flex flex-col gap-3 pt-4 border-t border-line">
@@ -646,19 +785,32 @@ export function AppShell({ variant, children }: AppShellProps) {
 
       {/* Mobile (<768) Glass Bottom Tab Bar */}
       <nav className="sv-bottom-bar sv-glass" aria-label="Bottom tab navigation">
-        {bottomTabs.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            className={({ isActive }) =>
-              `sv-bottom-tab ${isActive ? 'sv-bottom-tab--active' : ''}`.trim()
-            }
-          >
-            {item.icon}
-            <span className="truncate max-w-full">{item.shortLabel}</span>
-          </NavLink>
-        ))}
+        {bottomTabs.map((item) => {
+          const badgeCount =
+            item.badgeKey === 'overdue' ? overdueBadgeCount : 0;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `sv-bottom-tab ${
+                  isNavItemActive(item, isActive) ? 'sv-bottom-tab--active' : ''
+                }`.trim()
+              }
+            >
+              <span className="relative inline-flex items-center justify-center">
+                {item.icon}
+                {badgeCount > 0 && (
+                  <span className="sv-tab-count-badge tabular-nums">
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
+                )}
+              </span>
+              <span className="truncate max-w-full">{item.shortLabel}</span>
+            </NavLink>
+          );
+        })}
       </nav>
 
       <BottomSheet

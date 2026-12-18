@@ -1090,6 +1090,71 @@ export async function verifyOrder(
   return normalizeOrder(updated);
 }
 
+export async function fetchAdminOverdueReviews(filters?: {
+  brandId?: string;
+  mediatorId?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+}): Promise<OrderSubmission[]> {
+  if (!getAuthToken()) return [];
+  const params = new URLSearchParams();
+  if (filters?.brandId) params.set('brandId', filters.brandId);
+  if (filters?.mediatorId) params.set('mediatorId', filters.mediatorId);
+  if (filters?.startDate) params.set('startDate', filters.startDate);
+  if (filters?.endDate) params.set('endDate', filters.endDate);
+  if (filters?.search) params.set('search', filters.search);
+  const qs = params.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    qs
+      ? `/api/orders/admin/overdue-reviews?${qs}`
+      : '/api/orders/admin/overdue-reviews',
+  );
+  return orders.map(normalizeOrder);
+}
+
+export async function fetchMediatorOverdueReviews(filters?: {
+  search?: string;
+}): Promise<OrderSubmission[]> {
+  if (!getAuthToken()) return [];
+  const params = new URLSearchParams();
+  if (filters?.search) params.set('search', filters.search);
+  const qs = params.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    qs
+      ? `/api/orders/mediator/overdue-reviews?${qs}`
+      : '/api/orders/mediator/overdue-reviews',
+  );
+  return orders.map(normalizeOrder);
+}
+
+export interface SendOverdueReminderResponse {
+  ok: boolean;
+  orderId: string;
+  daysOverdue: number;
+  channels: {
+    notification: boolean;
+    email: boolean;
+    voiceCall: boolean;
+  };
+  message: string;
+}
+
+export async function sendOverdueReviewReminder(
+  orderId: string,
+  options?: { includeVoiceCall?: boolean },
+): Promise<SendOverdueReminderResponse> {
+  return apiClient<SendOverdueReminderResponse>(
+    `/api/orders/${encodeURIComponent(orderId)}/send-overdue-reminder`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        includeVoiceCall: Boolean(options?.includeVoiceCall),
+      }),
+    },
+  );
+}
+
 export async function submitOrderReview(
   orderId: string,
   formData: FormData,
@@ -1105,6 +1170,12 @@ export async function submitOrderReview(
   void queryClient.invalidateQueries({ queryKey: queryKeys.userOrders });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorOrders });
   void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
+  void queryClient.invalidateQueries({
+    queryKey: ['orders', 'admin', 'overdue-reviews'],
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ['orders', 'mediator', 'overdue-reviews'],
+  });
   void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
   return normalizeOrder(updated);
 }
@@ -1122,6 +1193,12 @@ export async function approveOrderReview(
     },
   );
   void queryClient.invalidateQueries({ queryKey: ['orders', 'admin', 'completed'] });
+  void queryClient.invalidateQueries({
+    queryKey: ['orders', 'admin', 'overdue-reviews'],
+  });
+  void queryClient.invalidateQueries({
+    queryKey: ['orders', 'mediator', 'overdue-reviews'],
+  });
   void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
   return normalizeOrder(updated);
 }

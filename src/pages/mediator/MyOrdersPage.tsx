@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
-import { CheckCircle2, Clock, IndianRupee, Layers, Plus } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, IndianRupee, Layers, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
@@ -381,6 +381,17 @@ export function MyOrdersPage() {
                 onClick={() => setScope('all')}
               >
                 All Orders
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                leftIcon={
+                  <AlertTriangle className="w-4 h-4 text-warning" aria-hidden="true" />
+                }
+                onClick={() => navigate('/mediator/overdue-reviews')}
+              >
+                Pending Reviews
               </Button>
             </div>
             <Button

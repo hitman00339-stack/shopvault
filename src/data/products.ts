@@ -111,6 +111,20 @@ export interface OrderSubmission {
   finalReviewScreenshotUrl?: string;
   reviewSubmittedAt?: string;
   reviewApprovalStatus?: ReviewApprovalStatus;
+  daysOverdue?: number;
+  tenDayDeadlineAt?: string;
+  user?: {
+    id?: string;
+    name: string;
+    email: string;
+    phone?: string;
+  };
+  mediator?: {
+    id?: string;
+    name: string;
+    email?: string;
+    phone?: string;
+  };
   sentToSeller?: boolean;
   adminNotifiedAt?: string;
   mediatorReminderSentAt?: string;
