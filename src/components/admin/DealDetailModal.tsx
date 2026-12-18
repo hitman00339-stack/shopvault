@@ -22,6 +22,7 @@ import {
   calculateOrderFinances,
   calculateReviewDaysLeft,
   formatINR,
+  formatSubmittedAt,
   getReviewCountdownInfo,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
@@ -49,6 +50,10 @@ export interface DealDetailModalProps {
       userPayoutStatus?: TriplePayoutStatus;
       mediatorPayoutStatus?: TriplePayoutStatus;
     },
+  ) => Promise<void> | void;
+  onToggleAmountReceived?: (
+    order: OrderSubmission,
+    nextValue: boolean,
   ) => Promise<void> | void;
 }
 
@@ -88,6 +93,7 @@ export function DealDetailModal({
   onVerifyOrder,
   onApproveReview,
   onUpdatePayoutStatus,
+  onToggleAmountReceived,
 }: DealDetailModalProps) {
   const isMediatorView = viewerRole === 'mediator';
   const isUserView = viewerRole === 'user';
@@ -154,7 +160,24 @@ export function DealDetailModal({
   const customerRole =
     order.createdByRole === 'mediator' ? 'Mediator Order' : 'User';
 
-  const submittedFormatted = new Date(order.submittedAt).toLocaleString('en-IN', {
+  const submittedAtFormatted = formatSubmittedAt(
+    order.createdAt || order.submittedAt,
+  );
+  const bookingTypeValue = (order as { bookingType?: string }).bookingType;
+  const hasFamilyBooking =
+    bookingTypeValue === 'FAMILY' ||
+    Boolean(order.forUserName?.trim()) ||
+    Boolean(order.forUserPhone?.trim());
+  const dealModelLabel =
+    effectiveProduct?.dealModel || effectiveProduct?.adminEarningType || 'MARGIN';
+  const dealCategoryLabel = effectiveProduct?.dealCategory || 'STANDARD';
+  const categoryLabel = effectiveProduct?.category || 'Uncategorized';
+  const displayEmail = order.userEmail || order.user?.email;
+  const displayPhone = order.whatsappNumber || order.user?.phone;
+
+  const submittedFormatted = new Date(
+    order.createdAt || order.submittedAt,
+  ).toLocaleString('en-IN', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -327,14 +350,18 @@ export function DealDetailModal({
                   decoding="async"
                 />
               </div>
-              <div className="flex flex-col min-w-0">
+              <div className="flex flex-col min-w-0 gap-0.5">
                 <span className="sv-body font-semibold text-ink truncate">
                   {productName}
                 </span>
                 <span className="sv-micro text-ink-secondary truncate">
-                  {brandName} ·{' '}
-                  Order Date: {order.orderDate || '—'} ·{' '}
-                  {order.dealType === 'rating' ? 'Rating Deal' : 'Review Deal'}
+                  {brandName} · {categoryLabel} ·{' '}
+                  {order.dealType === 'rating' ? 'Rating Deal' : 'Review Deal'} ·{' '}
+                  {dealCategoryLabel} / {dealModelLabel}
+                </span>
+                <span className="sv-micro text-ink-tertiary truncate tabular-nums">
+                  Order Date: {order.orderDate || '—'} · Submitted At:{' '}
+                  {submittedAtFormatted}
                 </span>
               </div>
             </div>
@@ -342,31 +369,52 @@ export function DealDetailModal({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Chip tone={escrow.tone}>{stateLabel}</Chip>
               {!order.finalReviewScreenshotUrl && (
-                <Chip tone={reviewCountdown.tone}>
-                  {reviewCountdown.label}
+                <Chip
+                  tone={
+                    order.daysOverdue && order.daysOverdue > 0
+                      ? order.daysOverdue >= 3
+                        ? 'danger'
+                        : 'orange'
+                      : reviewCountdown.tone
+                  }
+                >
+                  {order.daysOverdue && order.daysOverdue > 0
+                    ? `${order.daysOverdue} ${order.daysOverdue === 1 ? 'Day' : 'Days'} Overdue`
+                    : reviewCountdown.label}
                 </Chip>
               )}
             </div>
           </div>
 
-          {/* Parties Summary */}
+          {/* Parties & Submission Details Summary */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border border-line bg-surface">
             <div className="flex flex-col gap-1 min-w-0">
               <span className="sv-micro text-ink-secondary">
-                {isUserView ? 'Reviewer Profile' : 'Customer & Role'}
+                {isUserView ? 'Reviewer Profile' : 'Customer, Reviewer & Submission'}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="sv-body font-medium text-ink truncate">
-                  {customerName}
+                  {order.reviewerProfileName || customerName}
                 </span>
                 <Chip tone="neutral">{customerRole}</Chip>
               </div>
-              {(order.userEmail || order.whatsappNumber) && (
-                <span className="sv-micro text-ink-secondary truncate">
-                  {[order.userEmail, order.whatsappNumber]
-                    .filter(Boolean)
-                    .join(' · ')}
+              {(displayEmail || displayPhone) && (
+                <span className="sv-micro text-ink-secondary truncate tabular-nums">
+                  {[displayEmail, displayPhone].filter(Boolean).join(' · ')}
                 </span>
+              )}
+              <span className="sv-micro text-ink-tertiary tabular-nums">
+                Submitted: {submittedFormatted}
+              </span>
+              {hasFamilyBooking && (
+                <div className="mt-1 pt-1 border-t border-line flex flex-wrap items-center gap-1.5">
+                  <Chip tone="blue">Family Booking</Chip>
+                  <span className="sv-micro font-medium text-ink truncate">
+                    {[order.forUserName, order.forUserPhone]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
               )}
             </div>
 
@@ -560,19 +608,21 @@ export function DealDetailModal({
 
                   <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="sv-micro text-ink-secondary">Seller Paid</span>
+                      <span className="sv-micro text-ink-secondary">Seller Deal</span>
                       <Chip tone={payoutTone(sellerPaid)}>
-                        {sellerPaid ? 'Paid' : 'Due'}
+                        {sellerPaid ? 'Received' : 'Pending'}
                       </Chip>
                     </div>
                     <span className="sv-body font-semibold text-ink tabular-nums">
                       {formatINR(finances.sellerPaysAdmin)}
                     </span>
-                    {finances.dealFee > 0 && (
-                      <span className="sv-micro text-success tabular-nums">
-                        + {formatINR(finances.dealFee)} Fee
-                      </span>
-                    )}
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      {finances.dealFee > 0
+                        ? `Deal Fee: ${formatINR(finances.dealFee)}`
+                        : effectiveProduct?.sellerDealAmount
+                          ? `Seller Pool: ${formatINR(effectiveProduct.sellerDealAmount)}`
+                          : 'No Deal Fee'}
+                    </span>
                   </div>
 
                   <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
@@ -653,9 +703,10 @@ export function DealDetailModal({
 
           {/* Quick Command Center Actions (Admin only) */}
           {!isRestrictedView &&
-            onVerifyOrder &&
-            onApproveReview &&
-            onUpdatePayoutStatus && (
+            (onVerifyOrder ||
+              onApproveReview ||
+              onUpdatePayoutStatus ||
+              onToggleAmountReceived) && (
           <section
             aria-label="Quick order actions"
             className="flex flex-col gap-3 pt-3 border-t border-line"
@@ -663,7 +714,7 @@ export function DealDetailModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               {/* Verification & Review Controls */}
               <div className="flex flex-wrap items-center gap-2">
-                {adminStatus === 'PENDING' && (
+                {onVerifyOrder && adminStatus === 'PENDING' && (
                   <>
                     <Button
                       variant="primary"
@@ -685,7 +736,8 @@ export function DealDetailModal({
                   </>
                 )}
 
-                {order.finalReviewScreenshotUrl &&
+                {onApproveReview &&
+                  order.finalReviewScreenshotUrl &&
                   reviewApproval !== 'APPROVED' && (
                     <>
                       <Button
@@ -713,61 +765,81 @@ export function DealDetailModal({
               </div>
 
               {/* Settlement / Payout Controls */}
+              {(onUpdatePayoutStatus || onToggleAmountReceived) && (
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant={sellerPaid ? 'secondary' : 'ghost'}
-                  size="sm"
-                  loading={busyAction === 'sellerPaymentStatus'}
-                  onClick={() =>
-                    onUpdatePayoutStatus(order, {
-                      sellerPaymentStatus: sellerPaid ? 'UNPAID' : 'PAID',
-                    })
-                  }
-                >
-                  {sellerPaid ? 'Seller Paid ✓' : 'Seller Paid'}
-                </Button>
-                <Button
-                  variant={userPaid ? 'secondary' : 'ghost'}
-                  size="sm"
-                  loading={busyAction === 'userPayoutStatus'}
-                  onClick={() =>
-                    onUpdatePayoutStatus(order, {
-                      userPayoutStatus: userPaid ? 'UNPAID' : 'PAID',
-                    })
-                  }
-                >
-                  {userPaid ? 'User Paid ✓' : 'User Paid'}
-                </Button>
-                <Button
-                  variant={mediatorPaid ? 'secondary' : 'ghost'}
-                  size="sm"
-                  loading={busyAction === 'mediatorPayoutStatus'}
-                  onClick={() =>
-                    onUpdatePayoutStatus(order, {
-                      mediatorPayoutStatus: mediatorPaid ? 'UNPAID' : 'PAID',
-                    })
-                  }
-                >
-                  {mediatorPaid ? 'Mediator Paid ✓' : 'Mediator Paid'}
-                </Button>
-                {hasUnpaidSettlement && (
+                {onToggleAmountReceived && (
                   <Button
-                    variant="primary"
+                    variant={order.amountReceived ? 'secondary' : 'ghost'}
                     size="sm"
-                    loading={busyAction === 'mark-all-paid'}
-                    leftIcon={<Wallet className="w-4 h-4" />}
+                    loading={busyAction === 'amountReceived'}
                     onClick={() =>
-                      onUpdatePayoutStatus(order, {
-                        sellerPaymentStatus: 'PAID',
-                        userPayoutStatus: 'PAID',
-                        mediatorPayoutStatus: 'PAID',
-                      })
+                      onToggleAmountReceived(order, !Boolean(order.amountReceived))
                     }
                   >
-                    Mark as Paid
+                    {order.amountReceived
+                      ? 'Amount Received ✓'
+                      : 'Amount Received'}
                   </Button>
                 )}
+                {onUpdatePayoutStatus && (
+                  <>
+                    <Button
+                      variant={sellerPaid ? 'secondary' : 'ghost'}
+                      size="sm"
+                      loading={busyAction === 'sellerPaymentStatus'}
+                      onClick={() =>
+                        onUpdatePayoutStatus(order, {
+                          sellerPaymentStatus: sellerPaid ? 'UNPAID' : 'PAID',
+                        })
+                      }
+                    >
+                      {sellerPaid ? 'Seller Paid ✓' : 'Seller Paid'}
+                    </Button>
+                    <Button
+                      variant={userPaid ? 'secondary' : 'ghost'}
+                      size="sm"
+                      loading={busyAction === 'userPayoutStatus'}
+                      onClick={() =>
+                        onUpdatePayoutStatus(order, {
+                          userPayoutStatus: userPaid ? 'UNPAID' : 'PAID',
+                        })
+                      }
+                    >
+                      {userPaid ? 'User Paid ✓' : 'User Paid'}
+                    </Button>
+                    <Button
+                      variant={mediatorPaid ? 'secondary' : 'ghost'}
+                      size="sm"
+                      loading={busyAction === 'mediatorPayoutStatus'}
+                      onClick={() =>
+                        onUpdatePayoutStatus(order, {
+                          mediatorPayoutStatus: mediatorPaid ? 'UNPAID' : 'PAID',
+                        })
+                      }
+                    >
+                      {mediatorPaid ? 'Mediator Paid ✓' : 'Mediator Paid'}
+                    </Button>
+                    {hasUnpaidSettlement && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={busyAction === 'mark-all-paid'}
+                        leftIcon={<Wallet className="w-4 h-4" />}
+                        onClick={() =>
+                          onUpdatePayoutStatus(order, {
+                            sellerPaymentStatus: 'PAID',
+                            userPayoutStatus: 'PAID',
+                            mediatorPayoutStatus: 'PAID',
+                          })
+                        }
+                      >
+                        Mark as Paid
+                      </Button>
+                    )}
+                  </>
+                )}
               </div>
+              )}
             </div>
           </section>
             )}

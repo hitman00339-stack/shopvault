@@ -132,11 +132,11 @@ export function BottomSheet({
         } sv-glass ${closing ? 'sv-sheet-exit' : 'sv-sheet-enter'}`.trim()}
       >
         <div className="sv-sheet-handle" aria-hidden="true" />
-        <div className="flex items-center justify-between gap-3 pb-4">
-          <h2 className="sv-h2 text-ink">{title}</h2>
+        <div className="sv-sheet-header flex items-center justify-between gap-3 pb-3 mb-4 border-b border-line">
+          <h2 className="sv-h2 text-ink truncate">{title}</h2>
           <button
             type="button"
-            className="sv-icon-btn"
+            className="sv-icon-btn shrink-0"
             onClick={onClose}
             aria-label="Close"
           >

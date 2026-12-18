@@ -22,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
   Avatar,
   BottomSheet,
@@ -74,12 +75,6 @@ import { queryKeys } from '../../lib/queryClient';
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
     default: m.ExportSheet,
-  })),
-);
-
-const DealDetailModal = lazy(() =>
-  import('../../components/admin/DealDetailModal').then((m) => ({
-    default: m.DealDetailModal,
   })),
 );
 
@@ -213,8 +208,20 @@ export function DashboardPage() {
   const debouncedOverdueQuery = useDebounce(overdueQuery, 250);
   const [overdueIncludeVoiceCall, setOverdueIncludeVoiceCall] = useState(false);
   const [remindingOverdueId, setRemindingOverdueId] = useState<string | null>(null);
-  const [overdueDetailOrder, setOverdueDetailOrder] =
+  const [selectedOrder, setSelectedOrder] =
     useState<OrderSubmission | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
+  const [detailBusyAction, setDetailBusyAction] = useState<string | null>(null);
+
+  const openOrderDetail = (order: OrderSubmission) => {
+    setSelectedOrder(order);
+    setDetailModalOpen(true);
+  };
+
+  const closeOrderDetail = () => {
+    setDetailModalOpen(false);
+    setSelectedOrder(null);
+  };
 
   const [reviewLightboxOrder, setReviewLightboxOrder] =
     useState<OrderSubmission | null>(null);
@@ -434,6 +441,9 @@ export function DashboardPage() {
       queryKeys.adminOrders,
       (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
     );
+    setSelectedOrder((prev) =>
+      prev && prev.id === updated.id ? updated : prev,
+    );
   };
 
   const patchOrderOptimistically = (
@@ -462,6 +472,7 @@ export function DashboardPage() {
     },
     onSuccess: (updated, { order, nextValue }) => {
       replaceOrderInState(updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
       setToastTone('success');
       setToast(
         nextValue
@@ -508,6 +519,9 @@ export function DashboardPage() {
     },
     onSuccess: (updated, { order, decision }) => {
       replaceOrderInState(updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorOrders });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
       setToastTone('success');
       setToast(
         decision === 'VERIFIED'
@@ -586,6 +600,8 @@ export function DashboardPage() {
     },
     onSuccess: (updated, { order, field, next }) => {
       replaceOrderInState(updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorOrders });
       const label =
         field === 'sellerPaymentStatus'
           ? 'Seller Payment'
@@ -1093,10 +1109,11 @@ export function DashboardPage() {
       align: 'left',
       render: (row) => {
         const prod = productById.get(row.productId);
+        const { productName } = resolveOrderDisplayProduct(row, prod);
         return (
           <div className="flex flex-col min-w-0">
             <span className="sv-body font-medium text-ink truncate max-w-xs">
-              {prod?.name ?? 'Shop Order'}
+              {productName}
             </span>
             <span className="sv-micro text-ink-secondary">
               #{row.orderId || row.id.slice(-6)} ·{' '}
@@ -1131,7 +1148,11 @@ export function DashboardPage() {
       header: 'Amount Received',
       align: 'left',
       render: (row) => (
-        <label className="inline-flex items-center gap-2 cursor-pointer">
+        <label
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="inline-flex items-center gap-2 cursor-pointer"
+        >
           <input
             type="checkbox"
             checked={Boolean(row.amountReceived)}
@@ -1157,7 +1178,11 @@ export function DashboardPage() {
         }
         const notified = Boolean(row.sentToSeller);
         return (
-          <div className="sv-ios-switch-wrap flex-nowrap whitespace-nowrap">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            className="sv-ios-switch-wrap flex-nowrap whitespace-nowrap"
+          >
             <button
               type="button"
               role="switch"
@@ -1199,37 +1224,54 @@ export function DashboardPage() {
     },
     {
       key: 'actions',
-      header: 'Verify',
+      header: 'Actions',
       align: 'right',
-      render: (row) =>
-        (row.adminVerificationStatus ?? 'PENDING') === 'PENDING' ? (
-          <div className="inline-flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
-            <Button
-              variant="primary"
-              size="sm"
-              className="shrink-0"
-              onClick={() => handleAdminVerify(row, 'VERIFIED')}
+      render: (row) => (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap"
+        >
+          {(row.adminVerificationStatus ?? 'PENDING') === 'PENDING' ? (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                className="shrink-0"
+                onClick={() => handleAdminVerify(row, 'VERIFIED')}
+              >
+                Verify
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-danger shrink-0"
+                onClick={() => handleAdminVerify(row, 'REJECTED')}
+              >
+                Reject
+              </Button>
+            </>
+          ) : (
+            <Chip
+              tone={
+                row.adminVerificationStatus === 'VERIFIED' ? 'success' : 'danger'
+              }
             >
-              Verify
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-danger shrink-0"
-              onClick={() => handleAdminVerify(row, 'REJECTED')}
-            >
-              Reject
-            </Button>
-          </div>
-        ) : (
-          <Chip
-            tone={
-              row.adminVerificationStatus === 'VERIFIED' ? 'success' : 'danger'
-            }
+              {row.adminVerificationStatus}
+            </Chip>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            leftIcon={<Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => openOrderDetail(row)}
+            className="shrink-0"
           >
-            {row.adminVerificationStatus}
-          </Chip>
-        ),
+            View
+          </Button>
+        </div>
+      ),
     },
   ];
 
@@ -2045,17 +2087,23 @@ export function DashboardPage() {
                     columns={recentOrderColumns}
                     rows={recentOrders}
                     keyExtractor={(r) => r.id}
+                    onRowClick={(row) => openOrderDetail(row)}
                   />
                   <div className="sv-mobile-cards">
                     {recentOrders.map((row) => {
                       const prod = productById.get(row.productId);
+                      const { productName } = resolveOrderDisplayProduct(row, prod);
                       const escrow = deriveEscrowOrderState(row);
                       return (
-                        <Card key={row.id} className="flex flex-col gap-3">
+                        <Card
+                          key={row.id}
+                          onClick={() => openOrderDetail(row)}
+                          className="sv-card-clickable flex flex-col gap-3"
+                        >
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex flex-col gap-1 min-w-0">
                               <span className="sv-body font-semibold text-ink truncate">
-                                {prod?.name ?? 'Shop Order'}
+                                {productName}
                               </span>
                               <span className="sv-micro text-ink-secondary">
                                 #{row.orderId || row.id.slice(-6)} ·{' '}
@@ -2066,13 +2114,30 @@ export function DashboardPage() {
                                 )}
                               </span>
                             </div>
-                            <span className="sv-body font-semibold text-ink tabular-nums">
-                              {formatINR(row.orderAmount)}
-                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="sv-body font-semibold text-ink tabular-nums">
+                                {formatINR(row.orderAmount)}
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                leftIcon={<Eye className="w-3.5 h-3.5" aria-hidden="true" />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openOrderDetail(row);
+                                }}
+                              >
+                                View
+                              </Button>
+                            </div>
                           </div>
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <Chip tone={escrow.tone}>{escrow.label}</Chip>
-                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <label
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-2 cursor-pointer min-h-11"
+                            >
                               <input
                                 type="checkbox"
                                 checked={Boolean(row.amountReceived)}
@@ -2086,7 +2151,10 @@ export function DashboardPage() {
                           </div>
                           {(prod?.dealCategory === 'EXCHANGE' ||
                             prod?.dealCategory === 'EMPTY_BOX') && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line"
+                            >
                               <button
                                 type="button"
                                 role="switch"
@@ -2129,7 +2197,10 @@ export function DashboardPage() {
                           )}
                           {(row.adminVerificationStatus ?? 'PENDING') ===
                             'PENDING' && (
-                            <div className="flex items-center gap-2 pt-2 border-t border-line">
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-2 pt-2 border-t border-line"
+                            >
                               <Button
                                 variant="primary"
                                 size="sm"
@@ -3069,7 +3140,7 @@ export function DashboardPage() {
                                   variant="secondary"
                                   size="sm"
                                   leftIcon={<Eye className="w-3.5 h-3.5" aria-hidden="true" />}
-                                  onClick={() => setOverdueDetailOrder(row)}
+                                  onClick={() => openOrderDetail(row)}
                                 >
                                   View Details
                                 </Button>
@@ -3812,35 +3883,79 @@ export function DashboardPage() {
         onDismiss={() => setToast(null)}
       />
 
-      {overdueDetailOrder && (
-        <Suspense fallback={null}>
-          <DealDetailModal
-            open={Boolean(overdueDetailOrder)}
-            onClose={() => setOverdueDetailOrder(null)}
-            order={overdueDetailOrder}
-            product={productById.get(overdueDetailOrder.productId)}
-            brand={(() => {
-              const p = productById.get(overdueDetailOrder.productId);
-              const bId = p?.brandId || overdueDetailOrder.product?.brand?.id;
-              return bId ? brandById.get(bId) : undefined;
-            })()}
-            viewerRole="admin"
-            onVerifyOrder={handleAdminVerify}
-            onApproveReview={async (order, decision) => {
-              await reviewApprovalMutation.mutateAsync({ order, decision });
-              setOverdueDetailOrder(null);
-            }}
-            onUpdatePayoutStatus={async (order, payload) => {
-              const updated = await updateOrderTriplePayoutStatus(
-                order.id,
-                payload,
-              );
-              replaceOrderInState(updated);
-              setOverdueDetailOrder(updated);
-            }}
-          />
-        </Suspense>
-      )}
+      <DealDetailModal
+        open={detailModalOpen && Boolean(selectedOrder)}
+        onClose={closeOrderDetail}
+        order={selectedOrder}
+        product={
+          selectedOrder ? productById.get(selectedOrder.productId) : undefined
+        }
+        brand={(() => {
+          if (!selectedOrder) return undefined;
+          const p = productById.get(selectedOrder.productId);
+          const bId = p?.brandId || selectedOrder.product?.brand?.id;
+          return bId ? brandById.get(bId) : undefined;
+        })()}
+        viewerRole="admin"
+        busyAction={detailBusyAction}
+        onVerifyOrder={async (order, decision) => {
+          setDetailBusyAction(
+            decision === 'VERIFIED' ? 'verify' : 'reject-order',
+          );
+          try {
+            await adminVerifyMutation.mutateAsync({ order, decision });
+          } finally {
+            setDetailBusyAction(null);
+          }
+        }}
+        onApproveReview={async (order, decision) => {
+          setDetailBusyAction(
+            decision === 'APPROVED' ? 'approve-review' : 'reject-review',
+          );
+          try {
+            await reviewApprovalMutation.mutateAsync({ order, decision });
+          } finally {
+            setDetailBusyAction(null);
+          }
+        }}
+        onToggleAmountReceived={async (order, nextValue) => {
+          setDetailBusyAction('amountReceived');
+          try {
+            await amountReceivedMutation.mutateAsync({ order, nextValue });
+          } finally {
+            setDetailBusyAction(null);
+          }
+        }}
+        onUpdatePayoutStatus={async (order, payload) => {
+          const keys = Object.keys(payload);
+          setDetailBusyAction(
+            keys.length > 1 ? 'mark-all-paid' : (keys[0] ?? 'mark-all-paid'),
+          );
+          try {
+            const updated = await updateOrderTriplePayoutStatus(
+              order.id,
+              payload,
+            );
+            replaceOrderInState(updated);
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.adminOrders,
+            });
+            setToastTone('success');
+            setToast(
+              `Settlement updated for #${order.orderId || order.id.slice(-6)}.`,
+            );
+          } catch (err) {
+            setToastTone('danger');
+            setToast(
+              err instanceof Error
+                ? err.message
+                : 'Failed to update payout status.',
+            );
+          } finally {
+            setDetailBusyAction(null);
+          }
+        }}
+      />
     </AppShell>
   );
 }
