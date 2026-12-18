@@ -1,14 +1,22 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
+  Check,
+  CheckCircle2,
   Download,
+  ExternalLink,
   IndianRupee,
   MessageCircle,
   PhoneCall,
   Plus,
+  RotateCcw,
+  Search,
+  Share2,
   TrendingUp,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
@@ -24,19 +32,23 @@ import {
   Toast,
   type TableColumn,
 } from '../../components/ui';
-import type {
-  Brand,
-  DealCategory,
-  OrderSubmission,
-  TriplePayoutStatus,
+import {
+  DEFAULT_PRODUCT_IMAGE,
+  type Brand,
+  type DealCategory,
+  type OrderSubmission,
+  type TriplePayoutStatus,
 } from '../../data/products';
 import {
   addBrandFunds,
+  approveOrderReview,
+  createSharedLedgerLink,
   deriveEscrowOrderState,
   fetchAbandonedCarts,
   fetchAllOrders,
   fetchAllUsers,
   fetchBrands,
+  fetchCompletedAdminOrders,
   fetchMediators,
   fetchProducts,
   markOrderSentToSeller,
@@ -45,6 +57,7 @@ import {
   updateOrderTriplePayoutStatus,
   type AbandonedCartRecord,
 } from '../../lib/api';
+import { useDebounce } from '../../lib/useDebounce';
 import {
   calculateOrderFinances,
   formatINR,
@@ -61,20 +74,56 @@ const ExportSheet = lazy(() =>
 
 type AdminTab =
   | 'Overview'
+  | 'Reviews to Approve'
+  | 'All Done'
   | 'Financials'
+  | 'Abandoned Carts'
   | 'Seller Ledger'
   | 'Brand View'
-  | 'Mediator View'
-  | 'Abandoned Carts';
+  | 'Mediator View';
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
+  'Reviews to Approve',
+  'All Done',
   'Financials',
   'Abandoned Carts',
   'Seller Ledger',
   'Brand View',
   'Mediator View',
 ];
+
+function isSafeHttpUrl(raw?: string | null): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/.+/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function getSubmittedDealTypeLabel(order: OrderSubmission): 'Rating' | 'Review' {
+  if (order.submittedDealType === 'RATING') return 'Rating';
+  if (order.submittedDealType === 'REVIEW') return 'Review';
+  return order.dealType === 'rating' ? 'Rating' : 'Review';
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = String(value ?? '');
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function resolveTabFromQueryParam(rawParam: string | null): AdminTab | null {
+  const norm = (rawParam ?? '').trim().toLowerCase();
+  if (norm === 'reviews') return 'Reviews to Approve';
+  if (norm === 'all-done' || norm === 'alldone') return 'All Done';
+  if (norm === 'overview') return 'Overview';
+  if (norm === 'financials') return 'Financials';
+  return null;
+}
 
 type OrderCategoryFilter = 'ALL' | DealCategory;
 
@@ -123,12 +172,38 @@ export function DashboardPage() {
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<AdminTab>('Overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    () => resolveTabFromQueryParam(searchParams.get('tab')) ?? 'Overview',
+  );
   const [orderCategoryTab, setOrderCategoryTab] =
     useState<OrderCategoryFilter>('ALL');
+  const [pendingOnlyOrders, setPendingOnlyOrders] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const [allDoneBrandId, setAllDoneBrandId] = useState('');
+  const [allDoneProductId, setAllDoneProductId] = useState('');
+  const [allDoneStartDate, setAllDoneStartDate] = useState('');
+  const [allDoneEndDate, setAllDoneEndDate] = useState('');
+  const [allDoneQuery, setAllDoneQuery] = useState('');
+  const debouncedAllDoneQuery = useDebounce(allDoneQuery, 250);
+  const [allDoneSharing, setAllDoneSharing] = useState(false);
+
+  const [reviewLightboxOrder, setReviewLightboxOrder] =
+    useState<OrderSubmission | null>(null);
+  const [rejectReviewTarget, setRejectReviewTarget] =
+    useState<OrderSubmission | null>(null);
+  const [rejectReviewNote, setRejectReviewNote] = useState('');
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const requested = resolveTabFromQueryParam(searchParams.get('tab'));
+    if (requested) {
+      setActiveTab(requested);
+    }
+  }, [searchParams]);
 
   const {
     data: brands = [],
@@ -189,6 +264,29 @@ export function DashboardPage() {
   } = useQuery({
     queryKey: queryKeys.abandonedCarts,
     queryFn: fetchAbandonedCarts,
+  });
+
+  const allDoneQueryFilters = useMemo(
+    () => ({
+      brandId: allDoneBrandId || undefined,
+      productId: allDoneProductId || undefined,
+      startDate: allDoneStartDate || undefined,
+      endDate: allDoneEndDate || undefined,
+      search: debouncedAllDoneQuery.trim() || undefined,
+    }),
+    [
+      allDoneBrandId,
+      allDoneProductId,
+      allDoneStartDate,
+      allDoneEndDate,
+      debouncedAllDoneQuery,
+    ],
+  );
+
+  const { data: allDoneOrders = [], isLoading: allDoneLoading } = useQuery({
+    queryKey: queryKeys.adminCompletedOrders(allDoneQueryFilters),
+    queryFn: () => fetchCompletedAdminOrders(allDoneQueryFilters),
+    placeholderData: (prev) => prev,
   });
 
   const loading =
@@ -485,20 +583,227 @@ export function DashboardPage() {
     tripleStatusMutation.mutate({ order, field, next });
   };
 
+  const brandById = useMemo(
+    () => new Map(brands.map((b) => [b.id, b])),
+    [brands],
+  );
+
+  const pendingVerificationCount = useMemo(
+    () =>
+      orders.filter((o) => (o.adminVerificationStatus ?? 'PENDING') === 'PENDING')
+        .length,
+    [orders],
+  );
+
+  const pendingReviews = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.reviewApprovalStatus === 'PENDING' &&
+          Boolean(o.finalReviewScreenshotUrl),
+      ),
+    [orders],
+  );
+
+  const completedCountBadge = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.adminVerificationStatus === 'VERIFIED' &&
+          o.reviewApprovalStatus === 'APPROVED',
+      ).length,
+    [orders],
+  );
+
+  const allDoneProductOptions = useMemo(() => {
+    if (!allDoneBrandId) return products;
+    return products.filter((p) => p.brandId === allDoneBrandId);
+  }, [products, allDoneBrandId]);
+
+  const hasAllDoneFilters = Boolean(
+    allDoneBrandId ||
+      allDoneProductId ||
+      allDoneStartDate ||
+      allDoneEndDate ||
+      allDoneQuery.trim(),
+  );
+
+  const resetAllDoneFilters = () => {
+    setAllDoneBrandId('');
+    setAllDoneProductId('');
+    setAllDoneStartDate('');
+    setAllDoneEndDate('');
+    setAllDoneQuery('');
+  };
+
+  const reviewApprovalMutation = useMutation({
+    mutationFn: ({
+      order,
+      decision,
+      note,
+    }: {
+      order: OrderSubmission;
+      decision: 'APPROVED' | 'REJECTED';
+      note?: string;
+    }) => approveOrderReview(order.id, decision, note),
+    onMutate: async ({ order, decision }) => {
+      setReviewBusyId(order.id);
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
+      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+        queryKeys.adminOrders,
+      );
+      patchOrderOptimistically(order.id, {
+        reviewApprovalStatus: decision,
+        status: decision === 'APPROVED' ? 'approved' : 'rejected',
+      });
+      return { previousOrders };
+    },
+    onSuccess: (updated, { order, decision }) => {
+      replaceOrderInState(updated);
+      void queryClient.invalidateQueries({
+        queryKey: ['orders', 'admin', 'completed'],
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+      const typeLabel = getSubmittedDealTypeLabel(order);
+      setToastTone('success');
+      setToast(
+        decision === 'APPROVED'
+          ? `${typeLabel} approved for #${order.orderId || order.id.slice(-6)}.`
+          : `${typeLabel} rejected for #${order.orderId || order.id.slice(-6)}.`,
+      );
+      setRejectReviewTarget(null);
+      setRejectReviewNote('');
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousOrders) {
+        queryClient.setQueryData(queryKeys.adminOrders, context.previousOrders);
+      }
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update review/rating approval.',
+      );
+    },
+    onSettled: () => {
+      setReviewBusyId(null);
+    },
+  });
+
+  const handleExportAllDoneCsv = () => {
+    if (allDoneOrders.length === 0) {
+      setToastTone('danger');
+      setToast('No All Done orders to export for the current filters.');
+      return;
+    }
+    const headers = [
+      'Product',
+      'Brand',
+      'Order No',
+      'Order Date',
+      'Submitted At',
+      'Reviewer Name',
+      'Submitted Type',
+      'Review Link',
+      'Amount',
+      'Mediator',
+      'Status',
+    ];
+    const lines = allDoneOrders.map((order) => {
+      const prod = productById.get(order.productId);
+      const bId = prod?.brandId || order.product?.brand?.id;
+      const brandObj = bId ? brandById.get(bId) : undefined;
+      const { productName, brandName } = resolveOrderDisplayProduct(
+        order,
+        prod,
+        brandObj,
+      );
+      return [
+        escapeCsvCell(productName),
+        escapeCsvCell(brandName),
+        escapeCsvCell(order.orderId || order.id.slice(-6)),
+        escapeCsvCell(order.orderDate || '—'),
+        escapeCsvCell(formatSubmittedAt(order.createdAt || order.submittedAt)),
+        escapeCsvCell(
+          order.reviewerProfileName || order.forUserName || 'Member',
+        ),
+        escapeCsvCell(getSubmittedDealTypeLabel(order)),
+        escapeCsvCell(order.reviewLink || '—'),
+        escapeCsvCell(order.orderAmount),
+        escapeCsvCell(order.mediatorName || 'Direct'),
+        escapeCsvCell('All Done'),
+      ].join(',');
+    });
+    const csv = [headers.map(escapeCsvCell).join(','), ...lines].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `shapvault-all-done-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setToastTone('success');
+    setToast(`Exported ${allDoneOrders.length} All Done order(s) to CSV.`);
+  };
+
+  const handleShareAllDoneView = async () => {
+    if (allDoneSharing) return;
+    setAllDoneSharing(true);
+    try {
+      const created = await createSharedLedgerLink({
+        brandId: allDoneBrandId,
+        productId: allDoneProductId,
+        startDate: allDoneStartDate,
+        endDate: allDoneEndDate,
+        completedOnly: true,
+        statusFilter: 'All Done',
+        query: allDoneQuery.trim(),
+      });
+      const isLocalHost =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const origin = isLocalHost
+        ? window.location.origin
+        : 'https://shopvault-two.vercel.app';
+      const shareUrl = `${origin}/shared/ledger/${created.id}`;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setToastTone('success');
+        setToast('Shareable All Done ledger link copied to clipboard.');
+      } else {
+        setToastTone('success');
+        setToast(`Share link ready: ${shareUrl}`);
+      }
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to generate shareable All Done link.',
+      );
+    } finally {
+      setAllDoneSharing(false);
+    }
+  };
+
   const recentOrders = useMemo(() => {
     return orders
       .filter((o) => {
+        if (
+          pendingOnlyOrders &&
+          (o.adminVerificationStatus ?? 'PENDING') !== 'PENDING'
+        ) {
+          return false;
+        }
         if (orderCategoryTab === 'ALL') return true;
         const prod = productById.get(o.productId);
         return (prod?.dealCategory ?? 'STANDARD') === orderCategoryTab;
       })
       .slice(0, 20);
-  }, [orders, productById, orderCategoryTab]);
-
-  const brandById = useMemo(
-    () => new Map(brands.map((b) => [b.id, b])),
-    [brands],
-  );
+  }, [orders, productById, orderCategoryTab, pendingOnlyOrders]);
 
   const openWhatsappModal = (order: OrderSubmission) => {
     const prod = productById.get(order.productId);
@@ -1210,6 +1515,154 @@ export function DashboardPage() {
     },
   ];
 
+  const reviewApprovalColumns: TableColumn<OrderSubmission>[] = [
+    {
+      key: 'product',
+      header: 'Product & Brand',
+      align: 'left',
+      render: (row) => {
+        const prod = productById.get(row.productId);
+        const bId = prod?.brandId || row.product?.brand?.id;
+        const brandObj = bId ? brandById.get(bId) : undefined;
+        const { productName, productImage, brandName } =
+          resolveOrderDisplayProduct(row, prod, brandObj);
+        return (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="sv-ledger-thumb shrink-0">
+              <img
+                src={productImage || DEFAULT_PRODUCT_IMAGE}
+                alt={productName}
+                loading="lazy"
+                decoding="async"
+              />
+            </div>
+            <div className="flex flex-col min-w-0 max-w-52">
+              <span
+                className="sv-body font-medium text-ink truncate"
+                title={productName}
+              >
+                {productName}
+              </span>
+              <span className="sv-micro text-ink-secondary truncate">
+                {brandName}
+              </span>
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'party',
+      header: 'Order / User & Mediator',
+      align: 'left',
+      render: (row) => (
+        <div className="flex flex-col min-w-0">
+          <span className="sv-body font-semibold text-ink tabular-nums">
+            #{row.orderId || row.id.slice(-6)}
+          </span>
+          <span className="sv-micro text-ink-secondary truncate">
+            {row.forUserName || row.reviewerProfileName} (
+            {row.createdByRole === 'mediator' ? 'Mediator' : 'User'}) ·{' '}
+            {row.mediatorName || 'Direct'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'type',
+      header: 'Type',
+      align: 'left',
+      render: (row) => {
+        const typeLabel = getSubmittedDealTypeLabel(row);
+        return (
+          <Chip tone={typeLabel === 'Rating' ? 'blue' : 'purple'}>
+            {typeLabel}
+          </Chip>
+        );
+      },
+    },
+    {
+      key: 'reviewLink',
+      header: 'Review Link',
+      align: 'left',
+      render: (row) =>
+        isSafeHttpUrl(row.reviewLink) ? (
+          <a
+            href={row.reviewLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="sv-label font-medium text-accent inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <span>Open Link</span>
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          </a>
+        ) : (
+          <span className="sv-micro text-ink-tertiary">—</span>
+        ),
+    },
+    {
+      key: 'screenshot',
+      header: 'Screenshot',
+      align: 'left',
+      render: (row) => {
+        const src = row.finalReviewScreenshotUrl || row.screenshotUrl;
+        if (!src) return <span className="sv-micro text-ink-tertiary">—</span>;
+        return (
+          <button
+            type="button"
+            className="sv-proof-thumb-link"
+            onClick={() => setReviewLightboxOrder(row)}
+            aria-label={`View screenshot for #${row.orderId || row.id.slice(-6)}`}
+          >
+            <img src={src} alt="Review proof thumbnail" loading="lazy" decoding="async" />
+            <span>View</span>
+          </button>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: 'Approval',
+      align: 'right',
+      render: (row) => {
+        const busy = reviewBusyId === row.id;
+        return (
+          <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={busy}
+              leftIcon={<Check className="w-3.5 h-3.5" aria-hidden="true" />}
+              onClick={() =>
+                reviewApprovalMutation.mutate({
+                  order: row,
+                  decision: 'APPROVED',
+                })
+              }
+            >
+              Approve
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              className="text-danger"
+              leftIcon={<XCircle className="w-3.5 h-3.5" aria-hidden="true" />}
+              onClick={() => {
+                setRejectReviewTarget(row);
+                setRejectReviewNote('');
+              }}
+            >
+              Reject
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
+
   const abandonedColumns: TableColumn<AbandonedCartRecord>[] = [
     {
       key: 'user',
@@ -1320,16 +1773,38 @@ export function DashboardPage() {
           >
             {ADMIN_TABS.map((tab) => {
               const selected = activeTab === tab;
+              const tabBadgeCount =
+                tab === 'Reviews to Approve'
+                  ? pendingReviews.length
+                  : tab === 'All Done'
+                    ? completedCountBadge
+                    : 0;
               return (
                 <button
                   key={tab}
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  onClick={() => setActiveTab(tab)}
+                  onClick={() => {
+                    setActiveTab(tab);
+                    if (searchParams.has('tab')) {
+                      setSearchParams({}, { replace: true });
+                    }
+                  }}
                   className={`sv-tab-btn ${selected ? 'sv-tab-btn--active' : ''}`.trim()}
                 >
-                  <span>{tab}</span>
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span>{tab}</span>
+                    {tabBadgeCount > 0 && (
+                      <Chip
+                        tone={
+                          tab === 'Reviews to Approve' ? 'warning' : 'success'
+                        }
+                      >
+                        {tabBadgeCount}
+                      </Chip>
+                    )}
+                  </span>
                   {selected && (
                     <motion.span
                       layoutId="admin-tab-indicator"
@@ -1418,9 +1893,17 @@ export function DashboardPage() {
               className="flex flex-col gap-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="sv-h2 text-ink">Recent Orders</h2>
                   <Chip tone="neutral">{recentOrders.length} orders</Chip>
+                  <Chip
+                    interactive
+                    active={pendingOnlyOrders}
+                    tone={pendingVerificationCount > 0 ? 'warning' : 'neutral'}
+                    onClick={() => setPendingOnlyOrders((v) => !v)}
+                  >
+                    Pending Orders ({pendingVerificationCount})
+                  </Chip>
                 </div>
                 <div
                   role="group"
@@ -2015,6 +2498,528 @@ export function DashboardPage() {
           </section>
         )}
 
+        {!loading && activeTab === 'Reviews to Approve' && (
+          <section
+            aria-label="Reviews and ratings awaiting admin approval"
+            className="sv-tab-panel flex flex-col gap-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="sv-h2 text-ink truncate">Reviews to Approve</h2>
+                  <Chip tone={pendingReviews.length > 0 ? 'warning' : 'success'}>
+                    {pendingReviews.length} pending
+                  </Chip>
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Inspect uploaded 10-day Review/Rating screenshots and review links before releasing payouts.
+                </span>
+              </div>
+            </div>
+
+            {pendingReviews.length === 0 ? (
+              <EmptyState
+                title="No reviews awaiting approval"
+                description="When Users or Mediators submit post-10-day Review or Rating proof, they will appear here for approval."
+              />
+            ) : (
+              <>
+                <Table
+                  ariaLabel="Pending reviews to approve"
+                  columns={reviewApprovalColumns}
+                  rows={pendingReviews}
+                  keyExtractor={(r) => r.id}
+                />
+                <div className="sv-mobile-cards">
+                  {pendingReviews.map((row) => {
+                    const prod = productById.get(row.productId);
+                    const bId = prod?.brandId || row.product?.brand?.id;
+                    const brandObj = bId ? brandById.get(bId) : undefined;
+                    const { productName, productImage, brandName } =
+                      resolveOrderDisplayProduct(row, prod, brandObj);
+                    const typeLabel = getSubmittedDealTypeLabel(row);
+                    const proofSrc =
+                      row.finalReviewScreenshotUrl || row.screenshotUrl;
+                    const busy = reviewBusyId === row.id;
+
+                    return (
+                      <Card key={row.id} className="flex flex-col gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="sv-ledger-thumb shrink-0">
+                            <img
+                              src={productImage || DEFAULT_PRODUCT_IMAGE}
+                              alt={productName}
+                              loading="lazy"
+                              decoding="async"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Chip tone={typeLabel === 'Rating' ? 'blue' : 'purple'}>
+                                {typeLabel}
+                              </Chip>
+                              <Chip tone="neutral">
+                                #{row.orderId || row.id.slice(-6)}
+                              </Chip>
+                            </div>
+                            <span className="sv-body font-semibold text-ink truncate">
+                              {productName}
+                            </span>
+                            <span className="sv-micro text-ink-secondary truncate">
+                              {brandName} ·{' '}
+                              {row.forUserName || row.reviewerProfileName} (
+                              {row.createdByRole === 'mediator'
+                                ? 'Mediator'
+                                : 'User'}
+                              ) · Mediator: {row.mediatorName || 'Direct'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                          {isSafeHttpUrl(row.reviewLink) ? (
+                            <a
+                              href={row.reviewLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sv-label font-medium text-accent inline-flex items-center gap-1"
+                            >
+                              <span>Open Review Link</span>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            </a>
+                          ) : (
+                            <span className="sv-micro text-ink-tertiary">
+                              No review link (Rating proof)
+                            </span>
+                          )}
+
+                          {proofSrc && (
+                            <button
+                              type="button"
+                              className="sv-proof-thumb-link"
+                              onClick={() => setReviewLightboxOrder(row)}
+                            >
+                              <img
+                                src={proofSrc}
+                                alt="Review screenshot"
+                                loading="lazy"
+                                decoding="async"
+                              />
+                              <span>View Proof</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-2 border-t border-line">
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            fullWidth
+                            loading={busy}
+                            leftIcon={
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            }
+                            onClick={() =>
+                              reviewApprovalMutation.mutate({
+                                order: row,
+                                decision: 'APPROVED',
+                              })
+                            }
+                          >
+                            Approve
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            fullWidth
+                            disabled={busy}
+                            onClick={() => {
+                              setRejectReviewTarget(row);
+                              setRejectReviewNote('');
+                            }}
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {!loading && activeTab === 'All Done' && (
+          <section
+            aria-label="All Done verified and approved deals ledger"
+            className="sv-tab-panel flex flex-col gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="sv-h2 text-ink truncate">All Done Ledger</h2>
+                  <Chip tone="success">
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{allDoneOrders.length} completed</span>
+                  </Chip>
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Orders verified initially and approved after final 10-day Review/Rating verification.
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {hasAllDoneFilters && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    leftIcon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
+                    onClick={resetAllDoneFilters}
+                  >
+                    Reset
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+                  onClick={handleExportAllDoneCsv}
+                >
+                  Export CSV
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={allDoneSharing}
+                  leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
+                  onClick={() => void handleShareAllDoneView()}
+                >
+                  Share View
+                </Button>
+              </div>
+            </div>
+
+            <section
+              aria-label="All Done filters"
+              className="sv-ledger-shell flex flex-col gap-3"
+            >
+              <div className="sv-filter-bar sv-filter-bar--wide">
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="all-done-brand-filter"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Brand
+                  </label>
+                  <select
+                    id="all-done-brand-filter"
+                    value={allDoneBrandId}
+                    onChange={(e) => {
+                      const nextBrand = e.target.value;
+                      setAllDoneBrandId(nextBrand);
+                      if (allDoneProductId && nextBrand) {
+                        const prod = productById.get(allDoneProductId);
+                        if (prod && prod.brandId !== nextBrand) {
+                          setAllDoneProductId('');
+                        }
+                      }
+                    }}
+                    className="sv-select sv-filter-control"
+                  >
+                    <option value="">All Brands</option>
+                    {brands.map((brand) => (
+                      <option key={brand.id} value={brand.id}>
+                        {brand.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="all-done-product-filter"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Product
+                  </label>
+                  <select
+                    id="all-done-product-filter"
+                    value={allDoneProductId}
+                    onChange={(e) => setAllDoneProductId(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  >
+                    <option value="">All Products</option>
+                    {allDoneProductOptions.map((prod) => (
+                      <option key={prod.id} value={prod.id}>
+                        {prod.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="all-done-start-date"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    From Date
+                  </label>
+                  <input
+                    id="all-done-start-date"
+                    type="date"
+                    value={allDoneStartDate}
+                    onChange={(e) => setAllDoneStartDate(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  />
+                </div>
+
+                <div className="sv-filter-field">
+                  <label
+                    htmlFor="all-done-end-date"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    To Date
+                  </label>
+                  <input
+                    id="all-done-end-date"
+                    type="date"
+                    value={allDoneEndDate}
+                    onChange={(e) => setAllDoneEndDate(e.target.value)}
+                    className="sv-select sv-filter-control"
+                  />
+                </div>
+
+                <div className="sv-filter-search">
+                  <label
+                    htmlFor="all-done-search"
+                    className="sv-micro text-ink-secondary"
+                  >
+                    Search
+                  </label>
+                  <Input
+                    id="all-done-search"
+                    size="lg"
+                    type="search"
+                    leftIcon={
+                      <Search
+                        className="w-4 h-4 text-ink-tertiary"
+                        aria-hidden="true"
+                      />
+                    }
+                    value={allDoneQuery}
+                    onChange={(e) => setAllDoneQuery(e.target.value)}
+                    placeholder="Order #, reviewer, mediator, product..."
+                  />
+                </div>
+              </div>
+
+              {allDoneLoading ? (
+                <div className="p-4 flex flex-col gap-3">
+                  <Skeleton variant="text" />
+                  <Skeleton variant="text" />
+                  <Skeleton variant="text" />
+                </div>
+              ) : allDoneOrders.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState
+                    title="No completed deals match these filters"
+                    description="Orders appear in All Done once initial verification and final Review/Rating approval are both completed."
+                    action={
+                      hasAllDoneFilters
+                        ? {
+                            label: 'Reset filters',
+                            onClick: resetAllDoneFilters,
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
+                  <table
+                    className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
+                    aria-label="All Done Deals Ledger Spreadsheet"
+                  >
+                    <thead>
+                      <tr>
+                        <th
+                          scope="col"
+                          className="text-left whitespace-nowrap sv-sticky-col-head"
+                        >
+                          Product
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Brand
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Order No
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Order Date
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Submitted At
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Reviewer Name
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Submitted Type
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Review Link
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Screenshot
+                        </th>
+                        <th scope="col" className="text-right whitespace-nowrap">
+                          Amount
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Mediator
+                        </th>
+                        <th scope="col" className="text-left whitespace-nowrap">
+                          Status
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {allDoneOrders.map((row) => {
+                        const prod = productById.get(row.productId);
+                        const bId = prod?.brandId || row.product?.brand?.id;
+                        const brandObj = bId ? brandById.get(bId) : undefined;
+                        const { productName, productImage, brandName } =
+                          resolveOrderDisplayProduct(row, prod, brandObj);
+                        const typeLabel = getSubmittedDealTypeLabel(row);
+                        const proofSrc =
+                          row.finalReviewScreenshotUrl || row.screenshotUrl;
+
+                        return (
+                          <tr key={row.id} className="transition-colors">
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm sv-sticky-col-cell">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="sv-ledger-thumb shrink-0">
+                                  <img
+                                    src={productImage || DEFAULT_PRODUCT_IMAGE}
+                                    alt={productName}
+                                    loading="lazy"
+                                    decoding="async"
+                                  />
+                                </div>
+                                <span
+                                  className="font-semibold text-ink truncate max-w-52"
+                                  title={productName}
+                                >
+                                  {productName}
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm text-ink">
+                              {brandName}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                              #{row.orderId || row.id.slice(-6)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                              {row.orderDate || row.submittedAt.slice(0, 10)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                              {formatSubmittedAt(row.createdAt || row.submittedAt)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-ink text-xs sm:text-sm font-medium">
+                              {row.reviewerProfileName ||
+                                row.forUserName ||
+                                'Member'}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap">
+                              <Chip
+                                tone={typeLabel === 'Rating' ? 'blue' : 'purple'}
+                              >
+                                {typeLabel}
+                              </Chip>
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-xs sm:text-sm">
+                              {isSafeHttpUrl(row.reviewLink) ? (
+                                <a
+                                  href={row.reviewLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="sv-label font-medium text-accent inline-flex items-center gap-1"
+                                >
+                                  <span>Open</span>
+                                  <ExternalLink
+                                    className="w-3.5 h-3.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                </a>
+                              ) : (
+                                <span className="sv-micro text-ink-tertiary">
+                                  —
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap">
+                              {proofSrc ? (
+                                <button
+                                  type="button"
+                                  className="sv-proof-thumb-link"
+                                  onClick={() => setReviewLightboxOrder(row)}
+                                  aria-label={`View screenshot for #${row.orderId || row.id.slice(-6)}`}
+                                >
+                                  <img
+                                    src={proofSrc}
+                                    alt="Completed order proof"
+                                    loading="lazy"
+                                    decoding="async"
+                                  />
+                                  <span>View</span>
+                                </button>
+                              ) : (
+                                <span className="sv-micro text-ink-tertiary">
+                                  —
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="text-right whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                              {formatINR(row.orderAmount)}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap text-ink-secondary text-xs sm:text-sm">
+                              {row.mediatorName || 'Direct'}
+                            </td>
+
+                            <td className="text-left whitespace-nowrap">
+                              <Chip tone="success">All Done</Chip>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </section>
+        )}
+
         {activeTab === 'Abandoned Carts' && (
           <section
             aria-label="Abandoned carts tracking"
@@ -2243,6 +3248,115 @@ export function DashboardPage() {
                 type="button"
                 variant="ghost"
                 onClick={() => setWhatsappOrder(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Screenshot Preview Lightbox Modal */}
+      <BottomSheet
+        open={Boolean(reviewLightboxOrder)}
+        onClose={() => setReviewLightboxOrder(null)}
+        title={
+          reviewLightboxOrder
+            ? `Order #${reviewLightboxOrder.orderId || reviewLightboxOrder.id.slice(-6)} Proof`
+            : 'Proof Screenshot'
+        }
+        variant="modal"
+      >
+        {reviewLightboxOrder && (
+          <div className="flex flex-col gap-4">
+            {reviewLightboxOrder.finalReviewScreenshotUrl && (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary">
+                    FINAL {getSubmittedDealTypeLabel(reviewLightboxOrder).toUpperCase()} SCREENSHOT
+                  </span>
+                  {isSafeHttpUrl(reviewLightboxOrder.reviewLink) && (
+                    <a
+                      href={reviewLightboxOrder.reviewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="sv-label text-accent inline-flex items-center gap-1"
+                    >
+                      <span>Open Review Link</span>
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+                <img
+                  src={reviewLightboxOrder.finalReviewScreenshotUrl}
+                  alt="Final review/rating proof"
+                  className="sv-sample-img"
+                />
+              </div>
+            )}
+            {reviewLightboxOrder.screenshotUrl && (
+              <div className="flex flex-col gap-2">
+                <span className="sv-micro text-ink-secondary">
+                  INITIAL ORDER SCREENSHOT
+                </span>
+                <img
+                  src={reviewLightboxOrder.screenshotUrl}
+                  alt="Initial order proof"
+                  className="sv-sample-img"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Reject Review/Rating Reason Sheet (Two-Step Confirmation with Optional Note) */}
+      <BottomSheet
+        open={Boolean(rejectReviewTarget)}
+        onClose={() => {
+          setRejectReviewTarget(null);
+          setRejectReviewNote('');
+        }}
+        title={
+          rejectReviewTarget
+            ? `Reject ${getSubmittedDealTypeLabel(rejectReviewTarget)} — #${rejectReviewTarget.orderId || rejectReviewTarget.id.slice(-6)}`
+            : 'Reject Review/Rating'
+        }
+        variant="modal"
+      >
+        {rejectReviewTarget && (
+          <div className="flex flex-col gap-4">
+            <p className="sv-label text-ink-secondary m-0">
+              The User/Mediator will be notified and asked to re-upload a clearer proof screenshot.
+            </p>
+            <Input
+              label="Reason / Note (Optional)"
+              value={rejectReviewNote}
+              onChange={(e) => setRejectReviewNote(e.target.value)}
+              placeholder="e.g. Rating stars or order ID is cut off in screenshot"
+            />
+            <div className="flex flex-col sm:flex-row gap-2 pt-2">
+              <Button
+                type="button"
+                variant="danger"
+                loading={reviewBusyId === rejectReviewTarget.id}
+                onClick={() =>
+                  reviewApprovalMutation.mutate({
+                    order: rejectReviewTarget,
+                    decision: 'REJECTED',
+                    note: rejectReviewNote.trim() || undefined,
+                  })
+                }
+              >
+                Confirm Reject
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setRejectReviewTarget(null);
+                  setRejectReviewNote('');
+                }}
               >
                 Cancel
               </Button>

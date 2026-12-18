@@ -112,24 +112,24 @@ export function getCommissionRefundDisplay(
 export interface ReviewCountdownInfo {
   daysLeft: number;
   isSubmitted: boolean;
-  tone: 'warning' | 'danger' | 'success' | 'info' | 'neutral';
+  tone: 'warning' | 'danger' | 'success' | 'info' | 'neutral' | 'purple';
   label: string;
 }
 
 /**
- * Calculates days remaining in the 10-day review hold period using orderDate,
- * falling back to submittedAt when orderDate is unavailable.
+ * Calculates days remaining in the 10-day review hold period using order creation/submission time.
  */
 export function calculateReviewDaysLeft(order: {
   orderDate?: string;
+  createdAt?: string;
   submittedAt: string;
 }): number {
-  const parsedOrderMs = order.orderDate
-    ? new Date(order.orderDate).getTime()
-    : NaN;
-  const baseMs = Number.isFinite(parsedOrderMs)
-    ? parsedOrderMs
-    : new Date(order.submittedAt).getTime();
+  const parsedCreatedMs = new Date(
+    order.createdAt || order.submittedAt,
+  ).getTime();
+  const baseMs = Number.isFinite(parsedCreatedMs)
+    ? parsedCreatedMs
+    : Date.now();
   return Math.ceil(
     (baseMs + 10 * 24 * 60 * 60 * 1000 - Date.now()) / (1000 * 60 * 60 * 24),
   );
@@ -140,6 +140,7 @@ export function calculateReviewDaysLeft(order: {
  */
 export function getReviewCountdownInfo(order: {
   orderDate?: string;
+  createdAt?: string;
   submittedAt: string;
   finalReviewScreenshotUrl?: string;
   reviewApprovalStatus?: string;
@@ -154,7 +155,7 @@ export function getReviewCountdownInfo(order: {
         daysLeft: 0,
         isSubmitted: true,
         tone: 'success',
-        label: 'Review Approved',
+        label: 'Completed / Approved',
       };
     }
     if (order.reviewApprovalStatus === 'REJECTED') {
@@ -168,8 +169,8 @@ export function getReviewCountdownInfo(order: {
     return {
       daysLeft: 0,
       isSubmitted: true,
-      tone: 'info',
-      label: 'Review Submitted',
+      tone: 'purple',
+      label: 'Review Submitted - Awaiting Admin Approval',
     };
   }
 
@@ -225,19 +226,15 @@ const TEN_DAY_WINDOW_MS = 10 * ONE_DAY_MS;
 export function getTenDayProgress(
   order: {
     orderDate?: string;
+    createdAt?: string;
     submittedAt: string;
   },
   nowMs: number = Date.now(),
 ): TenDayProgress {
-  const parsedOrderDate = order.orderDate
-    ? new Date(`${order.orderDate.slice(0, 10)}T00:00:00`).getTime()
-    : NaN;
-  const fallbackMs = new Date(order.submittedAt).getTime();
-  const baseMs = Number.isFinite(parsedOrderDate)
-    ? parsedOrderDate
-    : Number.isFinite(fallbackMs)
-      ? fallbackMs
-      : nowMs;
+  const parsedCreatedMs = new Date(
+    order.createdAt || order.submittedAt,
+  ).getTime();
+  const baseMs = Number.isFinite(parsedCreatedMs) ? parsedCreatedMs : nowMs;
 
   const elapsedMs = Math.max(0, nowMs - baseMs);
   const unlockMs = baseMs + TEN_DAY_WINDOW_MS;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Bell,
@@ -33,6 +34,7 @@ import {
   markNotificationRead,
   type InAppNotification,
 } from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
 import { useTheme } from '../../lib/theme';
 
 export type PortalVariant = 'user' | 'mediator' | 'admin';
@@ -261,32 +263,29 @@ export interface AppShellProps {
 export function AppShell({ variant, children }: AppShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
   const { user: session, logout } = useAuth();
   const { theme, toggle } = useTheme();
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<InAppNotification[]>([]);
+
+  const { data: notifications = [], refetch: refetchNotifications } = useQuery({
+    queryKey: queryKeys.notifications,
+    queryFn: fetchMyNotifications,
+    enabled: Boolean(session),
+    refetchInterval: 30000,
+  });
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!session) {
-      setNotifications([]);
-      return;
+    if (notifOpen && session) {
+      void refetchNotifications();
     }
-    let active = true;
-    fetchMyNotifications()
-      .then((list) => {
-        if (active) setNotifications(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [session, location.pathname]);
+  }, [notifOpen, session, refetchNotifications]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.isRead).length,
@@ -294,21 +293,36 @@ export function AppShell({ variant, children }: AppShellProps) {
   );
 
   const handleMarkOneRead = async (item: InAppNotification) => {
-    if (item.isRead) return;
-    try {
-      const updated = await markNotificationRead(item.id);
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === updated.id ? updated : n)),
-      );
-    } catch {
-      // Ignore transient error
+    if (!item.isRead) {
+      try {
+        const updated = await markNotificationRead(item.id);
+        queryClient.setQueryData<InAppNotification[]>(
+          queryKeys.notifications,
+          (prev = []) => prev.map((n) => (n.id === updated.id ? updated : n)),
+        );
+      } catch {
+        // Ignore transient error
+      }
+    }
+    if (variant === 'admin') {
+      const upperType = (item.type || '').toUpperCase();
+      if (upperType === 'REVIEW') {
+        setNotifOpen(false);
+        navigate('/admin/dashboard?tab=reviews');
+      } else if (upperType === 'ORDER') {
+        setNotifOpen(false);
+        navigate('/admin/dashboard?tab=overview');
+      }
     }
   };
 
   const handleMarkAllRead = async () => {
     try {
       await markAllNotificationsRead();
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      queryClient.setQueryData<InAppNotification[]>(
+        queryKeys.notifications,
+        (prev = []) => prev.map((n) => ({ ...n, isRead: true })),
+      );
     } catch {
       // Ignore transient error
     }
@@ -450,6 +464,25 @@ export function AppShell({ variant, children }: AppShellProps) {
         </nav>
 
         <div className="flex flex-col gap-3 pt-4 border-t border-line">
+          {railCollapsed && (
+            <button
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              className="sv-icon-btn sv-icon-btn--dark sv-notif-btn mx-auto"
+              aria-label={
+                unreadCount > 0
+                  ? `Notifications (${unreadCount} unread)`
+                  : 'Notifications'
+              }
+            >
+              <Bell className="w-4 h-4" aria-hidden="true" />
+              {unreadCount > 0 && (
+                <span className="sv-notif-badge">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </button>
+          )}
           {railCollapsed && (
             <button
               type="button"

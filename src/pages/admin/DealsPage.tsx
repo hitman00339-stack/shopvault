@@ -97,11 +97,11 @@ function getReadableStateLabel(
     case 'WAIT_10_DAYS':
       return '10-Day Wait';
     case 'PENDING_REVIEW':
-      return 'Pending Review';
+      return 'Pending Review/Rating';
     case 'REVIEW_SUBMITTED':
-      return 'Review Submitted';
+      return 'Review Submitted - Awaiting Admin Approval';
     case 'REVIEW_APPROVED':
-      return 'Review Approved';
+      return 'Completed / Approved';
     case 'REVIEW_REJECTED':
       return 'Review Rejected';
     case 'ADMIN_REJECTED':

@@ -61,9 +61,9 @@ function getReadableStateLabel(code: ReturnType<typeof deriveEscrowOrderState>['
     case 'PENDING_REVIEW':
       return 'Pending Review';
     case 'REVIEW_SUBMITTED':
-      return 'Review Submitted';
+      return 'Review Submitted - Awaiting Admin Approval';
     case 'REVIEW_APPROVED':
-      return 'Review Approved';
+      return 'Completed / Approved';
     case 'REVIEW_REJECTED':
       return 'Review Rejected';
     case 'ADMIN_REJECTED':
@@ -172,6 +172,11 @@ export function DealDetailModal({
   type StepTone = 'done' | 'active' | 'danger' | 'pending';
 
   const reviewSubmitted = Boolean(order.finalReviewScreenshotUrl);
+  const submittedTypeLabel =
+    order.submittedDealType === 'RATING' ||
+    (!order.submittedDealType && order.dealType === 'rating')
+      ? 'Rating'
+      : 'Review';
   const allPayoutsSettled = userPaid && mediatorPaid && sellerPaid;
   const orderCompleted = reviewApproval === 'APPROVED' && userPaid;
 
@@ -225,16 +230,16 @@ export function DealDetailModal({
     },
     {
       key: 'review',
-      title: 'Review Submitted',
+      title: 'Review/Rating Submitted',
       detail: reviewSubmitted
         ? reviewApproval === 'APPROVED'
-          ? 'Review screenshot verified & approved'
+          ? `${submittedTypeLabel} screenshot verified & approved`
           : reviewApproval === 'REJECTED'
-            ? 'Review screenshot rejected — re-upload needed'
-            : `Submitted ${order.reviewSubmittedAt ? new Date(order.reviewSubmittedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'recently'} · Awaiting approval`
+            ? `${submittedTypeLabel} screenshot rejected — re-upload needed`
+            : `${submittedTypeLabel} submitted ${order.reviewSubmittedAt ? new Date(order.reviewSubmittedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'recently'} · Awaiting Admin approval`
         : daysLeft <= 0 && !isRejected
-          ? 'Review Overdue — proof not yet uploaded'
-          : 'Awaiting final review screenshot',
+          ? '10-day wait complete — upload Review/Rating proof'
+          : 'Awaiting final Review/Rating screenshot after 10-day wait',
       tone: reviewSubmitted
         ? reviewApproval === 'APPROVED'
           ? 'done'
@@ -242,40 +247,48 @@ export function DealDetailModal({
             ? 'danger'
             : 'active'
         : daysLeft <= 0 && !isRejected
-          ? 'danger'
+          ? 'active'
           : 'pending',
     },
     {
       key: 'completed',
-      title: 'Completed',
+      title: 'Approved by Admin',
       detail: isRejected || order.refundStatus === 'APPROVED'
         ? 'Order closed'
         : isUserView
           ? userPaid
-            ? 'Payout transferred to your account'
+            ? 'Approved by Admin & payout transferred'
             : reviewApproval === 'APPROVED'
-              ? 'Review approved · payout queued'
-              : 'Completes after review approval & payout'
+              ? 'Approved by Admin · payout queued'
+              : reviewApproval === 'REJECTED'
+                ? 'Rejected by Admin · re-upload proof'
+                : 'Completes after Admin approval & payout'
           : isMediatorView
             ? mediatorPaid
-              ? 'Commission payout completed'
+              ? 'Approved by Admin & commission paid'
               : reviewApproval === 'APPROVED'
-                ? 'Review approved · commission payout queued'
-                : 'Completes after review approval & payout'
+                ? 'Approved by Admin · commission payout queued'
+                : reviewApproval === 'REJECTED'
+                  ? 'Rejected by Admin · awaiting re-upload'
+                  : 'Completes after Admin approval & payout'
             : orderCompleted
               ? allPayoutsSettled
-                ? 'All payouts settled & deal completed'
-                : 'User payout completed · awaiting remaining ledger settlement'
+                ? 'Approved by Admin & all payouts settled'
+                : 'Approved by Admin · user payout done, awaiting ledger settlement'
               : reviewApproval === 'APPROVED'
-                ? 'Review approved · ready to mark payouts as paid'
-                : 'Completes after review approval & payout settlement',
+                ? 'Approved by Admin · ready to mark payouts as paid'
+                : reviewApproval === 'REJECTED'
+                  ? 'Review/Rating rejected by Admin'
+                  : 'Completes after Admin approval & payout settlement',
       tone: isRejected || order.refundStatus === 'APPROVED'
         ? 'danger'
-        : orderCompleted
+        : reviewApproval === 'APPROVED'
           ? 'done'
-          : reviewApproval === 'APPROVED'
-            ? 'active'
-            : 'pending',
+          : reviewApproval === 'REJECTED'
+            ? 'danger'
+            : reviewSubmitted
+              ? 'active'
+              : 'pending',
     },
   ];
 
@@ -434,9 +447,18 @@ export function DealDetailModal({
                     />
                   </a>
                   <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
-                    <span className="sv-label font-medium text-ink">
-                      Final Review Screenshot
-                    </span>
+                    <div className="inline-flex items-center gap-2 min-w-0">
+                      <span className="sv-label font-medium text-ink">
+                        Final {submittedTypeLabel} Screenshot
+                      </span>
+                      <Chip
+                        tone={
+                          submittedTypeLabel === 'Rating' ? 'blue' : 'purple'
+                        }
+                      >
+                        {submittedTypeLabel}
+                      </Chip>
+                    </div>
                     <div className="flex items-center gap-2">
                       {order.reviewLink && (
                         <a

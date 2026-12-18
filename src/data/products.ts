@@ -51,6 +51,7 @@ export interface Product {
 
 export type OrderStatus = 'pending' | 'approved' | 'rejected';
 export type DealType = 'review' | 'rating';
+export type SubmittedDealType = 'REVIEW' | 'RATING';
 export type VerificationStatus = 'pending' | 'verified' | 'rejected';
 export type AdminVerificationStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 export type PayoutStatus = 'PENDING' | 'PAID_TO_USER' | 'COMMISSION_PAID';
@@ -91,6 +92,7 @@ export interface OrderSubmission {
   orderAmount: number;
   offerPrice?: number;
   dealType: DealType;
+  submittedDealType?: SubmittedDealType;
   mediatorName: string;
   screenshotUrl: string;
   status: OrderStatus;

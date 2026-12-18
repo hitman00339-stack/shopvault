@@ -69,18 +69,25 @@ export interface DerivedEscrowState {
   waitDaysRemaining: number;
 }
 
+export function isOrderEligibleAfterTenDays(
+  order: Pick<OrderSubmission, 'createdAt' | 'submittedAt'>,
+  nowMs: number = Date.now(),
+): boolean {
+  const baseTs = new Date(order.createdAt || order.submittedAt).getTime();
+  if (!Number.isFinite(baseTs)) return false;
+  return nowMs - baseTs >= TEN_DAYS_MS;
+}
+
 export function deriveEscrowOrderState(
   order: OrderSubmission,
   nowMs: number = Date.now(),
 ): DerivedEscrowState {
-  const parsedOrderDate = order.orderDate
-    ? new Date(`${order.orderDate}T00:00:00`).getTime()
-    : NaN;
-  const baseTs = Number.isFinite(parsedOrderDate)
-    ? parsedOrderDate
-    : new Date(order.submittedAt).getTime();
+  const parsedCreatedTs = new Date(
+    order.createdAt || order.submittedAt,
+  ).getTime();
+  const baseTs = Number.isFinite(parsedCreatedTs) ? parsedCreatedTs : nowMs;
   const unlockTs = baseTs + TEN_DAYS_MS;
-  const isAfter10Days = unlockTs < nowMs;
+  const isAfter10Days = nowMs - baseTs >= TEN_DAYS_MS;
   const waitDaysRemaining = isAfter10Days
     ? 0
     : Math.max(1, Math.ceil((unlockTs - nowMs) / (24 * 60 * 60 * 1000)));
@@ -146,7 +153,7 @@ export function deriveEscrowOrderState(
     if (reviewApproval === 'APPROVED') {
       return {
         code: 'REVIEW_APPROVED',
-        label: 'Review Approved',
+        label: 'Completed / Approved',
         tone: 'success',
         canSubmitReview: false,
         canRequestRefund: false,
@@ -158,14 +165,14 @@ export function deriveEscrowOrderState(
         code: 'REVIEW_REJECTED',
         label: 'Review Rejected',
         tone: 'danger',
-        canSubmitReview: true,
+        canSubmitReview: isAfter10Days,
         canRequestRefund: true,
-        waitDaysRemaining: 0,
+        waitDaysRemaining,
       };
     }
     return {
       code: 'REVIEW_SUBMITTED',
-      label: 'Review Submitted - Awaiting Approval',
+      label: 'Review Submitted - Awaiting Admin Approval',
       tone: 'purple',
       canSubmitReview: false,
       canRequestRefund: true,
@@ -870,6 +877,7 @@ export async function triggerTestAbandonedCall(cartId?: string): Promise<{
 
 export interface SharedLedgerFilterPayload {
   brandId?: string;
+  productId?: string;
   mediatorId?: string;
   mediatorName?: string;
   startDate?: string;
@@ -877,6 +885,7 @@ export interface SharedLedgerFilterPayload {
   submittedStartDate?: string;
   submittedEndDate?: string;
   statusFilter?: string;
+  completedOnly?: boolean;
   query?: string;
 }
 
@@ -887,6 +896,7 @@ export interface SharedLedgerOrderRow {
   orderAmount: number;
   submittedAt: string;
   dealType: string;
+  submittedDealType?: 'REVIEW' | 'RATING';
   productId: string;
   productName: string;
   productImageUrl: string;
@@ -915,12 +925,14 @@ export interface SharedLedgerResponse {
   filters: SharedLedgerFilterPayload;
   filterSummary: {
     brandName?: string;
+    productName?: string;
     mediatorName?: string;
     startDate?: string;
     endDate?: string;
     submittedStartDate?: string;
     submittedEndDate?: string;
     statusFilter?: string;
+    completedOnly?: boolean;
     query?: string;
   };
   orders: SharedLedgerOrderRow[];
@@ -1010,6 +1022,13 @@ export async function fetchMediatorOrders(): Promise<OrderSubmission[]> {
 export async function fetchAllOrders(filters?: {
   submittedStartDate?: string;
   submittedEndDate?: string;
+  brandId?: string;
+  productId?: string;
+  mediatorId?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+  completedOnly?: boolean;
 }): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
   const params = new URLSearchParams();
@@ -1019,9 +1038,39 @@ export async function fetchAllOrders(filters?: {
   if (filters?.submittedEndDate) {
     params.set('submittedEndDate', filters.submittedEndDate);
   }
+  if (filters?.brandId) params.set('brandId', filters.brandId);
+  if (filters?.productId) params.set('productId', filters.productId);
+  if (filters?.mediatorId) params.set('mediatorId', filters.mediatorId);
+  if (filters?.startDate) params.set('startDate', filters.startDate);
+  if (filters?.endDate) params.set('endDate', filters.endDate);
+  if (filters?.search) params.set('search', filters.search);
+  if (filters?.completedOnly) params.set('completedOnly', 'true');
   const qs = params.toString();
   const orders = await apiClient<OrderSubmission[]>(
     qs ? `/api/orders/admin?${qs}` : '/api/orders/admin',
+  );
+  return orders.map(normalizeOrder);
+}
+
+export async function fetchCompletedAdminOrders(filters?: {
+  brandId?: string;
+  productId?: string;
+  mediatorId?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+}): Promise<OrderSubmission[]> {
+  if (!getAuthToken()) return [];
+  const params = new URLSearchParams();
+  if (filters?.brandId) params.set('brandId', filters.brandId);
+  if (filters?.productId) params.set('productId', filters.productId);
+  if (filters?.mediatorId) params.set('mediatorId', filters.mediatorId);
+  if (filters?.startDate) params.set('startDate', filters.startDate);
+  if (filters?.endDate) params.set('endDate', filters.endDate);
+  if (filters?.search) params.set('search', filters.search);
+  const qs = params.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    qs ? `/api/orders/admin/completed?${qs}` : '/api/orders/admin/completed',
   );
   return orders.map(normalizeOrder);
 }
@@ -1050,8 +1099,13 @@ export async function submitOrderReview(
     {
       method: 'POST',
       body: formData,
+      timeout: 60000,
     },
   );
+  void queryClient.invalidateQueries({ queryKey: queryKeys.userOrders });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorOrders });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
   return normalizeOrder(updated);
 }
 
@@ -1064,9 +1118,11 @@ export async function approveOrderReview(
     `/api/orders/${orderId}/review-approval`,
     {
       method: 'PATCH',
-      body: JSON.stringify({ decision, note }),
+      body: JSON.stringify({ status: decision, decision, note }),
     },
   );
+  void queryClient.invalidateQueries({ queryKey: ['orders', 'admin', 'completed'] });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
   return normalizeOrder(updated);
 }
 

@@ -377,7 +377,19 @@ export function OrdersPage() {
                 size="sm"
                 onClick={() => setReviewTarget(order)}
               >
-                Submit Review
+                {order.reviewApprovalStatus === 'REJECTED'
+                  ? 'Resubmit Review/Rating'
+                  : 'Submit Review/Rating'}
+              </Button>
+            )}
+            {escrow.code === 'WAIT_10_DAYS' && !order.finalReviewScreenshotUrl && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled
+                title="Review/Rating unlocks after the 10-day wait period"
+              >
+                Available after 10-day wait
               </Button>
             )}
             {escrow.canRequestRefund && (
@@ -699,9 +711,22 @@ export function OrdersPage() {
                               size="sm"
                               onClick={() => setReviewTarget(order)}
                             >
-                              Submit Review
+                              {order.reviewApprovalStatus === 'REJECTED'
+                                ? 'Resubmit Review/Rating'
+                                : 'Submit Review/Rating'}
                             </Button>
                           )}
+                          {escrow.code === 'WAIT_10_DAYS' &&
+                            !order.finalReviewScreenshotUrl && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled
+                                title="Review/Rating unlocks after the 10-day wait period"
+                              >
+                                Available after 10-day wait
+                              </Button>
+                            )}
                           {escrow.canRequestRefund && (
                             <Button
                               variant="ghost"

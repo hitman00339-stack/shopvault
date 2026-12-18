@@ -46,20 +46,23 @@ function getCompactStatusChipLabel(order: OrderSubmission): {
   tone: ReturnType<typeof deriveEscrowOrderState>['tone'];
 } {
   const escrow = deriveEscrowOrderState(order);
-  const isPaid =
-    order.mediatorPayoutStatus === 'PAID' ||
-    order.payoutStatus === 'COMMISSION_PAID';
 
   if (escrow.code === 'WAIT_10_DAYS') {
     return { label: '10-Day Wait', tone: escrow.tone };
   }
   if (escrow.code === 'PENDING_REVIEW') {
-    return { label: 'Pending Review', tone: escrow.tone };
+    return { label: 'Pending Review/Rating', tone: escrow.tone };
+  }
+  if (escrow.code === 'REVIEW_SUBMITTED') {
+    return {
+      label: 'Review Submitted - Awaiting Admin Approval',
+      tone: 'purple',
+    };
   }
   if (escrow.code === 'REVIEW_APPROVED') {
     return {
-      label: isPaid ? 'Payout Paid' : 'Payout Pending',
-      tone: isPaid ? 'success' : 'warning',
+      label: 'Completed / Approved',
+      tone: 'success',
     };
   }
   return { label: escrow.label, tone: escrow.tone };
@@ -317,7 +320,19 @@ export function MyOrdersPage() {
                 size="sm"
                 onClick={() => setReviewTarget(row)}
               >
-                Submit Review
+                {row.reviewApprovalStatus === 'REJECTED'
+                  ? 'Resubmit Review/Rating'
+                  : 'Submit Review/Rating'}
+              </Button>
+            )}
+            {escrow.code === 'WAIT_10_DAYS' && !row.finalReviewScreenshotUrl && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled
+                title="Review/Rating unlocks after the 10-day wait period"
+              >
+                Available after 10-day wait
               </Button>
             )}
             <Button
@@ -611,9 +626,23 @@ export function MyOrdersPage() {
                             fullWidth
                             onClick={() => setReviewTarget(row)}
                           >
-                            Submit Review
+                            {row.reviewApprovalStatus === 'REJECTED'
+                              ? 'Resubmit Review/Rating'
+                              : 'Submit Review/Rating'}
                           </Button>
                         )}
+                        {escrow.code === 'WAIT_10_DAYS' &&
+                          !row.finalReviewScreenshotUrl && (
+                            <Button
+                              variant="secondary"
+                              size="md"
+                              fullWidth
+                              disabled
+                              title="Review/Rating unlocks after the 10-day wait period"
+                            >
+                              Available after 10-day wait
+                            </Button>
+                          )}
                         <Button
                           variant="primary"
                           size="md"

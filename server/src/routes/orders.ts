@@ -68,6 +68,7 @@ type OrderRecordWithUser = {
   reviewLink: string | null;
   finalReviewScreenshotUrl: string | null;
   reviewSubmittedAt: Date | null;
+  submittedDealType: string | null;
   reviewApprovalStatus: string;
   sentToSeller?: boolean;
   adminNotifiedAt?: Date | null;
@@ -115,11 +116,51 @@ const ORDER_LIST_SELECT = {
   sellerPaymentStatus: true,
   refundStatus: true,
   amountReceived: true,
+  submittedDealType: true,
   reviewLink: true,
   finalReviewScreenshotUrl: true,
   reviewSubmittedAt: true,
   reviewApprovalStatus: true,
 } as const;
+
+const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
+
+/**
+ * Broadcasts an in-app notification to all ADMIN user accounts safely.
+ */
+async function notifyAdmins(
+  title: string,
+  message: string,
+  type: string = 'INFO',
+): Promise<void> {
+  try {
+    const admins = await prisma.user.findMany({
+      where: { role: { in: ['admin', 'ADMIN'] } },
+      select: { id: true },
+    });
+    if (admins.length === 0) return;
+    await prisma.notification.createMany({
+      data: admins.map((admin) => ({
+        userId: admin.id,
+        title,
+        message,
+        type,
+      })),
+    });
+  } catch (err) {
+    console.warn('Admin in-app notification warning:', err);
+  }
+}
+
+function isValidHttpsUrl(rawUrl: string): boolean {
+  if (!/^https:\/\/.+/i.test(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 const ORDER_PRODUCT_SUMMARY_SELECT = {
   id: true,
@@ -239,6 +280,10 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
     orderAmount: o.orderAmount,
     ...(rawOfferPrice !== undefined ? { offerPrice: rawOfferPrice } : {}),
     dealType: o.dealType as 'review' | 'rating',
+    submittedDealType:
+      o.submittedDealType === 'REVIEW' || o.submittedDealType === 'RATING'
+        ? (o.submittedDealType as 'REVIEW' | 'RATING')
+        : undefined,
     mediatorName: o.mediatorName,
     screenshotUrl: o.screenshotUrl,
     status: o.status as 'pending' | 'approved' | 'rejected',
@@ -620,6 +665,12 @@ router.post(
           return newOrder;
         });
 
+      await notifyAdmins(
+        'New Order Awaiting Verification',
+        `Order #${created.orderId || created.id.slice(-6)} for ${productMeta?.name || 'Deal'} (${created.reviewerProfileName || created.forUserName || 'User'}) is awaiting verification.`,
+        'ORDER',
+      );
+
       void (async () => {
         const adminUser = await prisma.user.findFirst({
           where: {
@@ -815,6 +866,7 @@ router.get(
 
 interface SharedLedgerFilters {
   brandId?: string;
+  productId?: string;
   mediatorId?: string;
   mediatorName?: string;
   startDate?: string;
@@ -822,6 +874,7 @@ interface SharedLedgerFilters {
   submittedStartDate?: string;
   submittedEndDate?: string;
   statusFilter?: string;
+  completedOnly?: boolean;
   query?: string;
 }
 
@@ -833,6 +886,7 @@ interface PublicSharedLedgerRow {
   submittedAt: string;
   createdAt?: string;
   dealType: string;
+  submittedDealType?: string;
   productId: string;
   productName: string;
   productImageUrl: string;
@@ -903,6 +957,9 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
     submittedAt: typeof r.submittedAt === 'string' ? r.submittedAt : '',
     ...(typeof r.createdAt === 'string' ? { createdAt: r.createdAt } : {}),
     dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
+    ...(r.submittedDealType === 'REVIEW' || r.submittedDealType === 'RATING'
+      ? { submittedDealType: r.submittedDealType }
+      : {}),
     productId: rawProductId,
     productName: safeProductName,
     productImageUrl:
@@ -951,6 +1008,7 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
 
 async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
   const brandId = String(rawFilters.brandId ?? '').trim();
+  const productId = String(rawFilters.productId ?? '').trim();
   const mediatorId = String(rawFilters.mediatorId ?? '').trim();
   const rawMediatorName = String(rawFilters.mediatorName ?? '').trim();
   const startDate = String(rawFilters.startDate ?? '').trim();
@@ -960,6 +1018,7 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
   ).trim();
   const submittedEndDate = String(rawFilters.submittedEndDate ?? '').trim();
   const statusFilter = String(rawFilters.statusFilter ?? 'All').trim() || 'All';
+  const completedOnly = Boolean(rawFilters.completedOnly);
   const query = String(rawFilters.query ?? '').trim();
 
   let resolvedBrandName = '';
@@ -969,6 +1028,15 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
       select: { name: true },
     });
     resolvedBrandName = brand?.name ?? '';
+  }
+
+  let resolvedProductName = '';
+  if (productId) {
+    const prod = await prisma.product.findUnique({
+      where: { id: productId },
+      select: { name: true },
+    });
+    resolvedProductName = prod?.name ?? '';
   }
 
   let resolvedMediatorName = rawMediatorName;
@@ -982,14 +1050,17 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
 
   return {
     brandId,
+    productId,
     mediatorId,
     resolvedMediatorName,
     resolvedBrandName,
+    resolvedProductName,
     startDate,
     endDate,
     submittedStartDate,
     submittedEndDate,
     statusFilter,
+    completedOnly,
     query,
   };
 }
@@ -1011,6 +1082,13 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
           }
         : {}),
       ...(meta.brandId ? { product: { brandId: meta.brandId } } : {}),
+      ...(meta.productId ? { productId: meta.productId } : {}),
+      ...(meta.completedOnly || meta.statusFilter === 'All Done'
+        ? {
+            adminVerificationStatus: 'VERIFIED',
+            reviewApprovalStatus: 'APPROVED',
+          }
+        : {}),
       ...(meta.mediatorId || meta.resolvedMediatorName
         ? {
             OR: [
@@ -1056,7 +1134,12 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
     );
     if (meta.startDate && rawDate < meta.startDate) return false;
     if (meta.endDate && rawDate > meta.endDate) return false;
-    if (meta.statusFilter !== 'All' && derivePublicDealStatus(o) !== meta.statusFilter) {
+    if (
+      !meta.completedOnly &&
+      meta.statusFilter !== 'All' &&
+      meta.statusFilter !== 'All Done' &&
+      derivePublicDealStatus(o) !== meta.statusFilter
+    ) {
       return false;
     }
     if (searchQuery) {
@@ -1091,6 +1174,7 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
     submittedAt: o.submittedAt.toISOString(),
     createdAt: o.createdAt.toISOString(),
     dealType: o.dealType,
+    ...(o.submittedDealType ? { submittedDealType: o.submittedDealType } : {}),
     productId: o.productId,
     productName:
       o.product?.name?.trim() ||
@@ -1142,6 +1226,7 @@ router.post(
       const body = (req.body ?? {}) as SharedLedgerFilters;
       const filters: SharedLedgerFilters = {
         brandId: String(body.brandId ?? '').trim(),
+        productId: String(body.productId ?? '').trim(),
         mediatorId: String(body.mediatorId ?? '').trim(),
         mediatorName: String(body.mediatorName ?? '').trim(),
         startDate: String(body.startDate ?? '').trim(),
@@ -1149,6 +1234,7 @@ router.post(
         submittedStartDate: String(body.submittedStartDate ?? '').trim(),
         submittedEndDate: String(body.submittedEndDate ?? '').trim(),
         statusFilter: String(body.statusFilter ?? 'All').trim() || 'All',
+        completedOnly: Boolean(body.completedOnly),
         query: String(body.query ?? '').trim(),
       };
 
@@ -1178,6 +1264,45 @@ router.post(
     }
   },
 );
+
+function buildSharedLedgerPayload(
+  shared: { id: string; createdAt: Date },
+  meta: Awaited<ReturnType<typeof resolveSharedFilterMeta>>,
+  orders: PublicSharedLedgerRow[],
+  isSnapshot: boolean,
+) {
+  return {
+    id: shared.id,
+    createdAt: shared.createdAt.toISOString(),
+    isSnapshot,
+    filters: {
+      brandId: meta.brandId,
+      productId: meta.productId,
+      mediatorId: meta.mediatorId,
+      mediatorName: meta.resolvedMediatorName,
+      startDate: meta.startDate,
+      endDate: meta.endDate,
+      submittedStartDate: meta.submittedStartDate,
+      submittedEndDate: meta.submittedEndDate,
+      statusFilter: meta.statusFilter,
+      completedOnly: meta.completedOnly,
+      query: meta.query,
+    },
+    filterSummary: {
+      brandName: meta.resolvedBrandName || undefined,
+      productName: meta.resolvedProductName || undefined,
+      mediatorName: meta.resolvedMediatorName || undefined,
+      startDate: meta.startDate || undefined,
+      endDate: meta.endDate || undefined,
+      submittedStartDate: meta.submittedStartDate || undefined,
+      submittedEndDate: meta.submittedEndDate || undefined,
+      statusFilter: meta.statusFilter !== 'All' ? meta.statusFilter : undefined,
+      completedOnly: meta.completedOnly || undefined,
+      query: meta.query || undefined,
+    },
+    orders,
+  };
+}
 
 export async function handleGetSharedLedger(
   req: Request,
@@ -1215,64 +1340,12 @@ export async function handleGetSharedLedger(
         .map(sanitizeSnapshotOrderRow)
         .filter((row): row is PublicSharedLedgerRow => Boolean(row));
 
-      res.json({
-        id: shared.id,
-        createdAt: shared.createdAt.toISOString(),
-        isSnapshot: true,
-        filters: {
-          brandId: meta.brandId,
-          mediatorId: meta.mediatorId,
-          mediatorName: meta.resolvedMediatorName,
-          startDate: meta.startDate,
-          endDate: meta.endDate,
-          submittedStartDate: meta.submittedStartDate,
-          submittedEndDate: meta.submittedEndDate,
-          statusFilter: meta.statusFilter,
-          query: meta.query,
-        },
-        filterSummary: {
-          brandName: meta.resolvedBrandName || undefined,
-          mediatorName: meta.resolvedMediatorName || undefined,
-          startDate: meta.startDate || undefined,
-          endDate: meta.endDate || undefined,
-          submittedStartDate: meta.submittedStartDate || undefined,
-          submittedEndDate: meta.submittedEndDate || undefined,
-          statusFilter: meta.statusFilter !== 'All' ? meta.statusFilter : undefined,
-          query: meta.query || undefined,
-        },
-        orders: snapshotOrders,
-      });
+      res.json(buildSharedLedgerPayload(shared, meta, snapshotOrders, true));
       return;
     }
 
     const { meta, rows } = await buildSharedLedgerSnapshot(rawFilters);
-    res.json({
-      id: shared.id,
-      createdAt: shared.createdAt.toISOString(),
-      isSnapshot: false,
-      filters: {
-        brandId: meta.brandId,
-        mediatorId: meta.mediatorId,
-        mediatorName: meta.resolvedMediatorName,
-        startDate: meta.startDate,
-        endDate: meta.endDate,
-        submittedStartDate: meta.submittedStartDate,
-        submittedEndDate: meta.submittedEndDate,
-        statusFilter: meta.statusFilter,
-        query: meta.query,
-      },
-      filterSummary: {
-        brandName: meta.resolvedBrandName || undefined,
-        mediatorName: meta.resolvedMediatorName || undefined,
-        startDate: meta.startDate || undefined,
-        endDate: meta.endDate || undefined,
-        submittedStartDate: meta.submittedStartDate || undefined,
-        submittedEndDate: meta.submittedEndDate || undefined,
-        statusFilter: meta.statusFilter !== 'All' ? meta.statusFilter : undefined,
-        query: meta.query || undefined,
-      },
-      orders: rows,
-    });
+    res.json(buildSharedLedgerPayload(shared, meta, rows, false));
   } catch (err) {
     console.error('Get shared ledger error:', err);
     res.status(500).json({ error: 'Failed to load shared ledger view.' });
@@ -1462,7 +1535,7 @@ router.get(
       }
 
       const DAY_MS = 24 * 60 * 60 * 1000;
-      const anchorDate = found.verifiedAt ?? found.submittedAt;
+      const anchorDate = found.createdAt ?? found.submittedAt;
       const elapsedDays = Math.floor((Date.now() - anchorDate.getTime()) / DAY_MS);
       const waitDaysRemaining = Math.max(0, 10 - elapsedDays);
       const isReviewSubmitted =
@@ -1470,6 +1543,14 @@ router.get(
         found.reviewApprovalStatus === 'PENDING' ||
         found.reviewApprovalStatus === 'APPROVED' ||
         found.reviewApprovalStatus === 'REJECTED';
+      const submittedTypeLabel =
+        found.submittedDealType === 'RATING'
+          ? 'Rating'
+          : found.submittedDealType === 'REVIEW'
+            ? 'Review'
+            : found.dealType === 'rating'
+              ? 'Rating'
+              : 'Review';
 
       let trackingStatus = 'Pending Verification';
       if (found.refundStatus === 'REQUESTED') {
@@ -1552,12 +1633,12 @@ router.get(
         },
         {
           key: 'review',
-          label: 'Review & Proof Submitted',
+          label: 'Review/Rating Submitted',
           description: isReviewSubmitted
-            ? 'Final review link and screenshot submitted.'
+            ? `${submittedTypeLabel} proof submitted${found.reviewLink ? ' with link' : ''}.`
             : found.adminVerificationStatus === 'VERIFIED' &&
                 waitDaysRemaining === 0
-              ? 'Review window open — upload review link and screenshot.'
+              ? '10-day window elapsed — upload review or rating proof.'
               : 'Available once the 10-day escrow wait finishes.',
           timestamp: found.reviewSubmittedAt
             ? found.reviewSubmittedAt.toISOString()
@@ -1571,18 +1652,18 @@ router.get(
         },
         {
           key: 'approved',
-          label: 'Approved & Payout',
+          label: 'Approved by Admin',
           description:
             found.reviewApprovalStatus === 'APPROVED'
               ? found.userPayoutStatus === 'PAID' ||
                 found.payoutStatus === 'PAID_TO_USER'
-                ? 'Review approved and payout completed.'
-                : 'Review approved — payout is being processed.'
+                ? `${submittedTypeLabel} approved by Admin and payout completed.`
+                : `${submittedTypeLabel} approved by Admin — payout queued.`
               : found.reviewApprovalStatus === 'REJECTED'
-                ? found.verificationNote || 'Submitted review was declined.'
+                ? found.verificationNote || `Submitted ${submittedTypeLabel.toLowerCase()} was rejected.`
                 : isReviewSubmitted
-                  ? 'Awaiting final Admin review approval.'
-                  : 'Completes after review approval.',
+                  ? `Awaiting Admin approval of ${submittedTypeLabel.toLowerCase()}.`
+                  : 'Completes after Admin approval.',
           timestamp: undefined,
           status:
             found.reviewApprovalStatus === 'APPROVED'
@@ -1663,32 +1744,85 @@ function parseSubmittedBoundaryDate(
 async function handleGetAdminOrders(
   req: AuthenticatedRequest,
   res: Response,
+  forceCompletedOnly = false,
 ): Promise<void> {
   try {
-    const rawStart =
+    const rawSubmittedStart =
       typeof req.query.submittedStartDate === 'string'
         ? req.query.submittedStartDate
         : '';
-    const rawEnd =
+    const rawSubmittedEnd =
       typeof req.query.submittedEndDate === 'string'
         ? req.query.submittedEndDate
         : '';
+    const brandId =
+      typeof req.query.brandId === 'string' ? req.query.brandId.trim() : '';
+    const productId =
+      typeof req.query.productId === 'string' ? req.query.productId.trim() : '';
+    const mediatorId =
+      typeof req.query.mediatorId === 'string'
+        ? req.query.mediatorId.trim()
+        : '';
+    const startDate =
+      typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate =
+      typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+    const search =
+      typeof req.query.search === 'string'
+        ? req.query.search.trim().toLowerCase()
+        : '';
+    const completedOnly =
+      forceCompletedOnly ||
+      String(req.query.completedOnly ?? '').toLowerCase() === 'true';
 
-    const gte = parseSubmittedBoundaryDate(rawStart, 'start');
-    const lte = parseSubmittedBoundaryDate(rawEnd, 'end');
+    const gte = parseSubmittedBoundaryDate(rawSubmittedStart, 'start');
+    const lte = parseSubmittedBoundaryDate(rawSubmittedEnd, 'end');
 
-    const where: {
-      createdAt?: {
-        gte?: Date;
-        lte?: Date;
-      };
-    } = {};
+    let resolvedMediatorName = '';
+    if (mediatorId) {
+      const med = await prisma.user.findUnique({
+        where: { id: mediatorId },
+        select: { name: true },
+      });
+      resolvedMediatorName = med?.name?.trim() ?? '';
+    }
+
+    const where: Record<string, unknown> = {};
 
     if (gte || lte) {
       where.createdAt = {
         ...(gte ? { gte } : {}),
         ...(lte ? { lte } : {}),
       };
+    }
+
+    if (completedOnly) {
+      where.adminVerificationStatus = 'VERIFIED';
+      where.reviewApprovalStatus = 'APPROVED';
+    }
+
+    if (brandId) {
+      where.product = { brandId };
+    }
+
+    if (productId) {
+      where.productId = productId;
+    }
+
+    if (mediatorId || resolvedMediatorName) {
+      where.OR = [
+        ...(mediatorId ? [{ userId: mediatorId }] : []),
+        ...(resolvedMediatorName
+          ? [
+              {
+                mediatorName: {
+                  equals: resolvedMediatorName,
+                  mode: 'insensitive',
+                },
+              },
+            ]
+          : []),
+      ];
     }
 
     const orders = await prisma.order.findMany({
@@ -1711,7 +1845,39 @@ async function handleGetAdminOrders(
       },
       orderBy: { createdAt: 'desc' },
     });
-    res.json(orders.map((o) => serializeOrder(o, true)));
+
+    const filtered = orders.filter((o) => {
+      if (startDate || endDate) {
+        const rawDate = (
+          o.orderDate || o.submittedAt.toISOString().slice(0, 10)
+        ).slice(0, 10);
+        if (startDate && rawDate < startDate) return false;
+        if (endDate && rawDate > endDate) return false;
+      }
+      if (search) {
+        const prodName = (o.product?.name ?? '').toLowerCase();
+        const bName = (o.product?.brand?.name ?? '').toLowerCase();
+        const oid = (o.orderId || o.id.slice(-6)).toLowerCase();
+        const reviewer = (o.reviewerProfileName || '').toLowerCase();
+        const forUser = (o.forUserName || '').toLowerCase();
+        const email = (o.userEmail || o.user?.email || '').toLowerCase();
+        const med = (o.mediatorName || '').toLowerCase();
+        if (
+          !prodName.includes(search) &&
+          !bName.includes(search) &&
+          !oid.includes(search) &&
+          !reviewer.includes(search) &&
+          !forUser.includes(search) &&
+          !email.includes(search) &&
+          !med.includes(search)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    res.json(filtered.map((o) => serializeOrder(o, true)));
   } catch (err) {
     console.error('Get all orders error:', err);
     res.status(500).json({ error: 'Failed to fetch orders.' });
@@ -1719,17 +1885,27 @@ async function handleGetAdminOrders(
 }
 
 router.get(
+  '/admin/completed',
+  authenticate,
+  requireRole('admin'),
+  (req: AuthenticatedRequest, res: Response) =>
+    handleGetAdminOrders(req, res, true),
+);
+
+router.get(
   '/admin',
   authenticate,
   requireRole('admin'),
-  handleGetAdminOrders,
+  (req: AuthenticatedRequest, res: Response) =>
+    handleGetAdminOrders(req, res, false),
 );
 
 router.get(
   '/',
   authenticate,
   requireRole('admin'),
-  handleGetAdminOrders,
+  (req: AuthenticatedRequest, res: Response) =>
+    handleGetAdminOrders(req, res, false),
 );
 
 router.patch(
@@ -1804,7 +1980,13 @@ router.post(
       }
 
       const id = String(req.params.id);
-      const existing = await prisma.order.findUnique({ where: { id } });
+      const existing = await prisma.order.findUnique({
+        where: { id },
+        include: {
+          product: { select: { name: true } },
+          user: { select: { name: true } },
+        },
+      });
       if (!existing) {
         res.status(404).json({ error: 'Order not found.' });
         return;
@@ -1823,13 +2005,79 @@ router.post(
         return;
       }
 
+      if (existing.adminVerificationStatus === 'REJECTED') {
+        res.status(400).json({
+          error: 'Order was rejected and cannot submit review/rating proof.',
+        });
+        return;
+      }
+
+      if (
+        existing.refundStatus === 'APPROVED' ||
+        existing.refundStatus === 'REQUESTED'
+      ) {
+        res.status(400).json({
+          error: 'Orders with an active or approved refund cannot submit a review.',
+        });
+        return;
+      }
+
+      const orderCreatedMs = new Date(
+        existing.createdAt ?? existing.submittedAt,
+      ).getTime();
+      if (!Number.isFinite(orderCreatedMs) || Date.now() - orderCreatedMs < TEN_DAYS_MS) {
+        res.status(400).json({
+          error: 'Review/Rating can only be submitted after 10 days.',
+        });
+        return;
+      }
+
+      const { reviewLink, submittedDealType: rawSubmittedType } = req.body as {
+        reviewLink?: string;
+        submittedDealType?: string;
+      };
+      const normalizedTypeRaw = String(rawSubmittedType ?? '')
+        .trim()
+        .toUpperCase();
+      if (
+        normalizedTypeRaw &&
+        normalizedTypeRaw !== 'REVIEW' &&
+        normalizedTypeRaw !== 'RATING'
+      ) {
+        res.status(400).json({
+          error: 'submittedDealType must be REVIEW or RATING.',
+        });
+        return;
+      }
+      const submittedDealType: 'REVIEW' | 'RATING' =
+        normalizedTypeRaw === 'RATING'
+          ? 'RATING'
+          : normalizedTypeRaw === 'REVIEW'
+            ? 'REVIEW'
+            : existing.dealType?.toLowerCase() === 'rating'
+              ? 'RATING'
+              : 'REVIEW';
+
+      const cleanLink = (reviewLink ?? '').trim();
+      if (submittedDealType === 'REVIEW') {
+        if (!cleanLink || !isValidHttpsUrl(cleanLink)) {
+          res.status(400).json({
+            error: 'Review link starting with https:// is required for Review submissions.',
+          });
+          return;
+        }
+      } else if (cleanLink && !isValidHttpsUrl(cleanLink)) {
+        res.status(400).json({
+          error: 'Optional review link must be a valid https:// URL.',
+        });
+        return;
+      }
+
       if (!req.file) {
         res.status(400).json({ error: 'Final Review Screenshot is required.' });
         return;
       }
 
-      const { reviewLink } = req.body as { reviewLink?: string };
-      const cleanLink = (reviewLink ?? '').trim();
       const finalReviewScreenshotUrl = await uploadImageToSupabase(
         req.file,
         'reviews',
@@ -1838,15 +2086,34 @@ router.post(
       const updated = await prisma.order.update({
         where: { id },
         data: {
-          reviewLink: cleanLink || null,
+          submittedDealType,
+          reviewLink: submittedDealType === 'REVIEW' ? cleanLink : cleanLink || null,
           finalReviewScreenshotUrl,
           reviewSubmittedAt: new Date(),
           reviewApprovalStatus: 'PENDING',
+          status:
+            existing.adminVerificationStatus === 'VERIFIED'
+              ? 'approved'
+              : existing.status,
         },
         include: {
           product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
         },
       });
+
+      const productName = existing.product?.name ?? 'ShopVault Deal';
+      const submitterName =
+        existing.forUserName ||
+        existing.reviewerProfileName ||
+        existing.user?.name ||
+        req.user.name ||
+        'Member';
+      const typeLabel = submittedDealType === 'RATING' ? 'Rating' : 'Review';
+      await notifyAdmins(
+        'New Review/Rating Awaiting Approval',
+        `${submitterName} (${req.user.role}) submitted ${typeLabel} proof for ${productName} (Order #${existing.orderId || existing.id.slice(-6)}).`,
+        'REVIEW',
+      );
 
       res.json(serializeOrder(updated));
     } catch (err) {
@@ -1863,12 +2130,21 @@ router.patch(
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id);
-      const { decision, note } = req.body as {
-        decision?: 'APPROVED' | 'REJECTED';
+      const body = (req.body ?? {}) as {
+        status?: string;
+        decision?: string;
         note?: string;
       };
+      const rawDecision = String(body.status ?? body.decision ?? '')
+        .trim()
+        .toUpperCase();
+      const decision =
+        rawDecision === 'APPROVED' || rawDecision === 'REJECTED'
+          ? (rawDecision as 'APPROVED' | 'REJECTED')
+          : null;
+      const trimmedNote = typeof body.note === 'string' ? body.note.trim() : '';
 
-      if (!decision || !['APPROVED', 'REJECTED'].includes(decision)) {
+      if (!decision) {
         res.status(400).json({ error: 'Invalid review approval decision.' });
         return;
       }
@@ -1878,7 +2154,7 @@ router.patch(
         data: {
           reviewApprovalStatus: decision,
           status: decision === 'APPROVED' ? 'approved' : 'rejected',
-          verificationNote: note?.trim() || undefined,
+          ...(trimmedNote ? { verificationNote: trimmedNote } : {}),
         },
         include: {
           user: {
@@ -1896,78 +2172,94 @@ router.patch(
         },
       });
 
-      if (decision === 'APPROVED') {
-        const productName = updated.product?.name ?? 'ShopVault Deal';
-        const isCommissionDeal = updated.product?.dealModel === 'COMMISSION';
-        const userPayoutAmount = isCommissionDeal
-          ? updated.orderAmount
-          : Math.max(0, updated.product?.offerPrice ?? 0);
-        const mediatorCommissionAmount = updated.mediatorCommission || 0;
-        const userRecipientEmail =
-          updated.user?.email || updated.userEmail || '';
+      const productName = updated.product?.name ?? 'ShopVault Deal';
+      const orderRef = updated.orderId || updated.id.slice(-6);
+      const submittedTypeLabel =
+        updated.submittedDealType === 'RATING' ||
+        (!updated.submittedDealType && updated.dealType === 'rating')
+          ? 'Rating'
+          : 'Review';
+      const isCommissionDeal = updated.product?.dealModel === 'COMMISSION';
+      const userPayoutAmount = isCommissionDeal
+        ? updated.orderAmount
+        : Math.max(0, updated.product?.offerPrice ?? 0);
+      const mediatorCommissionAmount = updated.mediatorCommission || 0;
+      const userRecipientEmail =
+        updated.user?.email || updated.userEmail || '';
 
-        const notificationTasks: Array<Promise<unknown>> = [
-          prisma.notification.create({
-            data: {
-              userId: updated.userId,
-              title: 'Review Approved',
-              message: `Your review for ${productName} has been approved! Your payout of ₹${userPayoutAmount.toLocaleString('en-IN')} is being processed.`,
-              type: 'PAYOUT',
-            },
+      const notificationTasks: Array<Promise<unknown>> = [
+        prisma.notification.create({
+          data: {
+            userId: updated.userId,
+            title:
+              decision === 'APPROVED'
+                ? `${submittedTypeLabel} Approved`
+                : `${submittedTypeLabel} Rejected`,
+            message:
+              decision === 'APPROVED'
+                ? `Your ${submittedTypeLabel.toLowerCase()} for ${productName} (Order #${orderRef}) has been approved! Your payout of ₹${userPayoutAmount.toLocaleString('en-IN')} is being processed.`
+                : `Your ${submittedTypeLabel.toLowerCase()} submission for ${productName} (Order #${orderRef}) was rejected.${trimmedNote ? ` Reason: ${trimmedNote}` : ' Please upload a clearer proof screenshot.'}`,
+            type: decision === 'APPROVED' ? 'PAYOUT' : 'REVIEW',
+          },
+        }),
+      ];
+
+      if (decision === 'APPROVED' && userRecipientEmail) {
+        notificationTasks.push(
+          sendApprovalEmail(
+            userRecipientEmail,
+            'USER',
+            productName,
+            userPayoutAmount,
+          ).catch((err) => {
+            console.warn('User approval email warning:', err);
           }),
-        ];
+        );
+      }
 
-        if (userRecipientEmail) {
+      const mediatorNameTrimmed = updated.mediatorName.trim();
+      if (mediatorNameTrimmed) {
+        const mediatorUser = await prisma.user.findFirst({
+          where: {
+            name: { equals: mediatorNameTrimmed, mode: 'insensitive' },
+            role: { in: ['mediator', 'MEDIATOR'] },
+          },
+        });
+
+        if (mediatorUser && mediatorUser.id !== updated.userId) {
           notificationTasks.push(
-            sendApprovalEmail(
-              userRecipientEmail,
-              'USER',
-              productName,
-              userPayoutAmount,
-            ).catch((err) => {
-              console.warn('User approval email warning:', err);
+            prisma.notification.create({
+              data: {
+                userId: mediatorUser.id,
+                title:
+                  decision === 'APPROVED'
+                    ? 'Order Approved'
+                    : `Order ${submittedTypeLabel} Rejected`,
+                message:
+                  decision === 'APPROVED'
+                    ? `The ${submittedTypeLabel.toLowerCase()} for ${productName} (Order #${orderRef}) has been approved. Your commission of ₹${mediatorCommissionAmount.toLocaleString('en-IN')} is being processed.`
+                    : `The ${submittedTypeLabel.toLowerCase()} submission for ${productName} (Order #${orderRef}) was rejected.${trimmedNote ? ` Reason: ${trimmedNote}` : ''}`,
+                type: decision === 'APPROVED' ? 'COMMISSION' : 'REVIEW',
+              },
             }),
           );
-        }
 
-        const mediatorNameTrimmed = updated.mediatorName.trim();
-        if (mediatorNameTrimmed) {
-          const mediatorUser = await prisma.user.findFirst({
-            where: {
-              name: { equals: mediatorNameTrimmed, mode: 'insensitive' },
-              role: { in: ['mediator', 'MEDIATOR'] },
-            },
-          });
-
-          if (mediatorUser) {
+          if (decision === 'APPROVED' && mediatorUser.email) {
             notificationTasks.push(
-              prisma.notification.create({
-                data: {
-                  userId: mediatorUser.id,
-                  title: 'Order Approved',
-                  message: `The order for ${productName} has been approved. Your commission of ₹${mediatorCommissionAmount.toLocaleString('en-IN')} is being processed.`,
-                  type: 'COMMISSION',
-                },
+              sendApprovalEmail(
+                mediatorUser.email,
+                'MEDIATOR',
+                productName,
+                mediatorCommissionAmount,
+              ).catch((err) => {
+                console.warn('Mediator approval email warning:', err);
               }),
             );
-
-            if (mediatorUser.email) {
-              notificationTasks.push(
-                sendApprovalEmail(
-                  mediatorUser.email,
-                  'MEDIATOR',
-                  productName,
-                  mediatorCommissionAmount,
-                ).catch((err) => {
-                  console.warn('Mediator approval email warning:', err);
-                }),
-              );
-            }
           }
         }
-
-        await Promise.allSettled(notificationTasks);
       }
+
+      await Promise.allSettled(notificationTasks);
 
       res.json(serializeOrder(updated, true));
     } catch (err) {

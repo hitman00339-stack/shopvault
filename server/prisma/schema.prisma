@@ -115,6 +115,7 @@ model Order {
   sellerPaymentStatus      String    @default("UNPAID")
   refundStatus             String    @default("NONE")
   amountReceived           Boolean   @default(false)
+  submittedDealType        String?
   reviewLink               String?
   finalReviewScreenshotUrl String?
   reviewSubmittedAt        DateTime?

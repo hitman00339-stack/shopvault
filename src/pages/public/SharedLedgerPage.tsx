@@ -102,6 +102,9 @@ export function SharedLedgerPage() {
   if (data?.filterSummary.brandName) {
     filterChips.push(`Brand: ${data.filterSummary.brandName}`);
   }
+  if (data?.filterSummary.productName) {
+    filterChips.push(`Product: ${data.filterSummary.productName}`);
+  }
   if (data?.filterSummary.mediatorName) {
     filterChips.push(`Mediator: ${data.filterSummary.mediatorName}`);
   }
@@ -130,6 +133,8 @@ export function SharedLedgerPage() {
   }
   if (data?.filterSummary.statusFilter) {
     filterChips.push(`Status: ${data.filterSummary.statusFilter}`);
+  } else if (data?.filterSummary.completedOnly) {
+    filterChips.push('Status: All Done');
   }
 
   return (
