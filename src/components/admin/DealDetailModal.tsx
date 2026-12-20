@@ -12,6 +12,7 @@ import {
 import { BottomSheet, Button, Chip, type ChipTone } from '../ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  withQuotedOrderPricing,
   type Brand,
   type OrderSubmission,
   type Product,
@@ -121,27 +122,23 @@ export function DealDetailModal({
   const effectiveProduct =
     product ??
     (order.product?.id ? (order.product as Partial<Product>) : undefined);
+  const effectiveProductForCalc = withQuotedOrderPricing(order, effectiveProduct);
   const { productName, productImage, brandName } = resolveOrderDisplayProduct(
     order,
     effectiveProduct,
     brand,
   );
+  const isQuotedOrder =
+    Boolean(order.priceRequestId) || typeof order.quotedOfferPrice === 'number';
   const finances = isRestrictedView
     ? null
     : calculateOrderFinances(
         order,
-        effectiveProduct,
+        effectiveProductForCalc,
         order.mediatorCommission ?? 0,
       );
   const userVisiblePayout = isUserView
-    ? calculateOrderFinances(
-        order,
-        effectiveProduct ??
-          (order.offerPrice !== undefined
-            ? { offerPrice: order.offerPrice }
-            : undefined),
-        0,
-      ).userPayout
+    ? calculateOrderFinances(order, effectiveProductForCalc, 0).userPayout
     : 0;
 
   const adminStatus = order.adminVerificationStatus ?? 'PENDING';
@@ -355,7 +352,8 @@ export function DealDetailModal({
                   {productName}
                 </span>
                 <span className="sv-micro text-ink-secondary truncate">
-                  {brandName} · {categoryLabel} ·{' '}
+                  {!isRestrictedView ? `${brandName} · ` : ''}
+                  {categoryLabel} ·{' '}
                   {order.dealType === 'rating' ? 'Rating Deal' : 'Review Deal'} ·{' '}
                   {dealCategoryLabel} / {dealModelLabel}
                 </span>
@@ -368,6 +366,7 @@ export function DealDetailModal({
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Chip tone={escrow.tone}>{stateLabel}</Chip>
+              {isQuotedOrder && <Chip tone="info">Private Quote</Chip>}
               {!order.finalReviewScreenshotUrl && (
                 <Chip
                   tone={
@@ -557,6 +556,14 @@ export function DealDetailModal({
                   <span className="sv-h2 font-bold text-ink tabular-nums">
                     {formatINR(order.orderAmount)}
                   </span>
+                  {typeof order.quotedOfferPrice === 'number' && (
+                    <span className="sv-micro text-info tabular-nums">
+                      Quoted Offer: {formatINR(order.quotedOfferPrice)}
+                      {typeof order.quotedMrp === 'number'
+                        ? ` · MRP ${formatINR(order.quotedMrp)}`
+                        : ''}
+                    </span>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
                   <div className="flex items-center justify-between gap-1">
@@ -580,6 +587,14 @@ export function DealDetailModal({
                   <span className="sv-h2 font-bold text-ink tabular-nums">
                     {formatINR(order.orderAmount)}
                   </span>
+                  {typeof order.quotedOfferPrice === 'number' && (
+                    <span className="sv-micro text-info tabular-nums">
+                      Quoted Offer: {formatINR(order.quotedOfferPrice)}
+                      {typeof order.quotedMrp === 'number'
+                        ? ` · MRP ${formatINR(order.quotedMrp)}`
+                        : ''}
+                    </span>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg border border-line bg-surface flex flex-col justify-between gap-1">
                   <div className="flex items-center justify-between gap-1">

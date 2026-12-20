@@ -62,12 +62,12 @@ export function QueuePage() {
     refetch: refetchOrders,
   } = useQuery({
     queryKey: queryKeys.mediatorOrders,
-    queryFn: fetchMediatorOrders,
+    queryFn: () => fetchMediatorOrders({ take: 100 }),
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.mediatorProducts,
-    queryFn: fetchMediatorProducts,
+    queryFn: () => fetchMediatorProducts({ take: 100 }),
   });
 
   const loading = ordersLoading || productsLoading;

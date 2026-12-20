@@ -84,7 +84,7 @@ export function PendingReviewsPage() {
 
   const { data: products = [] } = useQuery({
     queryKey: queryKeys.mediatorProducts,
-    queryFn: fetchMediatorProducts,
+    queryFn: () => fetchMediatorProducts({ take: 100 }),
   });
 
   const productById = useMemo(

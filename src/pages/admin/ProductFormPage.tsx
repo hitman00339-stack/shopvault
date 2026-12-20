@@ -3,13 +3,16 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Input, Toast } from '../../components/ui';
 import { PRODUCT_CATEGORIES } from '../../lib/constants';
+import { compressUploadImage } from '../../lib/imageCompression';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
   type DealCategory,
   type DealModel,
+  type PricingMode,
   type Product,
   type ProductDealType,
   type ProductStatus,
@@ -18,8 +21,9 @@ import {
 import {
   createProduct,
   fetchBrands,
-  fetchProducts,
+  fetchProductById,
   updateProduct,
+  uploadProductImage,
 } from '../../lib/api';
 
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
@@ -56,9 +60,11 @@ export function ProductFormPage() {
   const [name, setName] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [imageError, setImageError] = useState<string | undefined>();
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [platform, setPlatform] = useState<SourcePlatform>('amazon');
   const [sourceUrl, setSourceUrl] = useState('');
   const [brandId, setBrandId] = useState('');
+  const [pricingMode, setPricingMode] = useState<PricingMode>('FIXED');
   const [dealType, setDealType] = useState<ProductDealType>('review');
   const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
   const [category, setCategory] = useState<string>('Electronics');
@@ -82,11 +88,10 @@ export function ProductFormPage() {
     let active = true;
     Promise.all([
       fetchBrands().catch(() => []),
-      id ? fetchProducts().catch(() => []) : Promise.resolve([]),
-    ]).then(([brandList, prodList]) => {
+      id ? fetchProductById(id).catch(() => null) : Promise.resolve(null),
+    ]).then(([brandList, found]) => {
       if (!active) return;
       setBrands(brandList);
-      const found = id ? prodList.find((p) => p.id === id) : undefined;
       if (found) {
         setExisting(found);
         setName(found.name);
@@ -94,6 +99,7 @@ export function ProductFormPage() {
         setPlatform(found.sourcePlatform);
         setSourceUrl(found.sourceUrl);
         setBrandId(found.brandId);
+        setPricingMode(found.pricingMode === 'REQUEST' ? 'REQUEST' : 'FIXED');
         setDealType(found.dealType);
         setDealCategory(
           found.dealCategory === 'EXCHANGE' || found.dealCategory === 'EMPTY_BOX'
@@ -101,10 +107,10 @@ export function ProductFormPage() {
             : 'STANDARD',
         );
         setCategory(found.category?.trim() || 'Electronics');
-        setReviewInstructions(found.reviewInstructions);
+        setReviewInstructions(found.reviewInstructions ?? '');
         setAvailable(found.available);
-        setActualPrice(String(found.actualPrice));
-        setOfferPrice(String(found.offerPrice));
+        setActualPrice(String(found.actualPrice ?? 0));
+        setOfferPrice(String(found.offerPrice ?? 0));
         const resolvedModel: DealModel =
           found.dealModel === 'COMMISSION' || found.adminEarningType === 'COMMISSION'
             ? 'COMMISSION'
@@ -167,20 +173,25 @@ export function ProductFormPage() {
       ? 'URL must be a valid Amazon or Flipkart link (e.g., amazon.in, amzn.in, flipkart.com)'
       : undefined;
 
+  const isRequestMode = pricingMode === 'REQUEST';
+
   const brandError =
     submitted && !brandId ? 'Please select an internal brand.' : undefined;
 
   const instructionsError =
-    submitted && reviewInstructions.trim().length === 0
+    !isRequestMode && submitted && reviewInstructions.trim().length === 0
       ? 'Review instructions are required.'
       : undefined;
 
   const mrpError =
-    submitted && (!Number.isFinite(mrpNum) || mrpNum <= 0)
+    !isRequestMode &&
+    submitted &&
+    (!Number.isFinite(mrpNum) || mrpNum <= 0)
       ? 'Enter a valid MRP greater than ₹0.'
       : undefined;
 
   const offerError =
+    !isRequestMode &&
     dealModel === 'MARGIN' &&
     (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
     (!Number.isFinite(offerNum) || offerNum < 0 || (mrpNum > 0 && offerNum >= mrpNum))
@@ -188,6 +199,7 @@ export function ProductFormPage() {
       : undefined;
 
   const sellerCommissionError =
+    !isRequestMode &&
     dealModel === 'COMMISSION' &&
     submitted &&
     (sellerCommission.trim().length === 0 ||
@@ -197,6 +209,7 @@ export function ProductFormPage() {
       : undefined;
 
   const sellerDealAmountError =
+    !isRequestMode &&
     dealModel === 'MARGIN' &&
     submitted &&
     (sellerDealAmount.trim().length === 0 ||
@@ -206,6 +219,7 @@ export function ProductFormPage() {
       : undefined;
 
   const dealFeeError =
+    !isRequestMode &&
     dealModel === 'COMMISSION' &&
     submitted &&
     dealFee.trim().length > 0 &&
@@ -213,52 +227,76 @@ export function ProductFormPage() {
       ? 'Deal fee cannot be negative.'
       : undefined;
 
-  const handleImageSelect = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > MAX_IMAGE_BYTES) {
-      const oversizeMsg = 'Image is too large. Please select an image under 3MB.';
+    if (!file.type.startsWith('image/')) {
+      setImageError('Please select a PNG, JPG, or WebP image.');
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES * 3) {
+      const oversizeMsg = 'Original file exceeds 9MB. Please select a smaller image.';
       setImageError(oversizeMsg);
       setToastTone('danger');
       setToast(oversizeMsg);
       e.target.value = '';
       return;
     }
+
     setImageError(undefined);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    setUploadingImage(true);
+    try {
+      const compressed = await compressUploadImage(file, {
+        maxSizeMB: 0.5,
+        maxWidthOrHeight: 1200,
+        preferredMimeType: 'image/webp',
+      });
+      const uploadedUrl = await uploadProductImage(compressed);
+      setImageUrl(uploadedUrl);
+      setToastTone('success');
+      setToast('Product image compressed and uploaded to storage.');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to upload compressed product image.';
+      setImageError(msg);
+      setToastTone('danger');
+      setToast(msg);
+    } finally {
+      setUploadingImage(false);
+      e.target.value = '';
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || uploadingImage) return;
     setSubmitted(true);
     setSubmitError(undefined);
 
     const hasName = name.trim().length > 0 && name.length <= 200;
     const hasPrices =
-      Number.isFinite(mrpNum) &&
-      mrpNum > 0 &&
-      (dealModel === 'COMMISSION' ||
-        (offerPrice.trim().length > 0 &&
-          Number.isFinite(offerNum) &&
-          offerNum >= 0 &&
-          offerNum < mrpNum));
+      isRequestMode ||
+      (Number.isFinite(mrpNum) &&
+        mrpNum > 0 &&
+        (dealModel === 'COMMISSION' ||
+          (offerPrice.trim().length > 0 &&
+            Number.isFinite(offerNum) &&
+            offerNum >= 0 &&
+            offerNum < mrpNum)));
     const hasBrand = Boolean(brandId);
-    const hasInstructions = reviewInstructions.trim().length > 0;
+    const hasInstructions =
+      isRequestMode || reviewInstructions.trim().length > 0;
     const hasModelFinance =
-      dealModel === 'COMMISSION'
+      isRequestMode ||
+      (dealModel === 'COMMISSION'
         ? sellerCommission.trim().length > 0 &&
           Number.isFinite(sellerCommissionNum) &&
           sellerCommissionNum >= 0
         : sellerDealAmount.trim().length > 0 &&
           Number.isFinite(sellerDealAmountNum) &&
-          sellerDealAmountNum >= 0;
+          sellerDealAmountNum >= 0);
 
     if (
       !hasName ||
@@ -282,8 +320,13 @@ export function ProductFormPage() {
       sourcePlatform: platform,
       sourceUrl: sourceUrl.trim(),
       available,
-      actualPrice: mrpNum,
-      offerPrice: dealModel === 'COMMISSION' ? 0 : Math.max(0, offerNum),
+      pricingMode,
+      actualPrice: isRequestMode ? 0 : mrpNum,
+      offerPrice: isRequestMode
+        ? 0
+        : dealModel === 'COMMISSION'
+          ? 0
+          : Math.max(0, offerNum),
       status: resolvedStatus,
       isVisible,
       dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
@@ -291,15 +334,25 @@ export function ProductFormPage() {
       dealType,
       dealCategory,
       category: category.trim() || 'Electronics',
-      reviewInstructions: reviewInstructions.trim(),
+      reviewInstructions:
+        reviewInstructions.trim() ||
+        'Follow private quote instructions provided after request approval.',
       dealModel,
       sellerCommission:
-        dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
+        !isRequestMode && dealModel === 'COMMISSION'
+          ? Math.max(0, sellerCommissionNum)
+          : 0,
       sellerDealAmount:
-        dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
-      dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
-      adminProfit:
-        dealModel === 'COMMISSION'
+        !isRequestMode && dealModel === 'MARGIN'
+          ? Math.max(0, sellerDealAmountNum)
+          : 0,
+      dealFee:
+        !isRequestMode && dealModel === 'COMMISSION'
+          ? Math.max(0, dealFeeNum)
+          : 0,
+      adminProfit: isRequestMode
+        ? 0
+        : dealModel === 'COMMISSION'
           ? Math.max(0, sellerCommissionNum) + Math.max(0, dealFeeNum)
           : Math.max(0, sellerDealAmountNum) - Math.max(0, offerNum),
       adminEarningType: dealModel,
@@ -398,9 +451,11 @@ export function ProductFormPage() {
             noValidate
             className="lg:col-span-7 flex flex-col gap-5"
           >
-            {/* Image Upload */}
+            {/* Image Upload (Compressed & Stored on Supabase Storage) */}
             <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Product image (max 3MB)</span>
+              <span className="sv-label text-ink">
+                Product image (auto-compressed WebP, max 2MB storage)
+              </span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -417,12 +472,16 @@ export function ProductFormPage() {
                       <img src={imageUrl} alt="Product preview" />
                     </div>
                     <span className="sv-label text-ink-secondary truncate">
-                      Image loaded for preview
+                      {uploadingImage
+                        ? 'Compressing & uploading image...'
+                        : 'Image ready in storage'}
                     </span>
                   </div>
                   <Button
                     variant="secondary"
                     size="sm"
+                    loading={uploadingImage}
+                    disabled={uploadingImage}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     Replace
@@ -431,13 +490,17 @@ export function ProductFormPage() {
               ) : (
                 <Card
                   tappable
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    if (!uploadingImage) fileInputRef.current?.click();
+                  }}
                   className="flex flex-col items-center justify-center gap-2 py-8"
                 >
                   <ImagePlus className="w-6 h-6 text-ink-secondary" aria-hidden="true" />
-                  <span className="sv-label text-ink">Add image</span>
+                  <span className="sv-label text-ink">
+                    {uploadingImage ? 'Compressing & uploading...' : 'Add image'}
+                  </span>
                   <span className="sv-micro text-ink-tertiary">
-                    PNG, JPG or WebP up to 3MB
+                    PNG, JPG or WebP (compressed to WebP before upload)
                   </span>
                 </Card>
               )}
@@ -753,12 +816,12 @@ export function ProductFormPage() {
               </div>
             </div>
 
-            {/* Deal Model (Margin / Commission) */}
+            {/* Pricing Mode Toggle (Fixed Price vs Price on Request) */}
             <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Deal Model</span>
+              <span className="sv-label text-ink">Pricing Mode</span>
               <div
                 role="group"
-                aria-label="Deal model"
+                aria-label="Pricing mode"
                 className="sv-segmented-control"
               >
                 <span
@@ -766,110 +829,167 @@ export function ProductFormPage() {
                   className="sv-segmented-slider"
                   style={{
                     width: 'calc((100% - var(--space-8)) / 2)',
-                    transform: `translateX(${dealModel === 'COMMISSION' ? 100 : 0}%)`,
+                    transform: `translateX(${pricingMode === 'REQUEST' ? 100 : 0}%)`,
                   }}
                 />
                 <button
                   type="button"
-                  onClick={() => setDealModel('MARGIN')}
-                  aria-pressed={dealModel === 'MARGIN'}
+                  onClick={() => setPricingMode('FIXED')}
+                  aria-pressed={pricingMode === 'FIXED'}
                   className={`sv-segmented-option ${
-                    dealModel === 'MARGIN'
+                    pricingMode === 'FIXED'
                       ? 'sv-segmented-option--active'
                       : ''
                   }`.trim()}
                 >
-                  Margin
+                  Fixed Price
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDealModel('COMMISSION')}
-                  aria-pressed={dealModel === 'COMMISSION'}
+                  onClick={() => setPricingMode('REQUEST')}
+                  aria-pressed={pricingMode === 'REQUEST'}
                   className={`sv-segmented-option ${
-                    dealModel === 'COMMISSION'
+                    pricingMode === 'REQUEST'
                       ? 'sv-segmented-option--active'
                       : ''
                   }`.trim()}
                 >
-                  Commission
+                  Price on Request
                 </button>
               </div>
-              <span className="sv-micro text-ink-secondary">
-                {dealModel === 'MARGIN'
-                  ? 'Margin: Seller pays Seller Deal Amount; User pays Net Cost (MRP minus User Cashback) and receives User Cashback.'
-                  : 'Commission: User receives full refund of Order Amount; seller pays Order Amount plus Seller Commission.'}
-              </span>
-            </div>
-
-            {/* Pricing & Seller Settlement */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input
-                size="lg"
-                type="number"
-                label="Actual price (MRP)"
-                leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                value={actualPrice}
-                onChange={(e) => setActualPrice(e.target.value)}
-                placeholder="10999"
-                error={mrpError}
-                required
-              />
-
-              {dealModel === 'MARGIN' ? (
-                <>
-                  <Input
-                    size="lg"
-                    type="number"
-                    min={0}
-                    label="User Cashback (₹)"
-                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                    value={offerPrice}
-                    onChange={(e) => setOfferPrice(e.target.value)}
-                    placeholder="800"
-                    error={offerError}
-                    required
-                  />
-                  <Input
-                    size="lg"
-                    type="number"
-                    min={0}
-                    label="Seller Deal Amount (₹)"
-                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                    value={sellerDealAmount}
-                    onChange={(e) => setSellerDealAmount(e.target.value)}
-                    placeholder="900"
-                    error={sellerDealAmountError}
-                    required
-                  />
-                </>
-              ) : (
-                <>
-                  <Input
-                    size="lg"
-                    type="number"
-                    min={0}
-                    label="Seller Commission (₹)"
-                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                    value={sellerCommission}
-                    onChange={(e) => setSellerCommission(e.target.value)}
-                    placeholder="100"
-                    error={sellerCommissionError}
-                    required
-                  />
-                  <Input
-                    size="lg"
-                    type="number"
-                    min={0}
-                    label="Deal Fee (₹)"
-                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
-                    value={dealFee}
-                    onChange={(e) => setDealFee(e.target.value)}
-                    placeholder="e.g., 200"
-                    error={dealFeeError}
-                  />
-                </>
+              {isRequestMode && (
+                <div className="sv-private-quote-box" role="note">
+                  <span className="sv-label font-medium text-ink">
+                    Price will be quoted privately per request.
+                  </span>
+                  <span className="sv-micro text-ink-secondary">
+                    Users and Mediators will click &ldquo;Request This&rdquo; and receive a private quote from Admin.
+                  </span>
+                </div>
               )}
             </div>
+
+            {!isRequestMode && (
+              <>
+                {/* Deal Model (Margin / Commission) */}
+                <div className="flex flex-col gap-2">
+                  <span className="sv-label text-ink">Deal Model</span>
+                  <div
+                    role="group"
+                    aria-label="Deal model"
+                    className="sv-segmented-control"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="sv-segmented-slider"
+                      style={{
+                        width: 'calc((100% - var(--space-8)) / 2)',
+                        transform: `translateX(${dealModel === 'COMMISSION' ? 100 : 0}%)`,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDealModel('MARGIN')}
+                      aria-pressed={dealModel === 'MARGIN'}
+                      className={`sv-segmented-option ${
+                        dealModel === 'MARGIN'
+                          ? 'sv-segmented-option--active'
+                          : ''
+                      }`.trim()}
+                    >
+                      Margin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDealModel('COMMISSION')}
+                      aria-pressed={dealModel === 'COMMISSION'}
+                      className={`sv-segmented-option ${
+                        dealModel === 'COMMISSION'
+                          ? 'sv-segmented-option--active'
+                          : ''
+                      }`.trim()}
+                    >
+                      Commission
+                    </button>
+                  </div>
+                  <span className="sv-micro text-ink-secondary">
+                    {dealModel === 'MARGIN'
+                      ? 'Margin: Seller pays Seller Deal Amount; User pays Net Cost (MRP minus User Cashback) and receives User Cashback.'
+                      : 'Commission: User receives full refund of Order Amount; seller pays Order Amount plus Seller Commission.'}
+                  </span>
+                </div>
+
+                {/* Pricing & Seller Settlement */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    size="lg"
+                    type="number"
+                    label="Actual price (MRP)"
+                    leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                    value={actualPrice}
+                    onChange={(e) => setActualPrice(e.target.value)}
+                    placeholder="10999"
+                    error={mrpError}
+                    required
+                  />
+
+                  {dealModel === 'MARGIN' ? (
+                    <>
+                      <Input
+                        size="lg"
+                        type="number"
+                        min={0}
+                        label="User Cashback (₹)"
+                        leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                        value={offerPrice}
+                        onChange={(e) => setOfferPrice(e.target.value)}
+                        placeholder="800"
+                        error={offerError}
+                        required
+                      />
+                      <Input
+                        size="lg"
+                        type="number"
+                        min={0}
+                        label="Seller Deal Amount (₹)"
+                        leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                        value={sellerDealAmount}
+                        onChange={(e) => setSellerDealAmount(e.target.value)}
+                        placeholder="900"
+                        error={sellerDealAmountError}
+                        required
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Input
+                        size="lg"
+                        type="number"
+                        min={0}
+                        label="Seller Commission (₹)"
+                        leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                        value={sellerCommission}
+                        onChange={(e) => setSellerCommission(e.target.value)}
+                        placeholder="100"
+                        error={sellerCommissionError}
+                        required
+                      />
+                      <Input
+                        size="lg"
+                        type="number"
+                        min={0}
+                        label="Deal Fee (₹)"
+                        leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                        value={dealFee}
+                        onChange={(e) => setDealFee(e.target.value)}
+                        placeholder="e.g., 200"
+                        error={dealFeeError}
+                      />
+                    </>
+                  )}
+                </div>
+              </>
+            )}
 
             {submitError && (
               <span className="sv-label text-danger" role="alert">
@@ -883,7 +1003,7 @@ export function ProductFormPage() {
                 variant="primary"
                 size="lg"
                 loading={saving}
-                disabled={saving}
+                disabled={saving || uploadingImage}
               >
                 {saving ? 'Saving...' : 'Save Product'}
               </Button>
@@ -908,7 +1028,11 @@ export function ProductFormPage() {
               Live shop card preview
             </span>
             <div className="max-w-xs">
-              <ProductCard product={previewProduct} />
+              {isRequestMode ? (
+                <RequestPriceCard product={previewProduct} />
+              ) : (
+                <ProductCard product={previewProduct} />
+              )}
             </div>
           </aside>
         </div>

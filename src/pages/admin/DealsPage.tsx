@@ -31,6 +31,7 @@ import {
 import type { DealStatus } from '../../data/deals';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  withQuotedOrderPricing,
   type Brand,
   type OrderSubmission,
   type Product,
@@ -184,13 +185,14 @@ export function AdminDealsPage() {
       fetchAllOrders({
         submittedStartDate: submittedStartIso,
         submittedEndDate: submittedEndIso,
+        take: 100,
       }),
     placeholderData: (prev) => prev,
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryFn: () => fetchProducts({ take: 100 }),
   });
 
   const { data: brands = [], isLoading: brandsLoading } = useQuery({
@@ -282,7 +284,7 @@ export function AdminDealsPage() {
       const daysLeft = calculateReviewDaysLeft(order);
       const finances = calculateOrderFinances(
         order,
-        product,
+        withQuotedOrderPricing(order, product),
         order.mediatorCommission ?? 0,
       );
       const customerName =

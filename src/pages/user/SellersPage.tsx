@@ -46,8 +46,8 @@ export function SellersPage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetchUserOrders().catch(() => []),
-      fetchProducts().catch(() => []),
+      fetchUserOrders({ take: 100 }).catch(() => []),
+      fetchProducts({ take: 100 }).catch(() => []),
       fetchBrands().catch(() => []),
     ]).then(([ords, prods, brandList]) => {
       if (!active) return;

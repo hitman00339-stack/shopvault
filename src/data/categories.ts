@@ -168,6 +168,6 @@ export function matchesStoreCategory(
 ): boolean {
   if (category === 'All') return true;
   const haystack =
-    `${product.name} ${brandName} ${product.reviewInstructions}`.toLowerCase();
+    `${product.name} ${brandName} ${product.reviewInstructions ?? ''}`.toLowerCase();
   return CATEGORY_KEYWORDS[category].some((kw) => haystack.includes(kw));
 }

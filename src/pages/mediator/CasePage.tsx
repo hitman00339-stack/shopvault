@@ -63,8 +63,8 @@ export function CasePage() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetchMediatorOrders().catch(() => []),
-      fetchProducts().catch(() => []),
+      fetchMediatorOrders({ take: 100 }).catch(() => []),
+      fetchProducts({ take: 100 }).catch(() => []),
     ]).then(([ords, prods]) => {
       if (!active) return;
       setOrders(ords);

@@ -5,6 +5,8 @@ import type {
   Brand,
   OrderSubmission,
   PayoutStatus,
+  PriceRequest,
+  PricingMode,
   Product,
   ProductMediatorCommission,
   TriplePayoutStatus,
@@ -735,21 +737,246 @@ export async function addBrandFunds(id: string, amount: number): Promise<Brand> 
 function normalizeProduct(p: Product): Product {
   return {
     ...p,
+    pricingMode:
+      (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST'
+        ? 'REQUEST'
+        : 'FIXED',
+    actualPrice: typeof p.actualPrice === 'number' ? p.actualPrice : 0,
+    offerPrice: typeof p.offerPrice === 'number' ? p.offerPrice : 0,
     imageUrl: resolveAssetUrl(p.imageUrl),
+    myRequest: p.myRequest
+      ? {
+          ...p.myRequest,
+          product: p.myRequest.product
+            ? {
+                ...p.myRequest.product,
+                imageUrl: p.myRequest.product.imageUrl
+                  ? resolveAssetUrl(p.myRequest.product.imageUrl)
+                  : p.myRequest.product.imageUrl,
+              }
+            : p.myRequest.product,
+        }
+      : p.myRequest,
   };
 }
 
-export async function fetchProducts(): Promise<Product[]> {
-  const list = await apiClient<Product[]>('/api/products');
+export async function fetchProducts(params?: {
+  pricingMode?: PricingMode;
+  category?: string;
+  take?: number;
+  skip?: number;
+}): Promise<Product[]> {
+  const qs = new URLSearchParams();
+  if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.category) qs.set('category', params.category);
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const list = await apiClient<Product[]>(
+    query ? `/api/products?${query}` : '/api/products',
+  );
   return list.map(normalizeProduct);
 }
 
-export async function fetchMediatorProducts(): Promise<Product[]> {
+export async function fetchMediatorProducts(params?: {
+  pricingMode?: PricingMode;
+  category?: string;
+  take?: number;
+  skip?: number;
+}): Promise<Product[]> {
   if (!getAuthToken()) return [];
-  const list = await apiClient<Product[]>('/api/products/mediator', {
-    cache: 'no-store',
-  });
+  const qs = new URLSearchParams();
+  if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.category) qs.set('category', params.category);
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const list = await apiClient<Product[]>(
+    query ? `/api/products/mediator?${query}` : '/api/products/mediator',
+    {
+      cache: 'no-store',
+    },
+  );
   return list.map(normalizeProduct);
+}
+
+export async function fetchProductById(id: string): Promise<Product> {
+  const item = await apiClient<Product>(`/api/products/${encodeURIComponent(id)}`);
+  return normalizeProduct(item);
+}
+
+export async function uploadProductImage(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append('image', file, file.name || 'product.webp');
+  const res = await apiClient<{ imageUrl: string }>(
+    '/api/products/upload-image',
+    {
+      method: 'POST',
+      body: formData,
+      timeout: 45000,
+    },
+  );
+  return res.imageUrl;
+}
+
+export async function createPriceRequest(productId: string): Promise<PriceRequest> {
+  const created = await apiClient<PriceRequest>('/api/requests', {
+    method: 'POST',
+    body: JSON.stringify({ productId }),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'requests'] });
+  return created;
+}
+
+export async function fetchMyPriceRequests(params?: {
+  take?: number;
+  skip?: number;
+}): Promise<PriceRequest[]> {
+  if (!getAuthToken()) return [];
+  const qs = new URLSearchParams();
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const rows = await apiClient<PriceRequest[]>(
+    query ? `/api/requests/my?${query}` : '/api/requests/my',
+  );
+  return rows.map((r) => ({
+    ...r,
+    product: r.product?.imageUrl
+      ? { ...r.product, imageUrl: resolveAssetUrl(r.product.imageUrl) }
+      : r.product,
+  }));
+}
+
+export async function fetchAdminPriceRequests(params?: {
+  status?: string;
+  take?: number;
+  skip?: number;
+}): Promise<PriceRequest[]> {
+  if (!getAuthToken()) return [];
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const rows = await apiClient<PriceRequest[]>(
+    query ? `/api/admin/requests?${query}` : '/api/admin/requests',
+  );
+  return rows.map((r) => ({
+    ...r,
+    product: r.product?.imageUrl
+      ? { ...r.product, imageUrl: resolveAssetUrl(r.product.imageUrl) }
+      : r.product,
+  }));
+}
+
+export async function quotePriceRequest(
+  requestId: string,
+  payload: {
+    quotedMrp?: number | null;
+    quotedOfferPrice?: number | null;
+    quotedDealFee?: number | null;
+    quotedSellerCommission?: number | null;
+    quotedMediatorCommission?: number | null;
+    adminNote?: string | null;
+    status?: string;
+  },
+): Promise<PriceRequest> {
+  const updated = await apiClient<PriceRequest>(
+    `/api/admin/requests/${encodeURIComponent(requestId)}/quote`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'requests'] });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return updated;
+}
+
+export async function rejectPriceRequest(
+  requestId: string,
+  adminNote?: string,
+): Promise<PriceRequest> {
+  const updated = await apiClient<PriceRequest>(
+    `/api/admin/requests/${encodeURIComponent(requestId)}/reject`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ adminNote }),
+    },
+  );
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'requests'] });
+  return updated;
+}
+
+export async function createSharedSpecialCatalog(payload?: {
+  productIds?: string[];
+  title?: string;
+}): Promise<{
+  shareId: string;
+  title: string;
+  count: number;
+  createdAt: string;
+}> {
+  return apiClient<{
+    shareId: string;
+    title: string;
+    count: number;
+    createdAt: string;
+  }>('/api/admin/share-special-catalog', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export interface PublicSpecialCatalogProduct {
+  id: string;
+  name: string;
+  imageUrl: string;
+  category: string;
+  pricingMode: 'REQUEST';
+  badge: string;
+  available: number;
+  status: 'active' | 'paused' | 'sold_out';
+  sourcePlatform: 'amazon' | 'flipkart';
+  dealType: 'review' | 'rating' | 'both';
+  dealCategory?: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
+  dealEndsAt?: string | null;
+}
+
+export interface PublicSpecialCatalogResponse {
+  shareId: string;
+  title: string;
+  createdAt: string;
+  totalCount: number;
+  hasMore: boolean;
+  products: PublicSpecialCatalogProduct[];
+}
+
+export async function fetchSharedSpecialCatalog(
+  shareId: string,
+  params?: { take?: number; skip?: number },
+): Promise<PublicSpecialCatalogResponse> {
+  const qs = new URLSearchParams();
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const res = await apiClient<PublicSpecialCatalogResponse>(
+    query
+      ? `/api/public/special-catalog/${encodeURIComponent(shareId)}?${query}`
+      : `/api/public/special-catalog/${encodeURIComponent(shareId)}`,
+  );
+  return {
+    ...res,
+    products: res.products.map((p) => ({
+      ...p,
+      imageUrl: resolveAssetUrl(p.imageUrl),
+    })),
+  };
 }
 
 export async function toggleProductVisibility(
@@ -979,9 +1206,18 @@ export async function submitOrder(formData: FormData): Promise<OrderSubmission> 
   return normalizeOrder(created);
 }
 
-export async function fetchUserOrders(): Promise<OrderSubmission[]> {
+export async function fetchUserOrders(params?: {
+  take?: number;
+  skip?: number;
+}): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
-  const orders = await apiClient<OrderSubmission[]>('/api/orders/user');
+  const qs = new URLSearchParams();
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    query ? `/api/orders/user?${query}` : '/api/orders/user',
+  );
   return orders.map(normalizeOrder);
 }
 
@@ -1013,9 +1249,18 @@ export async function trackOrderById(
   };
 }
 
-export async function fetchMediatorOrders(): Promise<OrderSubmission[]> {
+export async function fetchMediatorOrders(params?: {
+  take?: number;
+  skip?: number;
+}): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
-  const orders = await apiClient<OrderSubmission[]>('/api/orders/mediator');
+  const qs = new URLSearchParams();
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const orders = await apiClient<OrderSubmission[]>(
+    query ? `/api/orders/mediator?${query}` : '/api/orders/mediator',
+  );
   return orders.map(normalizeOrder);
 }
 
@@ -1029,6 +1274,8 @@ export async function fetchAllOrders(filters?: {
   endDate?: string;
   search?: string;
   completedOnly?: boolean;
+  take?: number;
+  skip?: number;
 }): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
   const params = new URLSearchParams();
@@ -1045,6 +1292,8 @@ export async function fetchAllOrders(filters?: {
   if (filters?.endDate) params.set('endDate', filters.endDate);
   if (filters?.search) params.set('search', filters.search);
   if (filters?.completedOnly) params.set('completedOnly', 'true');
+  if (typeof filters?.take === 'number') params.set('take', String(filters.take));
+  if (typeof filters?.skip === 'number') params.set('skip', String(filters.skip));
   const qs = params.toString();
   const orders = await apiClient<OrderSubmission[]>(
     qs ? `/api/orders/admin?${qs}` : '/api/orders/admin',

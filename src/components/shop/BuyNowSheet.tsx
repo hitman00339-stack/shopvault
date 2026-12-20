@@ -7,7 +7,7 @@ import {
   type FormEvent,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
-import imageCompression from 'browser-image-compression';
+import { compressUploadImage } from '../../lib/imageCompression';
 import {
   Check,
   CheckCircle2,
@@ -27,12 +27,14 @@ import type { MediatorProfile } from '../../data/mediator';
 import {
   type DealType,
   type OrderSubmission,
+  type PriceRequest,
   type Product,
 } from '../../data/products';
 import {
   fetchCurrentUser,
   fetchMediatorCommissionLookup,
   fetchMediators,
+  fetchProductById,
   fetchProductCheckoutFee,
   formatINR,
   loadSession,
@@ -140,6 +142,7 @@ const INITIAL_TOUCHED: TouchedState = {
 
 export interface BuyNowSheetProps {
   product: Product | null;
+  priceRequest?: PriceRequest | null;
   products?: Product[];
   open?: boolean;
   replacingOrderId?: string | null;
@@ -149,6 +152,7 @@ export interface BuyNowSheetProps {
 
 export function BuyNowSheet({
   product,
+  priceRequest = null,
   products = [],
   open,
   replacingOrderId = null,
@@ -180,6 +184,13 @@ export function BuyNowSheet({
     activeCatalog.find((p) => p.id === selectedProductId) ??
     activeCatalog[0] ??
     null;
+  const effectiveQuote =
+    priceRequest && activeProduct && priceRequest.productId === activeProduct.id
+      ? priceRequest
+      : activeProduct?.myRequest?.status === 'QUOTED'
+        ? activeProduct.myRequest
+        : null;
+  const [hydratedInstructions, setHydratedInstructions] = useState('');
 
   const [userEmail, setUserEmail] = useState('');
   const [reviewerProfileName, setReviewerProfileName] = useState('');
@@ -323,15 +334,44 @@ export function BuyNowSheet({
     const isCommissionDeal =
       (activeProduct?.dealModel ?? activeProduct?.adminEarningType) ===
       'COMMISSION';
-    if (!isOpen || !activeProduct?.id || !isCommissionDeal) {
+    if (!isOpen || !activeProduct?.id) {
       setCheckoutProcessingFee(0);
+      setHydratedInstructions('');
       return;
+    }
+
+    let active = true;
+    if (!activeProduct.reviewInstructions?.trim()) {
+      fetchProductById(activeProduct.id)
+        .then((full) => {
+          if (active && full.reviewInstructions) {
+            setHydratedInstructions(full.reviewInstructions);
+          }
+        })
+        .catch(() => {});
+    } else {
+      setHydratedInstructions(activeProduct.reviewInstructions);
+    }
+
+    if (effectiveQuote) {
+      setCheckoutProcessingFee(Math.max(0, effectiveQuote.quotedDealFee ?? 0));
+      return () => {
+        active = false;
+      };
+    }
+
+    if (!isCommissionDeal) {
+      setCheckoutProcessingFee(0);
+      return () => {
+        active = false;
+      };
     }
     if (typeof activeProduct.dealFee === 'number') {
       setCheckoutProcessingFee(Math.max(0, activeProduct.dealFee));
-      return;
+      return () => {
+        active = false;
+      };
     }
-    let active = true;
     fetchProductCheckoutFee(activeProduct.id)
       .then((fee) => {
         if (active) setCheckoutProcessingFee(fee);
@@ -345,9 +385,12 @@ export function BuyNowSheet({
   }, [
     isOpen,
     activeProduct?.id,
+    activeProduct?.reviewInstructions,
     activeProduct?.dealModel,
     activeProduct?.adminEarningType,
     activeProduct?.dealFee,
+    effectiveQuote?.id,
+    effectiveQuote?.quotedDealFee,
   ]);
 
   useEffect(() => {
@@ -495,14 +538,17 @@ export function BuyNowSheet({
     mediatorValid &&
     screenshotValid;
 
-  const activeDealFee =
-    (activeProduct?.dealModel ?? activeProduct?.adminEarningType) === 'COMMISSION'
+  const activeDealFee = effectiveQuote
+    ? Math.max(0, effectiveQuote.quotedDealFee ?? 0)
+    : (activeProduct?.dealModel ?? activeProduct?.adminEarningType) === 'COMMISSION'
       ? Math.max(0, activeProduct?.dealFee ?? checkoutProcessingFee)
       : 0;
 
-  const activeNetRefund = activeProduct
-    ? getCommissionRefundDisplay(activeProduct, activeDealFee).netRefund
-    : 0;
+  const activeNetRefund = effectiveQuote
+    ? Math.max(0, (effectiveQuote.quotedOfferPrice ?? 0) - activeDealFee)
+    : activeProduct
+      ? getCommissionRefundDisplay(activeProduct, activeDealFee).netRefund
+      : 0;
 
   const canSubmit = allFieldsValid && confirmed;
 
@@ -574,36 +620,17 @@ export function BuyNowSheet({
     setUploadErrorToast(null);
 
     try {
-      let uploadScreenshot: File = screenshotFile;
-      try {
-        const options = {
-          maxSizeMB: 0.5,
-          maxWidthOrHeight: 1200,
-          useWebWorker: true,
-        };
-        const compressedFile = await imageCompression(screenshotFile, options);
-        uploadScreenshot =
-          compressedFile instanceof File
-            ? compressedFile
-            : new File(
-                [compressedFile],
-                screenshotFile.name || 'screenshot.jpg',
-                {
-                  type:
-                    (compressedFile as Blob).type ||
-                    screenshotFile.type ||
-                    'image/jpeg',
-                },
-              );
-      } catch (compressionErr) {
-        console.warn(
-          'Image compression fallback to original file:',
-          compressionErr,
-        );
-      }
+      const uploadScreenshot = await compressUploadImage(screenshotFile, {
+        maxSizeMB: 0.5,
+        maxWidthOrHeight: 1200,
+        preferredMimeType: 'image/webp',
+      });
 
       const formData = new FormData();
       formData.append('productId', activeProduct.id);
+      if (effectiveQuote?.id) {
+        formData.append('priceRequestId', effectiveQuote.id);
+      }
       formData.append('orderId', cleanOrderId);
       formData.append('platformOrderId', cleanOrderId);
       if (userEmail.trim()) {
@@ -635,10 +662,13 @@ export function BuyNowSheet({
         matchedMediator?.id ?? (isSelfMediator ? session?.id : undefined);
       const currentLookupKey = `${activeProduct.id}:${mediatorName.trim()}`;
       let finalCommission =
-        isSelfMediator && typeof activeProduct.commissionAmount === 'number'
-          ? activeProduct.commissionAmount
-          : selectedMediatorCommission;
+        effectiveQuote && typeof effectiveQuote.quotedMediatorCommission === 'number'
+          ? effectiveQuote.quotedMediatorCommission
+          : isSelfMediator && typeof activeProduct.commissionAmount === 'number'
+            ? activeProduct.commissionAmount
+            : selectedMediatorCommission;
       if (
+        !effectiveQuote &&
         !(isSelfMediator && typeof activeProduct.commissionAmount === 'number') &&
         resolvedCommissionKey !== currentLookupKey
       ) {
@@ -843,16 +873,18 @@ export function BuyNowSheet({
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="sv-label font-semibold text-accent tabular-nums">
-                      {formatINR(
-                        (activeProduct.dealModel ??
-                          activeProduct.adminEarningType) === 'COMMISSION'
-                          ? activeDealFee
-                          : Math.max(
-                              0,
-                              activeProduct.actualPrice -
-                                activeProduct.offerPrice,
-                            ),
-                      )}
+                      {effectiveQuote
+                        ? `Private Price: ${formatINR(effectiveQuote.quotedOfferPrice ?? 0)}`
+                        : formatINR(
+                            (activeProduct.dealModel ??
+                              activeProduct.adminEarningType) === 'COMMISSION'
+                              ? activeDealFee
+                              : Math.max(
+                                  0,
+                                  activeProduct.actualPrice -
+                                    activeProduct.offerPrice,
+                                ),
+                          )}
                     </span>
                     <a
                       href={activeProduct.sourceUrl}
@@ -867,11 +899,16 @@ export function BuyNowSheet({
                       <Chip tone="success">
                         Your Commission:{' '}
                         {formatINR(
-                          typeof activeProduct.commissionAmount === 'number' &&
-                            mediatorName.trim().toLowerCase() ===
-                              (session?.name ?? '').trim().toLowerCase()
-                            ? activeProduct.commissionAmount
-                            : selectedMediatorCommission,
+                          effectiveQuote &&
+                            typeof effectiveQuote.quotedMediatorCommission ===
+                              'number'
+                            ? effectiveQuote.quotedMediatorCommission
+                            : typeof activeProduct.commissionAmount ===
+                                  'number' &&
+                                mediatorName.trim().toLowerCase() ===
+                                  (session?.name ?? '').trim().toLowerCase()
+                              ? activeProduct.commissionAmount
+                              : selectedMediatorCommission,
                         )}
                       </Chip>
                     )}
@@ -900,7 +937,7 @@ export function BuyNowSheet({
             </a>
 
             {/* Review / Rating Instructions Callout */}
-            {activeProduct.reviewInstructions && (
+            {(hydratedInstructions || activeProduct.reviewInstructions) && (
               <div className="sv-instructions-card">
                 <div className="flex items-center gap-2">
                   <FileText
@@ -912,7 +949,7 @@ export function BuyNowSheet({
                   </span>
                 </div>
                 <p className="sv-label text-ink m-0">
-                  {activeProduct.reviewInstructions}
+                  {hydratedInstructions || activeProduct.reviewInstructions}
                 </p>
               </div>
             )}

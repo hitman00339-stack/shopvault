@@ -6,6 +6,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import {
+  cleanupBloatedRecords,
   processAbandonedCarts,
   processMediatorTenDayReminders,
   processPendingAdminExchangeFollowups,
@@ -61,6 +62,20 @@ router.get('/abandoned-carts', async (req: Request, res: Response): Promise<void
   } catch (err) {
     console.error('Cron abandoned-carts error:', err);
     res.status(500).json({ error: 'Failed to process abandoned carts.' });
+  }
+});
+
+router.get('/cleanup', async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!isAuthorizedCron(req)) {
+      res.status(401).json({ error: 'Unauthorized cron trigger.' });
+      return;
+    }
+    const summary = await cleanupBloatedRecords();
+    res.json({ ok: true, ...summary });
+  } catch (err) {
+    console.error('Cron cleanup error:', err);
+    res.status(500).json({ error: 'Failed to run storage/DB cleanup.' });
   }
 });
 

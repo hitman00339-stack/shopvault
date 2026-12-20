@@ -10,10 +10,21 @@ import {
   List,
   MapPin,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { SourceBadge } from '../../components/shop/SourceBadge';
+import {
+  AuroraMeshBackground,
+  BentoStagger,
+  BentoTile,
+  GlassDrawer,
+  HorizontalLookbook,
+  MagneticCursor,
+  SplitTextReveal,
+} from '../../components/motion';
 import {
   BottomSheet,
   Button,
@@ -31,8 +42,10 @@ import {
   matchesProductCategory,
 } from '../../data/categories';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
-import type { OrderSubmission, Product } from '../../data/products';
+import type { OrderSubmission, PriceRequest, Product } from '../../data/products';
 import {
+  createPriceRequest,
+  fetchMyPriceRequests,
   fetchProducts,
   fetchUserOrders,
   formatINR,
@@ -95,6 +108,9 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     loadRecentProductIds(),
   );
 
+  const [fixedLimit, setFixedLimit] = useState(24);
+  const [requestLimit, setRequestLimit] = useState(24);
+
   const {
     data: products = [],
     isLoading: productsLoading,
@@ -102,13 +118,23 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     error: productsErrorObj,
     refetch: refetchProducts,
   } = useQuery({
-    queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryKey: [...queryKeys.products, 'FIXED', fixedLimit],
+    queryFn: () => fetchProducts({ pricingMode: 'FIXED', take: fixedLimit }),
+  });
+
+  const { data: requestProducts = [] } = useQuery({
+    queryKey: [...queryKeys.products, 'REQUEST', requestLimit],
+    queryFn: () => fetchProducts({ pricingMode: 'REQUEST', take: requestLimit }),
+  });
+
+  const { data: myRequests = [] } = useQuery({
+    queryKey: queryKeys.myPriceRequests,
+    queryFn: () => fetchMyPriceRequests({ take: 50 }),
   });
 
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
     queryKey: queryKeys.userOrders,
-    queryFn: fetchUserOrders,
+    queryFn: () => fetchUserOrders({ take: 100 }),
   });
 
   const loading = productsLoading || ordersLoading;
@@ -128,8 +154,19 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [buyQuote, setBuyQuote] = useState<PriceRequest | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
   const [openingProductId, setOpeningProductId] = useState<string | null>(null);
+  const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
+  const [inspectItem, setInspectItem] = useState<{
+    id: string;
+    name: string;
+    imageUrl: string;
+    category?: string;
+    sourcePlatform?: string;
+    isRequest?: boolean;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -145,13 +182,39 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   );
 
   const visibleCatalog = useMemo(
-    () => products.filter((p) => p.status !== 'paused'),
+    () =>
+      products.filter(
+        (p) => p.status !== 'paused' && p.pricingMode !== 'REQUEST',
+      ),
     [products],
   );
 
+  const visibleSpecialCatalog = useMemo(() => {
+    const q = debouncedQuery.trim().toLowerCase();
+    return requestProducts.filter((p) => {
+      if (p.status === 'paused') return false;
+      if (!matchesProductCategory(p, selectedProductCategory)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [requestProducts, selectedProductCategory, debouncedQuery]);
+
+  const myRequestByProductId = useMemo(
+    () => new Map(myRequests.map((r) => [r.productId, r])),
+    [myRequests],
+  );
+
+  const allLoadedProducts = useMemo(
+    () => [...visibleCatalog, ...requestProducts],
+    [visibleCatalog, requestProducts],
+  );
+
   const productCategories = useMemo(
-    () => extractProductCategoryPills(visibleCatalog),
-    [visibleCatalog],
+    () => extractProductCategoryPills(allLoadedProducts),
+    [allLoadedProducts],
   );
 
   const filteredProducts = useMemo(() => {
@@ -227,7 +290,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     setSavedIds(toggleSavedProductId(id));
   };
 
-  const handleBuyNow = (product: Product) => {
+  const handleBuyNow = (product: Product, quote?: PriceRequest | null) => {
     setOpeningProductId(product.id);
     setRecentIds(recordRecentProductId(product.id));
     if (onOpenBuyNow) {
@@ -236,14 +299,40 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       return;
     }
     setHasOpenedBuy(true);
+    setBuyQuote(quote ?? null);
     setBuyProduct(product);
     void loadBuyNowSheet().finally(() => {
       window.requestAnimationFrame(() => setOpeningProductId(null));
     });
   };
 
+  const handleRequestPrice = async (productId: string) => {
+    if (requestingId) return;
+    setRequestingId(productId);
+    try {
+      await createPriceRequest(productId);
+      setToast('Price request sent! Admin will share a private quote soon.');
+      void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to submit price request.',
+      );
+    } finally {
+      setRequestingId(null);
+    }
+  };
+
   const handleInspect = (product: Product) => {
     setRecentIds(recordRecentProductId(product.id));
+    setInspectItem({
+      id: product.id,
+      name: product.name,
+      imageUrl: product.imageUrl,
+      category: product.category,
+      sourcePlatform: product.sourcePlatform,
+      isRequest: product.pricingMode === 'REQUEST',
+    });
   };
 
   const hasActiveFilter = activeFilter !== 'All';
@@ -383,7 +472,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
 
   return (
     <AppShell variant="user" title="Available Deals">
-      <div className="sv-mesh-bg" aria-hidden="true" />
+      <AuroraMeshBackground className="relative">
+      <MagneticCursor />
       <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-2 sm:gap-3">
         {/* Top Row: Category Pills + Compact Search/Filter/View Controls */}
         <section
@@ -591,45 +681,61 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                   }}
                 />
               ) : viewMode === 'grid' ? (
-                <motion.div
-                  layout={!shouldReduceMotion}
-                  className="sv-product-grid"
-                >
-                  <AnimatePresence mode="popLayout">
-                    {filteredProducts.map((product) => (
-                      <motion.div
-                        key={product.id}
-                        layout={!shouldReduceMotion}
-                        initial={
-                          shouldReduceMotion
-                            ? { opacity: 0 }
-                            : { opacity: 0, y: 12, scale: 0.98 }
+                <>
+                  <motion.div
+                    layout={!shouldReduceMotion}
+                    className="sv-product-grid"
+                  >
+                    <AnimatePresence mode="popLayout">
+                      {filteredProducts.map((product) => (
+                        <motion.div
+                          key={product.id}
+                          layout={!shouldReduceMotion}
+                          initial={
+                            shouldReduceMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, y: 12, scale: 0.98 }
+                          }
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={
+                            shouldReduceMotion
+                              ? { opacity: 0 }
+                              : { opacity: 0, scale: 0.96 }
+                          }
+                          transition={{
+                            duration: 0.24,
+                            ease: [0.2, 0.8, 0.2, 1],
+                          }}
+                          className="flex"
+                        >
+                          <ProductCard
+                            product={product}
+                            saved={savedIds.includes(product.id)}
+                            isOpening={openingProductId === product.id}
+                            onToggleSave={handleToggleSave}
+                            onBuyNow={(p) => handleBuyNow(p)}
+                            onInspect={handleInspect}
+                            className="w-full"
+                          />
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </motion.div>
+                  {products.length >= fixedLimit && fixedLimit < 100 && (
+                    <div className="flex justify-center pt-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          setFixedLimit((prev) => Math.min(prev + 24, 100))
                         }
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={
-                          shouldReduceMotion
-                            ? { opacity: 0 }
-                            : { opacity: 0, scale: 0.96 }
-                        }
-                        transition={{
-                          duration: 0.24,
-                          ease: [0.2, 0.8, 0.2, 1],
-                        }}
-                        className="flex"
                       >
-                        <ProductCard
-                          product={product}
-                          saved={savedIds.includes(product.id)}
-                          isOpening={openingProductId === product.id}
-                          onToggleSave={handleToggleSave}
-                          onBuyNow={handleBuyNow}
-                          onInspect={handleInspect}
-                          className="w-full"
-                        />
-                      </motion.div>
-                    ))}
-                  </AnimatePresence>
-                </motion.div>
+                        Load More Deals
+                      </Button>
+                    </div>
+                  )}
+                </>
               ) : (
                 <>
                   <Table
@@ -743,6 +849,120 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 </>
               )}
             </section>
+
+            {/* Special Deals • Request Price Section */}
+            {visibleSpecialCatalog.length > 0 && (
+              <section
+                aria-label="Special Deals Request Price"
+                className="flex flex-col gap-3 pt-2"
+              >
+                <div className="sv-special-section-banner flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
+                      <SplitTextReveal
+                        as="h2"
+                        text="Special Deals • Request Price"
+                        className="sv-h2 text-ink m-0"
+                      />
+                    </div>
+                    <span className="sv-label text-ink-secondary">
+                      Request a private quote from Admin. Quoted offers appear only for your account.
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setQuotesDrawerOpen(true)}
+                  >
+                    My Quotes ({myRequests.length})
+                  </Button>
+                </div>
+
+                <HorizontalLookbook
+                  title="Quick Quote Picks"
+                  items={visibleSpecialCatalog.slice(0, 5).map((item) => {
+                    const req =
+                      myRequestByProductId.get(item.id) ??
+                      item.myRequest ??
+                      null;
+                    return {
+                      id: item.id,
+                      title: item.name,
+                      imageUrl: item.imageUrl,
+                      category: item.category,
+                      badgeText:
+                        req?.status === 'QUOTED'
+                          ? `Private Price: ${formatINR(req.quotedOfferPrice ?? 0)}`
+                          : 'Price on Request',
+                      actionLabel:
+                        req?.status === 'QUOTED'
+                          ? 'Accept & Buy'
+                          : req?.status === 'PENDING'
+                            ? 'Requested ✓'
+                            : 'Request This',
+                      onAction: () => {
+                        if (req?.status === 'QUOTED') {
+                          handleBuyNow(item, req);
+                        } else if (!req || req.status === 'REJECTED') {
+                          void handleRequestPrice(item.id);
+                        }
+                      },
+                    };
+                  })}
+                />
+
+                <BentoStagger className="sv-product-grid">
+                  {visibleSpecialCatalog.map((item) => {
+                    const req =
+                      myRequestByProductId.get(item.id) ??
+                      item.myRequest ??
+                      null;
+                    return (
+                      <BentoTile key={item.id} className="flex">
+                        <RequestPriceCard
+                          product={{
+                            id: item.id,
+                            name: item.name,
+                            imageUrl: item.imageUrl,
+                            category: item.category,
+                            available: item.available,
+                            status: item.status,
+                            myRequest: req,
+                          }}
+                          myRequest={req}
+                          viewerRole="user"
+                          requesting={requestingId === item.id}
+                          onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                          onAcceptAndBuy={(_prod, quote) =>
+                            handleBuyNow(item, quote)
+                          }
+                          onInspect={() => handleInspect(item)}
+                          className="w-full"
+                        />
+                      </BentoTile>
+                    );
+                  })}
+                </BentoStagger>
+
+                {requestProducts.length >= requestLimit &&
+                  requestLimit < 100 && (
+                    <div className="flex justify-center">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          setRequestLimit((prev) => Math.min(prev + 24, 100))
+                        }
+                      >
+                        Load More Special Deals
+                      </Button>
+                    </div>
+                  )}
+              </section>
+            )}
 
             {/* Saved Section at Bottom */}
             {savedProducts.length > 0 && (
@@ -903,11 +1123,137 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         </div>
       </BottomSheet>
 
+      {myRequests.length > 0 && (
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
+          data-cart-target="true"
+          onClick={() => setQuotesDrawerOpen(true)}
+          leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
+          className="sv-quote-trigger-pill rounded-full"
+        >
+          My Quotes ({myRequests.length})
+        </Button>
+      )}
+
+      <GlassDrawer
+        open={quotesDrawerOpen}
+        onClose={() => setQuotesDrawerOpen(false)}
+        title="My Private Quotes"
+        subtitle="Only visible to you"
+        progressPercent={
+          myRequests.length > 0
+            ? (myRequests.filter(
+                (r) => r.status === 'QUOTED' || r.status === 'ACCEPTED',
+              ).length /
+                myRequests.length) *
+              100
+            : 0
+        }
+      >
+        {myRequests.length === 0 ? (
+          <EmptyState
+            title="No price requests yet"
+            description="Tap Request This on any special item to receive a private quote from Admin."
+          />
+        ) : (
+          <div className="flex flex-col gap-3">
+            {myRequests.map((req) => (
+              <Card key={req.id} className="p-3 flex flex-col gap-2">
+                <div className="flex items-center gap-3">
+                  {req.product?.imageUrl && (
+                    <div className="sv-ledger-thumb shrink-0">
+                      <img
+                        src={req.product.imageUrl}
+                        alt={req.product.name ?? 'Special item'}
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="sv-label font-semibold text-ink line-clamp-2">
+                      {req.product?.name ?? 'Special Deal'}
+                    </span>
+                    <span className="sv-micro text-ink-secondary">
+                      {req.status}
+                    </span>
+                  </div>
+                </div>
+                {req.status === 'QUOTED' && (
+                  <div className="sv-private-quote-box">
+                    <span className="sv-micro text-accent">
+                      YOUR PRIVATE PRICE
+                    </span>
+                    <span className="sv-body font-bold text-ink tabular-nums">
+                      {formatINR(req.quotedOfferPrice ?? 0)}
+                    </span>
+                    {(req.quotedDealFee ?? 0) > 0 && (
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Deal Fee: {formatINR(req.quotedDealFee ?? 0)}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      fullWidth
+                      onClick={() => {
+                        setQuotesDrawerOpen(false);
+                        const match = requestProducts.find(
+                          (p) => p.id === req.productId,
+                        );
+                        if (match) {
+                          handleBuyNow(match, req);
+                        }
+                      }}
+                    >
+                      Accept &amp; Buy Now
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            ))}
+          </div>
+        )}
+      </GlassDrawer>
+
+      <BottomSheet
+        open={Boolean(inspectItem)}
+        onClose={() => setInspectItem(null)}
+        title={inspectItem ? inspectItem.name : 'Deal Preview'}
+        variant="modal"
+      >
+        {inspectItem && (
+          <motion.div
+            layoutId={`inspect-${inspectItem.id}`}
+            className="flex flex-col gap-4"
+          >
+            <img
+              src={inspectItem.imageUrl}
+              alt={inspectItem.name}
+              className="sv-sample-img"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              {inspectItem.category && (
+                <Chip tone="neutral">{inspectItem.category}</Chip>
+              )}
+              {inspectItem.isRequest && (
+                <Chip tone="info">Price on Request</Chip>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </BottomSheet>
+
       {hasOpenedBuy && (
         <Suspense fallback={null}>
           <BuyNowSheet
             product={buyProduct}
-            onClose={() => setBuyProduct(null)}
+            priceRequest={buyQuote}
+            onClose={() => {
+              setBuyProduct(null);
+              setBuyQuote(null);
+            }}
             onSubmitted={(order, message) => {
               queryClient.setQueryData<OrderSubmission[]>(
                 queryKeys.userOrders,
@@ -919,6 +1265,9 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               void queryClient.invalidateQueries({
                 queryKey: queryKeys.userOrders,
               });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myPriceRequests,
+              });
               setToast(message);
             }}
           />
@@ -926,6 +1275,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
+      </AuroraMeshBackground>
     </AppShell>
   );
 }

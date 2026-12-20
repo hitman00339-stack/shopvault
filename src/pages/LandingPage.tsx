@@ -1,16 +1,29 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ChevronRight, Lock, Moon, Sun } from 'lucide-react';
+import { ChevronRight, Lock, Moon, Sparkles, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
-import { Button, Card, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
+import { RequestPriceCard } from '../components/shop/RequestPriceCard';
+import {
+  AuroraMeshBackground,
+  BentoStagger,
+  BentoTile,
+  MagneticCursor,
+  SplitTextReveal,
+} from '../components/motion';
+import { Button, Card, Chip, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
 import type { DealCategory, Product } from '../data/products';
 import {
   extractProductCategoryPills,
   matchesProductCategory,
 } from '../data/categories';
-import { fetchProducts } from '../lib/api';
+import {
+  createPriceRequest,
+  fetchMyPriceRequests,
+  fetchProducts,
+  loadSession,
+} from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
 import { useTheme } from '../lib/theme';
@@ -38,16 +51,22 @@ const CATEGORY_PILLS: Array<{ id: CategoryTab; label: string }> = [
 ];
 
 export function LandingPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>('ALL');
   const [selectedProductCategory, setSelectedProductCategory] =
     useState<string>('All');
+  const [limit, setLimit] = useState(24);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [requestingId, setRequestingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const isLoggedIn = Boolean(getAuthToken());
+  const session = loadSession();
+  const viewerRole = session?.role === 'mediator' ? 'mediator' : ('user' as const);
 
   const {
     data: products = [],
@@ -56,9 +75,20 @@ export function LandingPage() {
     error,
     refetch,
   } = useQuery({
-    queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryKey: [...queryKeys.products, 'landing', limit],
+    queryFn: () => fetchProducts({ take: limit }),
   });
+
+  const { data: myRequests = [] } = useQuery({
+    queryKey: queryKeys.myPriceRequests,
+    queryFn: () => fetchMyPriceRequests({ take: 50 }),
+    enabled: isLoggedIn,
+  });
+
+  const requestMap = useMemo(
+    () => new Map(myRequests.map((r) => [r.productId, r])),
+    [myRequests],
+  );
 
   const errorMessage =
     error instanceof Error && error.message
@@ -70,13 +100,23 @@ export function LandingPage() {
     [products],
   );
 
+  const requestOffers = useMemo(
+    () => liveOffers.filter((p) => p.pricingMode === 'REQUEST'),
+    [liveOffers],
+  );
+
+  const fixedLiveOffers = useMemo(
+    () => liveOffers.filter((p) => p.pricingMode !== 'REQUEST'),
+    [liveOffers],
+  );
+
   const productCategories = useMemo(
     () => extractProductCategoryPills(liveOffers),
     [liveOffers],
   );
 
   const filteredOffers = useMemo(() => {
-    return liveOffers.filter((p) => {
+    return fixedLiveOffers.filter((p) => {
       if (
         selectedCategory !== 'ALL' &&
         (p.dealCategory ?? 'STANDARD') !== selectedCategory
@@ -85,11 +125,31 @@ export function LandingPage() {
       }
       return matchesProductCategory(p, selectedProductCategory);
     });
-  }, [liveOffers, selectedCategory, selectedProductCategory]);
+  }, [fixedLiveOffers, selectedCategory, selectedProductCategory]);
+
+  const handleRequestPrice = async (productId: string) => {
+    if (!isLoggedIn) {
+      navigate('/login');
+      return;
+    }
+    if (requestingId) return;
+    setRequestingId(productId);
+    try {
+      await createPriceRequest(productId);
+      setToast('Private price request sent to Admin.');
+      void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to request private price.',
+      );
+    } finally {
+      setRequestingId(null);
+    }
+  };
 
   return (
-    <div className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
-      <div className="sv-mesh-bg" aria-hidden="true" />
+    <AuroraMeshBackground className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
+      <MagneticCursor />
       <header className="sv-glass sticky top-0 z-20 border-b border-line">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4">
           <Link
@@ -342,6 +402,77 @@ export function LandingPage() {
               </AnimatePresence>
             </motion.div>
           )}
+
+          {!loading && requestOffers.length > 0 && (
+            <section
+              aria-label="Special Deals — Request Price"
+              className="flex flex-col gap-3 pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
+                    <SplitTextReveal
+                      as="h2"
+                      text="Special Deals • Request Price"
+                      className="sv-h2 text-ink m-0"
+                    />
+                  </div>
+                  <span className="sv-label text-ink-secondary">
+                    Request a private custom quote directly from Admin.
+                  </span>
+                </div>
+                <Chip tone="neutral">{requestOffers.length} drops</Chip>
+              </div>
+              <BentoStagger className="sv-product-grid">
+                {requestOffers.map((product) => {
+                  const req = isLoggedIn
+                    ? requestMap.get(product.id) ?? product.myRequest ?? null
+                    : null;
+                  return (
+                    <BentoTile key={product.id} className="flex">
+                      <RequestPriceCard
+                        product={{
+                          id: product.id,
+                          name: product.name,
+                          imageUrl: product.imageUrl,
+                          category: product.category,
+                          available: product.available,
+                          status: product.status,
+                          myRequest: req,
+                        }}
+                        myRequest={req}
+                        viewerRole={viewerRole}
+                        requesting={requestingId === product.id}
+                        onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                        onAcceptAndBuy={(_prod, quote) => {
+                          setHasOpenedBuy(true);
+                          setBuyProduct({
+                            ...product,
+                            myRequest: quote,
+                          });
+                        }}
+                        className="w-full"
+                      />
+                    </BentoTile>
+                  );
+                })}
+              </BentoStagger>
+            </section>
+          )}
+
+          {!loading && products.length >= limit && limit < 100 && (
+            <div className="flex justify-center pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
+              >
+                Load More Deals
+              </Button>
+            </div>
+          )}
         </section>
       </main>
 
@@ -349,6 +480,7 @@ export function LandingPage() {
         <Suspense fallback={null}>
           <BuyNowSheet
             product={buyProduct}
+            priceRequest={buyProduct?.myRequest ?? null}
             onClose={() => setBuyProduct(null)}
             onSubmitted={(_order, message) => setToast(message)}
           />
@@ -356,6 +488,6 @@ export function LandingPage() {
       )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
-    </div>
+    </AuroraMeshBackground>
   );
 }

@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell, type PortalVariant } from '../../components/layout/AppShell';
+import { compressUploadImage } from '../../lib/imageCompression';
 import {
   BottomSheet,
   Button,
@@ -107,7 +108,14 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
       formData.append('subject', subject.trim());
       formData.append('description', description.trim());
       if (attachmentFile) {
-        formData.append('attachment', attachmentFile);
+        const uploadFile = attachmentFile.type.startsWith('image/')
+          ? await compressUploadImage(attachmentFile, {
+              maxSizeMB: 0.5,
+              maxWidthOrHeight: 1200,
+              preferredMimeType: 'image/webp',
+            })
+          : attachmentFile;
+        formData.append('attachment', uploadFile, uploadFile.name);
       }
       const created = await createSupportTicket(formData);
       setTickets((prev) => [created, ...prev]);
@@ -250,7 +258,9 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
           </div>
 
           <div className="flex flex-col gap-2">
-            <span className="sv-label text-ink">Attachment (Optional, max 5MB)</span>
+            <span className="sv-label text-ink">
+              Attachment (Optional, images auto-compressed &le; 2MB)
+            </span>
             <input
               ref={fileInputRef}
               type="file"

@@ -50,6 +50,7 @@ import {
   deriveEscrowOrderState,
   fetchAbandonedCarts,
   fetchAdminOverdueReviews,
+  fetchAdminPriceRequests,
   fetchAllOrders,
   fetchAllUsers,
   fetchBrands,
@@ -63,6 +64,7 @@ import {
   updateOrderTriplePayoutStatus,
   type AbandonedCartRecord,
 } from '../../lib/api';
+import { AdminPriceRequestsSection } from '../../components/admin/AdminPriceRequestsSection';
 import { useDebounce } from '../../lib/useDebounce';
 import {
   calculateOrderFinances,
@@ -80,6 +82,7 @@ const ExportSheet = lazy(() =>
 
 type AdminTab =
   | 'Overview'
+  | 'Price Requests'
   | 'Reviews to Approve'
   | 'Overdue Reviews'
   | 'All Done'
@@ -91,6 +94,7 @@ type AdminTab =
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
+  'Price Requests',
   'Reviews to Approve',
   'Overdue Reviews',
   'All Done',
@@ -126,6 +130,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 
 function resolveTabFromQueryParam(rawParam: string | null): AdminTab | null {
   const norm = (rawParam ?? '').trim().toLowerCase();
+  if (norm === 'requests' || norm === 'price-requests') return 'Price Requests';
   if (norm === 'reviews') return 'Reviews to Approve';
   if (norm === 'overdue' || norm === 'overdue-reviews') return 'Overdue Reviews';
   if (norm === 'all-done' || norm === 'alldone') return 'All Done';
@@ -254,7 +259,12 @@ export function DashboardPage() {
     error: productsErrorObj,
   } = useQuery({
     queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryFn: () => fetchProducts({ take: 100 }),
+  });
+
+  const { data: pendingPriceRequests = [] } = useQuery({
+    queryKey: queryKeys.adminPriceRequests('PENDING'),
+    queryFn: () => fetchAdminPriceRequests({ status: 'PENDING', take: 100 }),
   });
 
   const {
@@ -264,7 +274,7 @@ export function DashboardPage() {
     error: ordersErrorObj,
   } = useQuery({
     queryKey: queryKeys.adminOrders,
-    queryFn: () => fetchAllOrders(),
+    queryFn: () => fetchAllOrders({ take: 100 }),
   });
 
   const {
@@ -1914,13 +1924,15 @@ export function DashboardPage() {
             {ADMIN_TABS.map((tab) => {
               const selected = activeTab === tab;
               const tabBadgeCount =
-                tab === 'Reviews to Approve'
-                  ? pendingReviews.length
-                  : tab === 'Overdue Reviews'
-                    ? allOverdueOrders.length
-                    : tab === 'All Done'
-                      ? completedCountBadge
-                      : 0;
+                tab === 'Price Requests'
+                  ? pendingPriceRequests.length
+                  : tab === 'Reviews to Approve'
+                    ? pendingReviews.length
+                    : tab === 'Overdue Reviews'
+                      ? allOverdueOrders.length
+                      : tab === 'All Done'
+                        ? completedCountBadge
+                        : 0;
               return (
                 <button
                   key={tab}
@@ -3646,6 +3658,15 @@ export function DashboardPage() {
               </>
             )}
           </section>
+        )}
+
+        {!loading && activeTab === 'Price Requests' && (
+          <AdminPriceRequestsSection
+            onNotify={(message, tone = 'success') => {
+              setToastTone(tone);
+              setToast(message);
+            }}
+          />
         )}
       </div>
 

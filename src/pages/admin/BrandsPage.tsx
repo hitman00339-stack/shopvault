@@ -46,8 +46,8 @@ export function BrandsPage() {
     let active = true;
     Promise.all([
       fetchBrands().catch(() => []),
-      fetchProducts().catch(() => []),
-      fetchAllOrders().catch(() => []),
+      fetchProducts({ take: 100 }).catch(() => []),
+      fetchAllOrders({ take: 100 }).catch(() => []),
     ]).then(([b, p, o]) => {
       if (!active) return;
       setBrands(b);

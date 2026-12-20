@@ -4,6 +4,35 @@ export type ProductDealType = 'review' | 'rating' | 'both';
 export type DealCategory = 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
 export type DealModel = 'MARGIN' | 'COMMISSION';
 export type AdminEarningType = DealModel;
+export type PricingMode = 'FIXED' | 'REQUEST';
+export type PriceRequestStatus = 'PENDING' | 'QUOTED' | 'ACCEPTED' | 'REJECTED';
+
+export interface PriceRequest {
+  id: string;
+  productId: string;
+  requesterId: string;
+  requesterRole: 'USER' | 'MEDIATOR' | string;
+  status: PriceRequestStatus;
+  quotedMrp?: number | null;
+  quotedOfferPrice?: number | null;
+  quotedDealFee?: number | null;
+  quotedSellerCommission?: number | null;
+  quotedMediatorCommission?: number | null;
+  adminNote?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  product?: Partial<Product> & {
+    brandName?: string;
+    brandId?: string;
+  };
+  requester?: {
+    id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    role: string;
+  };
+}
 
 export interface Brand {
   id: string;
@@ -30,6 +59,8 @@ export interface Product {
   available: number;
   actualPrice: number;
   offerPrice: number;
+  pricingMode?: PricingMode;
+  myRequest?: PriceRequest | null;
   status: ProductStatus;
   isVisible?: boolean;
   dealEndsAt?: string | null;
@@ -111,6 +142,10 @@ export interface OrderSubmission {
   finalReviewScreenshotUrl?: string;
   reviewSubmittedAt?: string;
   reviewApprovalStatus?: ReviewApprovalStatus;
+  priceRequestId?: string;
+  quotedMrp?: number;
+  quotedOfferPrice?: number;
+  quotedSellerCommission?: number;
   daysOverdue?: number;
   tenDayDeadlineAt?: string;
   user?: {
@@ -383,4 +418,33 @@ export function createSeedOrders(): OrderSubmission[] {
         'Zero lag in Apple Notes and sturdy magnetic attachment on iPad Air.',
     },
   ];
+}
+
+export function withQuotedOrderPricing(
+  order: Pick<
+    OrderSubmission,
+    | 'quotedOfferPrice'
+    | 'quotedMrp'
+    | 'quotedSellerCommission'
+    | 'dealFee'
+    | 'orderAmount'
+    | 'offerPrice'
+  >,
+  product?: Partial<Product> | null,
+): Partial<Product> | undefined {
+  if (typeof order.quotedOfferPrice === 'number') {
+    return {
+      ...(product ?? {}),
+      offerPrice: order.quotedOfferPrice,
+      actualPrice: order.quotedMrp ?? product?.actualPrice ?? order.orderAmount,
+      dealFee: order.dealFee ?? product?.dealFee ?? 0,
+      sellerCommission:
+        typeof order.quotedSellerCommission === 'number'
+          ? order.quotedSellerCommission
+          : product?.sellerCommission,
+    };
+  }
+  if (product) return product;
+  if (order.offerPrice !== undefined) return { offerPrice: order.offerPrice };
+  return undefined;
 }

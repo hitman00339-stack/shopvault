@@ -33,6 +33,7 @@ model User {
   notifications       Notification[]
   mediatorCommissions ProductMediatorCommission[]
   abandonedCarts      AbandonedCart[]
+  priceRequests       PriceRequest[]
 }
 
 model Brand {
@@ -52,8 +53,9 @@ model Product {
   sourcePlatform     String
   sourceUrl          String
   available          Int      @default(0)
-  actualPrice        Float
-  offerPrice         Float
+  actualPrice        Float    @default(0)
+  offerPrice         Float    @default(0)
+  pricingMode        String   @default("FIXED")
   status             String   @default("active")
   isVisible          Boolean  @default(true)
   dealEndsAt         DateTime?
@@ -74,11 +76,13 @@ model Product {
   orders              Order[]
   mediatorCommissions ProductMediatorCommission[]
   abandonedCarts      AbandonedCart[]
+  priceRequests       PriceRequest[]
 
   @@index([brandId])
   @@index([dealCategory])
   @@index([category])
   @@index([isVisible])
+  @@index([pricingMode])
 }
 
 model Order {
@@ -124,6 +128,10 @@ model Order {
   pendingAdminCall         Boolean   @default(false)
   adminNotifiedAt          DateTime?
   mediatorReminderSentAt   DateTime?
+  priceRequestId           String?
+  priceRequest             PriceRequest? @relation(fields: [priceRequestId], references: [id], onDelete: SetNull)
+  quotedMrp                Float?
+  quotedOfferPrice         Float?
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 
@@ -133,6 +141,8 @@ model Order {
   @@index([status])
   @@index([adminVerificationStatus])
   @@index([orderDate])
+  @@index([createdAt])
+  @@index([priceRequestId])
 }
 
 model SupportTicket {
@@ -156,6 +166,9 @@ model Notification {
   type      String   @default("INFO")
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([createdAt])
 }
 
 model ProductMediatorCommission {
@@ -187,6 +200,7 @@ model AbandonedCart {
   @@index([userId])
   @@index([productId])
   @@index([isCalled, isConverted, createdAt])
+  @@index([createdAt])
 }
 
 model SharedLedger {
@@ -194,6 +208,8 @@ model SharedLedger {
   filters      Json
   snapshotData Json?
   createdAt    DateTime @default(now())
+
+  @@index([createdAt])
 }
 
 model SharedMediatorView {
@@ -202,4 +218,39 @@ model SharedMediatorView {
   createdAt  DateTime @default(now())
 
   @@index([mediatorId])
+  @@index([createdAt])
+}
+
+model PriceRequest {
+  id                       String   @id @default(uuid())
+  productId                String
+  product                  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  requesterId              String
+  requester                User     @relation(fields: [requesterId], references: [id], onDelete: Cascade)
+  requesterRole            String
+  status                   String   @default("PENDING")
+  quotedMrp                Float?
+  quotedOfferPrice         Float?
+  quotedDealFee            Float?
+  quotedSellerCommission   Float?
+  quotedMediatorCommission Float?
+  adminNote                String?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+  orders                   Order[]
+
+  @@unique([productId, requesterId])
+  @@index([status])
+  @@index([requesterId])
+  @@index([productId])
+  @@index([createdAt])
+}
+
+model SharedSpecialCatalog {
+  id         String   @id @default(uuid())
+  title      String   @default("Special Catalog")
+  productIds Json
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
 }

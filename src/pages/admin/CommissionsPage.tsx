@@ -65,7 +65,7 @@ export function CommissionsPage() {
     error: productsErrorObj,
   } = useQuery({
     queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryFn: () => fetchProducts({ take: 100 }),
   });
 
   const {

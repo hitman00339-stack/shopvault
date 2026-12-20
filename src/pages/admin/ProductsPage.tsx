@@ -7,6 +7,7 @@ import {
   Pause,
   Play,
   Plus,
+  Share2,
   Tag,
   Trash2,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import {
 } from '../../components/ui';
 import type { Product, ProductStatus } from '../../data/products';
 import {
+  createSharedSpecialCatalog,
   deleteProduct,
   fetchProducts,
   formatINR,
@@ -83,6 +85,8 @@ export function ProductsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [products, setProducts] = useState<Product[]>([]);
+  const [limit, setLimit] = useState(24);
+  const [sharingSpecial, setSharingSpecial] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ProductFilter>('All');
   const [mobileMenuProduct, setMobileMenuProduct] = useState<Product | null>(
@@ -96,7 +100,7 @@ export function ProductsPage() {
 
   useEffect(() => {
     let active = true;
-    fetchProducts()
+    fetchProducts({ take: limit })
       .then((list) => {
         if (active) setProducts(list);
       })
@@ -104,7 +108,37 @@ export function ProductsPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [limit]);
+
+  const handleShareSpecialCatalog = async () => {
+    if (sharingSpecial) return;
+    setSharingSpecial(true);
+    try {
+      const created = await createSharedSpecialCatalog();
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const origin = isLocal
+        ? window.location.origin
+        : 'https://shopvault-two.vercel.app';
+      const url = `${origin}/shared/special/${created.shareId}`;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setToast(`Special catalog link (${created.count} items) copied!`);
+      } else {
+        setToast(`Special catalog link: ${url}`);
+      }
+    } catch (err) {
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to create special catalog link.',
+      );
+    } finally {
+      setSharingSpecial(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -213,23 +247,29 @@ export function ProductsPage() {
       key: 'mrp',
       header: 'MRP',
       align: 'right',
-      render: (row) => (
-        <span className="sv-label text-ink-tertiary line-through">
-          {formatINR(row.actualPrice)}
-        </span>
-      ),
+      render: (row) =>
+        row.pricingMode === 'REQUEST' ? (
+          <Chip tone="info">Private Quote</Chip>
+        ) : (
+          <span className="sv-label text-ink-tertiary line-through">
+            {formatINR(row.actualPrice)}
+          </span>
+        ),
     },
     {
       key: 'offer',
       header: 'Offer / Deal Fee',
       align: 'right',
-      render: (row) => (
-        <span className="sv-body font-semibold text-accent tabular-nums">
-          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-            ? formatINR(Math.max(0, row.dealFee || 0))
-            : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
-        </span>
-      ),
+      render: (row) =>
+        row.pricingMode === 'REQUEST' ? (
+          <Chip tone="neutral">Price on Request</Chip>
+        ) : (
+          <span className="sv-body font-semibold text-accent tabular-nums">
+            {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+              ? formatINR(Math.max(0, row.dealFee || 0))
+              : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
+          </span>
+        ),
     },
     {
       key: 'visibility',
@@ -318,6 +358,14 @@ export function ProductsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              variant="secondary"
+              loading={sharingSpecial}
+              leftIcon={<Share2 className="w-4 h-4" />}
+              onClick={() => void handleShareSpecialCatalog()}
+            >
+              Share Special Catalog
+            </Button>
             <Button
               variant="secondary"
               leftIcon={<Tag className="w-4 h-4" />}
@@ -422,14 +470,20 @@ export function ProductsPage() {
                   </div>
 
                   <div className="flex items-baseline gap-2">
-                    <span className="sv-h2 text-accent font-semibold tabular-nums">
-                      {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-                        ? formatINR(Math.max(0, row.dealFee || 0))
-                        : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
-                    </span>
-                    <span className="sv-label text-ink-tertiary line-through tabular-nums">
-                      {formatINR(row.actualPrice)}
-                    </span>
+                    {row.pricingMode === 'REQUEST' ? (
+                      <Chip tone="info">Price on Request</Chip>
+                    ) : (
+                      <>
+                        <span className="sv-h2 text-accent font-semibold tabular-nums">
+                          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+                            ? formatINR(Math.max(0, row.dealFee || 0))
+                            : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
+                        </span>
+                        <span className="sv-label text-ink-tertiary line-through tabular-nums">
+                          {formatINR(row.actualPrice)}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
@@ -469,6 +523,17 @@ export function ProductsPage() {
                 </Card>
               ))}
             </div>
+            {products.length >= limit && limit < 100 && (
+              <div className="flex justify-center pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
+                >
+                  Load More Products
+                </Button>
+              </div>
+            )}
           </>
         )}
       </div>

@@ -61,8 +61,8 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
     let active = true;
     Promise.all([
       fetchBrands().catch(() => []),
-      fetchProducts().catch(() => []),
-      fetchAllOrders().catch(() => []),
+      fetchProducts({ take: 100 }).catch(() => []),
+      fetchAllOrders({ take: 100 }).catch(() => []),
       fetchMediators().catch(() => []),
     ]).then(([b, p, o, m]) => {
       if (!active) return;

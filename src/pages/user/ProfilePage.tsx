@@ -55,7 +55,9 @@ export function ProfilePage({ variant = 'user' }: ProfilePageProps) {
     });
 
     const loadOrderCount =
-      variant === 'mediator' ? fetchMediatorOrders() : fetchUserOrders();
+      variant === 'mediator'
+        ? fetchMediatorOrders({ take: 100 })
+        : fetchUserOrders({ take: 100 });
     loadOrderCount
       .then((list) => {
         if (active) setOrdersCount(list.length);

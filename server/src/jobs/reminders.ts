@@ -3,6 +3,7 @@ import {
   sendAdminExchangeOrderEmail,
   sendMediatorReviewReminderEmail,
 } from '../utils/mailer';
+import { cleanupOldSupabaseUploads } from '../utils/supabaseStorage';
 import {
   buildMediatorReminderHindiMessage,
   getShortProductName,
@@ -345,12 +346,120 @@ export async function processAbandonedCarts(): Promise<{
   };
 }
 
+export interface CleanupResult {
+  abandonedCartsDeleted: number;
+  notificationsDeleted: number;
+  sharedLedgersDeleted: number;
+  sharedMediatorViewsDeleted: number;
+  sharedSpecialCatalogsDeleted: number;
+  orphanStorageFilesRemoved: number;
+}
+
+export async function cleanupBloatedRecords(): Promise<CleanupResult> {
+  const now = Date.now();
+  const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
+  const thirtyDaysAgo = new Date(now - 30 * 24 * 60 * 60 * 1000);
+  const sixtyDaysAgo = new Date(now - 60 * 24 * 60 * 60 * 1000);
+
+  const [
+    abandonedRes,
+    notifRes,
+    sharedLedgerRes,
+    sharedMediatorRes,
+    sharedSpecialRes,
+  ] = await Promise.all([
+    prisma.abandonedCart.deleteMany({
+      where: {
+        OR: [
+          { createdAt: { lt: thirtyDaysAgo } },
+          {
+            createdAt: { lt: sevenDaysAgo },
+            OR: [{ isCalled: true }, { isConverted: true }],
+          },
+        ],
+      },
+    }),
+    prisma.notification.deleteMany({
+      where: {
+        isRead: true,
+        createdAt: { lt: thirtyDaysAgo },
+      },
+    }),
+    prisma.sharedLedger.deleteMany({
+      where: { createdAt: { lt: sixtyDaysAgo } },
+    }),
+    prisma.sharedMediatorView.deleteMany({
+      where: { createdAt: { lt: sixtyDaysAgo } },
+    }),
+    prisma.sharedSpecialCatalog.deleteMany({
+      where: { createdAt: { lt: sixtyDaysAgo } },
+    }),
+  ]);
+
+  let orphanStorageFilesRemoved = 0;
+  try {
+    const [prodImgs, orderImgs, supportImgs] = await Promise.all([
+      prisma.product.findMany({ select: { imageUrl: true }, take: 2000 }),
+      prisma.order.findMany({
+        select: { screenshotUrl: true, finalReviewScreenshotUrl: true },
+        take: 5000,
+      }),
+      prisma.supportTicket.findMany({
+        where: { attachmentUrl: { not: null } },
+        select: { attachmentUrl: true },
+        take: 2000,
+      }),
+    ]);
+
+    const referencedUrls = new Set<string>();
+    for (const p of prodImgs) {
+      if (p.imageUrl && !p.imageUrl.startsWith('data:')) {
+        referencedUrls.add(p.imageUrl);
+      }
+    }
+    for (const o of orderImgs) {
+      if (o.screenshotUrl) referencedUrls.add(o.screenshotUrl);
+      if (o.finalReviewScreenshotUrl) {
+        referencedUrls.add(o.finalReviewScreenshotUrl);
+      }
+    }
+    for (const t of supportImgs) {
+      if (t.attachmentUrl) referencedUrls.add(t.attachmentUrl);
+    }
+
+    orphanStorageFilesRemoved = await cleanupOldSupabaseUploads(
+      60,
+      referencedUrls,
+    );
+  } catch (err) {
+    console.warn('Orphan storage cleanup warning:', err);
+  }
+
+  return {
+    abandonedCartsDeleted: abandonedRes.count,
+    notificationsDeleted: notifRes.count,
+    sharedLedgersDeleted: sharedLedgerRes.count,
+    sharedMediatorViewsDeleted: sharedMediatorRes.count,
+    sharedSpecialCatalogsDeleted: sharedSpecialRes.count,
+    orphanStorageFilesRemoved,
+  };
+}
+
+let lastCleanupRunAt = 0;
+const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
 export async function runScheduledReminders(): Promise<void> {
   await Promise.allSettled([
     processPendingAdminExchangeFollowups(),
     processMediatorTenDayReminders(),
     processAbandonedCarts(),
   ]);
+  if (Date.now() - lastCleanupRunAt >= CLEANUP_INTERVAL_MS) {
+    lastCleanupRunAt = Date.now();
+    await cleanupBloatedRecords().catch((err) => {
+      console.warn('Scheduled DB/storage cleanup warning:', err);
+    });
+  }
 }
 
 let schedulerHandle: NodeJS.Timeout | null = null;

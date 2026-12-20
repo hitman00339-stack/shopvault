@@ -15,6 +15,7 @@ import notificationsRouter from './routes/notifications';
 import commissionsRouter from './routes/commissions';
 import cronRouter from './routes/cron';
 import publicRouter from './routes/public';
+import { adminRouter, requestsRouter } from './routes/requests';
 import { ensureAdminExists } from './seed';
 import { startReminderScheduler } from './jobs/reminders';
 
@@ -65,6 +66,8 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/commissions', commissionsRouter);
 app.use('/api/cron', cronRouter);
 app.use('/api/public', publicRouter);
+app.use('/api/requests', requestsRouter);
+app.use('/api/admin', adminRouter);
 
 // Catch-all 404 handler (before global error handler)
 app.use((req, res) => {

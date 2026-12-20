@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import jwt from 'jsonwebtoken';
+import multer from 'multer';
 import { prisma } from '../prisma';
 import {
   authenticate,
@@ -8,34 +9,49 @@ import {
   type AuthPayload,
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
+import { parsePaginationParams } from '../utils/pagination';
+import {
+  MAX_STORAGE_UPLOAD_BYTES,
+  uploadImageToSupabase,
+} from '../utils/supabaseStorage';
+import {
+  serializePriceRequestForCaller,
+  type PriceRequestRecord,
+} from './requests';
 
 const router = Router();
 
-function isAdminRequest(req: Request): boolean {
+const productImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_STORAGE_UPLOAD_BYTES },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only image uploads are allowed.'));
+    }
+  },
+});
+
+function getOptionalAuthPayload(req: Request): AuthPayload | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return false;
+  if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
-  if (!token) return false;
+  if (!token) return null;
   try {
     const secret = process.env.JWT_SECRET || 'shapvault-super-secret-key';
     const decoded = jwt.verify(token, secret) as AuthPayload;
-    return decoded.role?.toLowerCase() === 'admin';
+    return {
+      ...decoded,
+      role: decoded.role.toLowerCase() as 'user' | 'mediator' | 'admin',
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
-const MAX_PRODUCT_IMAGE_BYTES = 3 * 1024 * 1024;
-
-function isImageDataUriTooLarge(url?: string): boolean {
-  if (!url) return false;
-  const trimmed = url.trim();
-  if (!trimmed.startsWith('data:')) return false;
-  const commaIdx = trimmed.indexOf(',');
-  if (commaIdx === -1) return false;
-  const base64Body = trimmed.slice(commaIdx + 1);
-  const estimatedBytes = Math.ceil((base64Body.length * 3) / 4);
-  return estimatedBytes > MAX_PRODUCT_IMAGE_BYTES;
+function isBase64DataUrl(url?: string | null): boolean {
+  return typeof url === 'string' && url.trim().toLowerCase().startsWith('data:');
 }
 
 function parseDealEndsAt(raw: unknown): Date | null {
@@ -48,19 +64,19 @@ function parseDealEndsAt(raw: unknown): Date | null {
 const PUBLIC_LIST_PRODUCT_SELECT = {
   id: true,
   name: true,
+  imageUrl: true,
   sourcePlatform: true,
   sourceUrl: true,
   available: true,
   actualPrice: true,
   offerPrice: true,
+  pricingMode: true,
   status: true,
   isVisible: true,
   dealEndsAt: true,
-  brandId: true,
   dealType: true,
   dealCategory: true,
   category: true,
-  reviewInstructions: true,
   dealModel: true,
   dealFee: true,
   adminEarningType: true,
@@ -70,21 +86,20 @@ const PUBLIC_LIST_PRODUCT_SELECT = {
 
 const ADMIN_LIST_PRODUCT_SELECT = {
   ...PUBLIC_LIST_PRODUCT_SELECT,
+  brandId: true,
+  reviewInstructions: true,
   sellerCommission: true,
   sellerDealAmount: true,
   adminProfit: true,
 } as const;
 
-const PUBLIC_PRODUCT_SELECT = {
+const PUBLIC_DETAIL_PRODUCT_SELECT = {
   ...PUBLIC_LIST_PRODUCT_SELECT,
-  imageUrl: true,
+  reviewInstructions: true,
 } as const;
 
-const ADMIN_PRODUCT_SELECT = {
-  ...PUBLIC_PRODUCT_SELECT,
-  sellerCommission: true,
-  sellerDealAmount: true,
-  adminProfit: true,
+const ADMIN_DETAIL_PRODUCT_SELECT = {
+  ...ADMIN_LIST_PRODUCT_SELECT,
 } as const;
 
 function resolvePublicImagePath(
@@ -95,36 +110,48 @@ function resolvePublicImagePath(
   return resolveProductImageUrl(id, imageUrl, updatedAt);
 }
 
+type SerializableProduct = {
+  id: string;
+  name: string;
+  imageUrl?: string;
+  sourcePlatform: string;
+  sourceUrl: string;
+  available: number;
+  actualPrice: number;
+  offerPrice: number;
+  pricingMode?: string;
+  status: string;
+  isVisible: boolean;
+  dealEndsAt: Date | null;
+  brandId?: string;
+  dealType: string;
+  dealCategory: string;
+  category?: string;
+  reviewInstructions?: string;
+  dealModel: string;
+  sellerCommission?: number;
+  sellerDealAmount?: number;
+  dealFee: number;
+  adminProfit?: number;
+  adminEarningType: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
 function serializeProduct(
-  p: {
-    id: string;
-    name: string;
-    imageUrl?: string;
-    sourcePlatform: string;
-    sourceUrl: string;
-    available: number;
-    actualPrice: number;
-    offerPrice: number;
-    status: string;
-    isVisible: boolean;
-    dealEndsAt: Date | null;
-    brandId: string;
-    dealType: string;
-    dealCategory: string;
-    category?: string;
-    reviewInstructions: string;
-    dealModel: string;
-    sellerCommission?: number;
-    sellerDealAmount?: number;
-    dealFee: number;
-    adminProfit?: number;
-    adminEarningType: string;
-    createdAt: Date;
-    updatedAt: Date;
-  },
+  p: SerializableProduct,
   isAdmin: boolean,
-  mediatorCommission?: number,
+  options?: {
+    mediatorCommission?: number;
+    myRequest?: ReturnType<typeof serializePriceRequestForCaller> | null;
+  },
 ) {
+  const pricingMode =
+    (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST'
+      ? 'REQUEST'
+      : 'FIXED';
+  const isRequestOnly = pricingMode === 'REQUEST';
+
   const base = {
     id: p.id,
     name: p.name,
@@ -132,33 +159,45 @@ function serializeProduct(
     sourcePlatform: p.sourcePlatform,
     sourceUrl: p.sourceUrl,
     available: p.available,
-    actualPrice: p.actualPrice,
-    offerPrice: p.offerPrice,
+    pricingMode,
+    actualPrice: !isAdmin && isRequestOnly ? null : p.actualPrice,
+    offerPrice: !isAdmin && isRequestOnly ? null : p.offerPrice,
     status:
       p.status.toLowerCase() === 'sold_out' || p.available <= 0
         ? 'sold_out'
         : p.status,
     isVisible: Boolean(p.isVisible),
     dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
-    brandId: p.brandId,
     dealType: p.dealType,
     dealCategory: p.dealCategory || 'STANDARD',
     category: (p.category ?? '').trim() || 'Electronics',
-    reviewInstructions: p.reviewInstructions,
+    ...(typeof p.reviewInstructions === 'string'
+      ? { reviewInstructions: p.reviewInstructions }
+      : {}),
     dealModel: p.dealModel,
-    dealFee: p.dealModel === 'COMMISSION' ? Math.max(0, p.dealFee ?? 0) : 0,
+    dealFee:
+      !isAdmin && isRequestOnly
+        ? null
+        : p.dealModel === 'COMMISSION'
+          ? Math.max(0, p.dealFee ?? 0)
+          : 0,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
 
   if (!isAdmin) {
-    const publicProduct = {
+    const publicProduct: Record<string, unknown> = {
       ...base,
-      ...(typeof mediatorCommission === 'number'
-        ? { commissionAmount: mediatorCommission }
+      ...(typeof options?.mediatorCommission === 'number'
+        ? { commissionAmount: options.mediatorCommission }
         : {}),
-    } as Record<string, unknown>;
+      ...(options?.myRequest !== undefined
+        ? { myRequest: options.myRequest }
+        : {}),
+    };
+    delete publicProduct.brand;
+    delete publicProduct.brandId;
     delete publicProduct.adminProfit;
     delete publicProduct.sellerCommission;
     delete publicProduct.sellerDealAmount;
@@ -167,21 +206,124 @@ function serializeProduct(
 
   return {
     ...base,
+    brandId: p.brandId ?? '',
     sellerCommission: p.sellerCommission ?? 0,
     sellerDealAmount: p.sellerDealAmount ?? 0,
     adminProfit: p.adminProfit ?? 0,
   };
 }
 
+async function loadCallerRequestsMap(
+  caller: AuthPayload | null,
+  productIds: string[],
+): Promise<Map<string, ReturnType<typeof serializePriceRequestForCaller>>> {
+  const map = new Map<
+    string,
+    ReturnType<typeof serializePriceRequestForCaller>
+  >();
+  if (!caller || caller.role === 'admin' || productIds.length === 0) {
+    return map;
+  }
+  const rows = await prisma.priceRequest.findMany({
+    where: {
+      requesterId: caller.userId,
+      productId: { in: productIds },
+    },
+  });
+  const viewerRole = caller.role === 'mediator' ? 'mediator' : 'user';
+  for (const r of rows) {
+    map.set(
+      r.productId,
+      serializePriceRequestForCaller(
+        r as unknown as PriceRequestRecord,
+        viewerRole,
+      ),
+    );
+  }
+  return map;
+}
+
+router.post(
+  '/upload-image',
+  authenticate,
+  requireRole('admin'),
+  productImageUpload.single('image'),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Product image file is required.' });
+        return;
+      }
+      const imageUrl = await uploadImageToSupabase(req.file, 'products');
+      res.status(201).json({ imageUrl });
+    } catch (err) {
+      const status =
+        typeof err === 'object' &&
+        err !== null &&
+        'status' in err &&
+        typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 500;
+      console.error('Upload product image error:', err);
+      res.status(status).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to upload product image.',
+      });
+    }
+  },
+);
+
 router.get('/', async (req, res: Response): Promise<void> => {
   try {
-    const isAdmin = isAdminRequest(req);
+    const caller = getOptionalAuthPayload(req);
+    const isAdmin = caller?.role === 'admin';
+    const { take, skip } = parsePaginationParams(
+      req.query as Record<string, unknown>,
+      24,
+      100,
+    );
+    const rawPricingMode =
+      typeof req.query.pricingMode === 'string'
+        ? req.query.pricingMode.trim().toUpperCase()
+        : '';
+    const rawCategory =
+      typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+    const where: Record<string, unknown> = {
+      ...(isAdmin ? {} : { isVisible: true }),
+      ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
+        ? { pricingMode: rawPricingMode }
+        : {}),
+      ...(rawCategory && rawCategory.toLowerCase() !== 'all'
+        ? { category: { equals: rawCategory, mode: 'insensitive' } }
+        : {}),
+    };
+
     const products = await prisma.product.findMany({
-      where: isAdmin ? undefined : { isVisible: true },
+      where,
       select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
       orderBy: { createdAt: 'desc' },
+      take,
+      skip,
     });
-    res.json(products.map((p) => serializeProduct(p, isAdmin)));
+
+    const requestIds = !isAdmin
+      ? products.filter((p) => p.pricingMode === 'REQUEST').map((p) => p.id)
+      : [];
+    const reqMap = await loadCallerRequestsMap(caller, requestIds);
+
+    res.json(
+      products.map((p) =>
+        serializeProduct(p, isAdmin, {
+          myRequest:
+            !isAdmin && p.pricingMode === 'REQUEST'
+              ? reqMap.get(p.id) ?? null
+              : undefined,
+        }),
+      ),
+    );
   } catch (err) {
     console.error('Get products error:', err);
     res.status(500).json({ error: 'Failed to load products.' });
@@ -198,16 +340,36 @@ router.get(
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
-      const products = await prisma.product.findMany({
-        where: {
-          isVisible: true,
-          mediatorCommissions: {
-            none: {
-              mediatorId: req.user.userId,
-              isVisible: false,
-            },
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
+      const rawPricingMode =
+        typeof req.query.pricingMode === 'string'
+          ? req.query.pricingMode.trim().toUpperCase()
+          : '';
+      const rawCategory =
+        typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+      const where: Record<string, unknown> = {
+        isVisible: true,
+        ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
+          ? { pricingMode: rawPricingMode }
+          : {}),
+        ...(rawCategory && rawCategory.toLowerCase() !== 'all'
+          ? { category: { equals: rawCategory, mode: 'insensitive' } }
+          : {}),
+        mediatorCommissions: {
+          none: {
+            mediatorId: req.user.userId,
+            isVisible: false,
           },
         },
+      };
+
+      const products = await prisma.product.findMany({
+        where,
         select: {
           ...PUBLIC_LIST_PRODUCT_SELECT,
           mediatorCommissions: {
@@ -216,17 +378,35 @@ router.get(
           },
         },
         orderBy: { createdAt: 'desc' },
+        take,
+        skip,
       });
+
+      const visibleProducts = products.filter(
+        (p) => p.mediatorCommissions[0]?.isVisible !== false,
+      );
+      const requestIds = visibleProducts
+        .filter((p) => p.pricingMode === 'REQUEST')
+        .map((p) => p.id);
+      const reqMap = await loadCallerRequestsMap(req.user, requestIds);
+
       res.json(
-        products
-          .filter((p) => p.mediatorCommissions[0]?.isVisible !== false)
-          .map((p) =>
-            serializeProduct(
-              p,
-              false,
-              p.mediatorCommissions[0]?.commissionAmount ?? 0,
-            ),
-          ),
+        visibleProducts.map((p) => {
+          const isRequestOnly = p.pricingMode === 'REQUEST';
+          const myReq = isRequestOnly ? reqMap.get(p.id) ?? null : undefined;
+          const quotedComm =
+            myReq &&
+            (myReq.status === 'QUOTED' || myReq.status === 'ACCEPTED') &&
+            typeof myReq.quotedMediatorCommission === 'number'
+              ? myReq.quotedMediatorCommission
+              : 0;
+          return serializeProduct(p, false, {
+            mediatorCommission: isRequestOnly
+              ? quotedComm
+              : p.mediatorCommissions[0]?.commissionAmount ?? 0,
+            myRequest: myReq,
+          });
+        }),
       );
     } catch (err) {
       console.error('Get mediator products error:', err);
@@ -275,15 +455,32 @@ router.get('/:id/image', async (req, res: Response): Promise<void> => {
 router.get(
   '/:id/checkout-fee',
   authenticate,
-  async (req, res: Response): Promise<void> => {
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id);
       const product = await prisma.product.findUnique({
         where: { id },
-        select: { dealModel: true, dealFee: true },
+        select: { pricingMode: true, dealModel: true, dealFee: true },
       });
       if (!product) {
         res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      if (product.pricingMode === 'REQUEST' && req.user) {
+        const pr = await prisma.priceRequest.findUnique({
+          where: {
+            productId_requesterId: {
+              productId: id,
+              requesterId: req.user.userId,
+            },
+          },
+          select: { status: true, quotedDealFee: true },
+        });
+        if (pr && (pr.status === 'QUOTED' || pr.status === 'ACCEPTED')) {
+          res.json({ processingFee: Math.max(0, pr.quotedDealFee ?? 0) });
+          return;
+        }
+        res.json({ processingFee: 0 });
         return;
       }
       const processingFee =
@@ -299,16 +496,28 @@ router.get(
 router.get('/:id', async (req, res: Response): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const isAdmin = isAdminRequest(req);
+    const caller = getOptionalAuthPayload(req);
+    const isAdmin = caller?.role === 'admin';
     const product = await prisma.product.findUnique({
       where: { id },
-      select: isAdmin ? ADMIN_PRODUCT_SELECT : PUBLIC_PRODUCT_SELECT,
+      select: isAdmin ? ADMIN_DETAIL_PRODUCT_SELECT : PUBLIC_DETAIL_PRODUCT_SELECT,
     });
     if (!product || (!isAdmin && !product.isVisible)) {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    res.json(serializeProduct(product, isAdmin));
+    const reqMap =
+      !isAdmin && product.pricingMode === 'REQUEST'
+        ? await loadCallerRequestsMap(caller, [product.id])
+        : null;
+    res.json(
+      serializeProduct(product, isAdmin, {
+        myRequest:
+          !isAdmin && product.pricingMode === 'REQUEST'
+            ? reqMap?.get(product.id) ?? null
+            : undefined,
+      }),
+    );
   } catch (err) {
     console.error('Get product by id error:', err);
     res.status(500).json({ error: 'Failed to load product.' });
@@ -330,6 +539,7 @@ router.post(
         available?: number;
         actualPrice?: number;
         offerPrice?: number;
+        pricingMode?: string;
         status?: string;
         isVisible?: boolean;
         dealEndsAt?: string | null;
@@ -348,24 +558,39 @@ router.post(
 
       const name = (body.name ?? '').trim();
       const sourceUrl = (body.sourceUrl ?? '').trim();
-      const reviewInstructions = (body.reviewInstructions ?? '').trim();
       const brandId = (body.brandId ?? '').trim();
+      const pricingMode =
+        String(body.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
+          ? 'REQUEST'
+          : 'FIXED';
+      const reviewInstructions =
+        (body.reviewInstructions ?? '').trim() ||
+        (pricingMode === 'REQUEST'
+          ? 'Follow private quote instructions provided after request approval.'
+          : '');
 
       if (!name || !sourceUrl || !brandId || !reviewInstructions) {
         res.status(400).json({ error: 'Missing required product fields.' });
         return;
       }
 
-      if (isImageDataUriTooLarge(body.imageUrl)) {
-        res.status(413).json({
-          error: 'Image is too large. Please select an image under 3MB.',
+      if (isBase64DataUrl(body.imageUrl)) {
+        res.status(400).json({
+          error:
+            'Base64 images cannot be stored in the database. Upload product images to storage first.',
         });
         return;
       }
 
       const available = Number(body.available ?? 0);
-      const actualPrice = Number(body.actualPrice ?? 0);
-      const offerPrice = Number(body.offerPrice ?? 0);
+      const actualPrice =
+        pricingMode === 'REQUEST'
+          ? Math.max(0, Number(body.actualPrice ?? 0) || 0)
+          : Number(body.actualPrice ?? 0);
+      const offerPrice =
+        pricingMode === 'REQUEST'
+          ? Math.max(0, Number(body.offerPrice ?? 0) || 0)
+          : Number(body.offerPrice ?? 0);
       const dealModel =
         body.dealModel === 'COMMISSION' || body.adminEarningType === 'COMMISSION'
           ? 'COMMISSION'
@@ -378,13 +603,24 @@ router.post(
         typeof body.category === 'string' && body.category.trim().length > 0
           ? body.category.trim()
           : 'Electronics';
-      const sellerCommission = Math.max(0, Number(body.sellerCommission ?? 0) || 0);
-      const sellerDealAmount = Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
+      const sellerCommission =
+        pricingMode === 'REQUEST'
+          ? 0
+          : Math.max(0, Number(body.sellerCommission ?? 0) || 0);
+      const sellerDealAmount =
+        pricingMode === 'REQUEST'
+          ? 0
+          : Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
       const dealFee =
-        dealModel === 'COMMISSION'
-          ? Math.max(0, Number(body.dealFee ?? 0) || 0)
-          : 0;
-      const adminProfit = Math.max(0, Number(body.adminProfit ?? 0) || 0);
+        pricingMode === 'REQUEST'
+          ? 0
+          : dealModel === 'COMMISSION'
+            ? Math.max(0, Number(body.dealFee ?? 0) || 0)
+            : 0;
+      const adminProfit =
+        pricingMode === 'REQUEST'
+          ? 0
+          : Math.max(0, Number(body.adminProfit ?? 0) || 0);
       const adminEarningType = dealModel;
       const status =
         available <= 0
@@ -407,6 +643,7 @@ router.post(
           available,
           actualPrice,
           offerPrice,
+          pricingMode,
           status,
           isVisible,
           dealEndsAt,
@@ -450,6 +687,7 @@ router.put(
         available?: number;
         actualPrice?: number;
         offerPrice?: number;
+        pricingMode?: string;
         status?: string;
         isVisible?: boolean;
         dealEndsAt?: string | null;
@@ -474,6 +712,13 @@ router.put(
             ? 'paused'
             : 'active';
 
+      const nextPricingMode =
+        body.pricingMode !== undefined
+          ? String(body.pricingMode).trim().toUpperCase() === 'REQUEST'
+            ? 'REQUEST'
+            : 'FIXED'
+          : undefined;
+
       const nextDealModel =
         body.dealModel === 'COMMISSION' || body.dealModel === 'MARGIN'
           ? body.dealModel
@@ -489,9 +734,10 @@ router.put(
           ? body.dealCategory
           : undefined;
 
-      if (isImageDataUriTooLarge(body.imageUrl)) {
-        res.status(413).json({
-          error: 'Image is too large. Please select an image under 3MB.',
+      if (isBase64DataUrl(body.imageUrl)) {
+        res.status(400).json({
+          error:
+            'Base64 images cannot be stored in the database. Upload product images to storage first.',
         });
         return;
       }
@@ -505,12 +751,25 @@ router.put(
         where: { id },
         data: {
           name: body.name?.trim(),
-          ...(isImageProxyRef ? {} : { imageUrl: trimmedImageUrl }),
+          ...(trimmedImageUrl && !isImageProxyRef
+            ? { imageUrl: trimmedImageUrl }
+            : {}),
           sourcePlatform: body.sourcePlatform,
           sourceUrl: body.sourceUrl?.trim(),
           available,
-          actualPrice: body.actualPrice !== undefined ? Number(body.actualPrice) : undefined,
-          offerPrice: body.offerPrice !== undefined ? Number(body.offerPrice) : undefined,
+          ...(nextPricingMode ? { pricingMode: nextPricingMode } : {}),
+          actualPrice:
+            body.actualPrice !== undefined
+              ? Math.max(0, Number(body.actualPrice) || 0)
+              : nextPricingMode === 'REQUEST'
+                ? 0
+                : undefined,
+          offerPrice:
+            body.offerPrice !== undefined
+              ? Math.max(0, Number(body.offerPrice) || 0)
+              : nextPricingMode === 'REQUEST'
+                ? 0
+                : undefined,
           status,
           ...(typeof body.isVisible === 'boolean'
             ? { isVisible: body.isVisible }
@@ -534,7 +793,7 @@ router.put(
           ...(body.sellerDealAmount !== undefined
             ? { sellerDealAmount: Math.max(0, Number(body.sellerDealAmount) || 0) }
             : {}),
-          ...(nextDealModel === 'MARGIN'
+          ...(nextDealModel === 'MARGIN' || nextPricingMode === 'REQUEST'
             ? { dealFee: 0 }
             : body.dealFee !== undefined
               ? { dealFee: Math.max(0, Number(body.dealFee) || 0) }

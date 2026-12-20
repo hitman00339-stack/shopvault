@@ -19,6 +19,7 @@ import {
 } from '../../components/ui';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  withQuotedOrderPricing,
   type OrderSubmission,
   type Product,
 } from '../../data/products';
@@ -73,12 +74,12 @@ export function OrdersPage() {
 
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
     queryKey: queryKeys.userOrders,
-    queryFn: fetchUserOrders,
+    queryFn: () => fetchUserOrders({ take: 100 }),
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryFn: () => fetchProducts({ take: 100 }),
   });
 
   const loading = ordersLoading || productsLoading;
@@ -568,11 +569,7 @@ export function OrdersPage() {
                   order.payoutStatus === 'PAID_TO_USER';
                 const userPayout = calculateOrderFinances(
                   order,
-                  product ??
-                    order.product ??
-                    (order.offerPrice !== undefined
-                      ? { offerPrice: order.offerPrice }
-                      : undefined),
+                  withQuotedOrderPricing(order, product ?? order.product),
                   0,
                 ).userPayout;
                 const isHalted =
@@ -609,6 +606,10 @@ export function OrdersPage() {
                             <Chip tone="neutral">
                               {order.dealType === 'rating' ? 'Rating' : 'Review'}
                             </Chip>
+                            {(Boolean(order.priceRequestId) ||
+                              typeof order.quotedOfferPrice === 'number') && (
+                              <Chip tone="info">Private Quote</Chip>
+                            )}
                             {isDeadlineMissed && (
                               <Chip tone="danger">Deadline Passed</Chip>
                             )}

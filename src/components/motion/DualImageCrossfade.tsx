@@ -1,0 +1,71 @@
+import { useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+
+export interface DualImageCrossfadeProps {
+  src: string;
+  secondarySrc?: string;
+  alt: string;
+  className?: string;
+}
+
+/**
+ * Product image container with crossfade (when a secondary image exists)
+ * or subtle curtain sheen sweep + gentle zoom on hover.
+ */
+export function DualImageCrossfade({
+  src,
+  secondarySrc,
+  alt,
+  className = '',
+}: DualImageCrossfadeProps) {
+  const shouldReduceMotion = useReducedMotion();
+  const [hovered, setHovered] = useState(false);
+  const hasSecondary = Boolean(secondarySrc && secondarySrc !== src);
+
+  return (
+    <div
+      className={`sv-dual-image-wrap ${className}`.trim()}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <motion.img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        animate={
+          shouldReduceMotion
+            ? undefined
+            : {
+                scale: hovered && !hasSecondary ? 1.04 : 1,
+                opacity: hasSecondary && hovered ? 0 : 1,
+              }
+        }
+        transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+        className="sv-dual-image-primary"
+      />
+
+      {hasSecondary && secondarySrc && (
+        <motion.img
+          src={secondarySrc}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: hovered ? 1 : 0 }}
+          transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+          className="sv-dual-image-secondary"
+        />
+      )}
+
+      {!shouldReduceMotion && !hasSecondary && (
+        <motion.span
+          aria-hidden="true"
+          className="sv-curtain-wipe"
+          animate={{ x: hovered ? '125%' : '-125%', opacity: hovered ? 0.55 : 0 }}
+          transition={{ duration: 0.34, ease: [0.2, 0.8, 0.2, 1] }}
+        />
+      )}
+    </div>
+  );
+}

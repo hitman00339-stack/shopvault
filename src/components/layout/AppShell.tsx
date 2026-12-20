@@ -21,6 +21,7 @@ import {
   Search,
   Settings,
   ShoppingBag,
+  Sparkles,
   Sun,
   Tag,
   User,
@@ -31,6 +32,7 @@ import { Avatar, BottomSheet, Button, Chip, EmptyState, Logo } from '../ui';
 import { useAuth } from '../../context/AuthContext';
 import {
   fetchAdminOverdueReviews,
+  fetchAdminPriceRequests,
   fetchMediatorOverdueReviews,
   fetchMyNotifications,
   markAllNotificationsRead,
@@ -47,7 +49,7 @@ interface NavItem {
   label: string;
   shortLabel: string;
   end?: boolean;
-  badgeKey?: 'overdue';
+  badgeKey?: 'overdue' | 'requests';
   icon: ReactNode;
 }
 
@@ -166,6 +168,13 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       shortLabel: 'Overdue',
       badgeKey: 'overdue',
       icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/dashboard?tab=requests',
+      label: 'Price Requests',
+      shortLabel: 'Requests',
+      badgeKey: 'requests',
+      icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/products',
@@ -356,12 +365,24 @@ export function AppShell({ variant, children }: AppShellProps) {
     refetchInterval: 60000,
   });
 
+  const { data: adminPendingRequests = [] } = useQuery({
+    queryKey: queryKeys.adminPriceRequests('PENDING'),
+    queryFn: () => fetchAdminPriceRequests({ status: 'PENDING', take: 50 }),
+    enabled:
+      Boolean(session) &&
+      variant === 'admin' &&
+      session?.role === 'admin',
+    refetchInterval: 60000,
+  });
+
   const overdueBadgeCount =
     variant === 'admin'
       ? adminOverdueList.length
       : variant === 'mediator'
         ? mediatorOverdueList.length
         : 0;
+  const requestsBadgeCount =
+    variant === 'admin' ? adminPendingRequests.length : 0;
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -392,7 +413,10 @@ export function AppShell({ variant, children }: AppShellProps) {
     }
     if (variant === 'admin') {
       const upperType = (item.type || '').toUpperCase();
-      if (
+      if (upperType === 'QUOTE_REQUEST') {
+        setNotifOpen(false);
+        navigate('/admin/dashboard?tab=requests');
+      } else if (
         upperType === 'WARNING' ||
         item.title.toLowerCase().includes('overdue')
       ) {
@@ -407,12 +431,21 @@ export function AppShell({ variant, children }: AppShellProps) {
       }
     } else if (variant === 'mediator') {
       const upperType = (item.type || '').toUpperCase();
-      if (
+      if (upperType === 'QUOTE_READY') {
+        setNotifOpen(false);
+        navigate('/mediator/shop');
+      } else if (
         upperType === 'WARNING' ||
         item.title.toLowerCase().includes('overdue')
       ) {
         setNotifOpen(false);
         navigate('/mediator/overdue-reviews');
+      }
+    } else if (variant === 'user') {
+      const upperType = (item.type || '').toUpperCase();
+      if (upperType === 'QUOTE_READY') {
+        setNotifOpen(false);
+        navigate('/user/discover');
       }
     }
   };
@@ -438,10 +471,17 @@ export function AppShell({ variant, children }: AppShellProps) {
         location.search.toLowerCase().includes('tab=overdue')
       );
     }
+    if (item.to === '/admin/dashboard?tab=requests') {
+      return (
+        location.pathname === '/admin/dashboard' &&
+        location.search.toLowerCase().includes('tab=requests')
+      );
+    }
     if (item.to === '/admin/dashboard') {
       return (
         location.pathname === '/admin/dashboard' &&
-        !location.search.toLowerCase().includes('tab=overdue')
+        !location.search.toLowerCase().includes('tab=overdue') &&
+        !location.search.toLowerCase().includes('tab=requests')
       );
     }
     return routerIsActive;
@@ -554,7 +594,11 @@ export function AppShell({ variant, children }: AppShellProps) {
         >
           {navItems.map((item, idx) => {
             const badgeCount =
-              item.badgeKey === 'overdue' ? overdueBadgeCount : 0;
+              item.badgeKey === 'overdue'
+                ? overdueBadgeCount
+                : item.badgeKey === 'requests'
+                  ? requestsBadgeCount
+                  : 0;
             return (
               <motion.div
                 key={item.to}

@@ -22,6 +22,7 @@ import {
   getShortProductName,
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
+import { parsePaginationParams } from '../utils/pagination';
 
 const router = Router();
 const activeOrderSubmissions = new Set<string>();
@@ -79,6 +80,18 @@ type OrderRecordWithUser = {
   sentToSeller?: boolean;
   adminNotifiedAt?: Date | null;
   mediatorReminderSentAt?: Date | null;
+  priceRequestId?: string | null;
+  quotedMrp?: number | null;
+  quotedOfferPrice?: number | null;
+  priceRequest?: {
+    id: string;
+    status: string;
+    quotedMrp: number | null;
+    quotedOfferPrice: number | null;
+    quotedDealFee: number | null;
+    quotedMediatorCommission: number | null;
+    quotedSellerCommission: number | null;
+  } | null;
   user?: {
     name: string;
     email: string;
@@ -127,6 +140,9 @@ const ORDER_LIST_SELECT = {
   finalReviewScreenshotUrl: true,
   reviewSubmittedAt: true,
   reviewApprovalStatus: true,
+  priceRequestId: true,
+  quotedMrp: true,
+  quotedOfferPrice: true,
 } as const;
 
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
@@ -210,6 +226,7 @@ const ORDER_PRODUCT_SUMMARY_SELECT = {
   imageUrl: true,
   updatedAt: true,
   sourcePlatform: true,
+  pricingMode: true,
   offerPrice: true,
   actualPrice: true,
   dealModel: true,
@@ -285,10 +302,30 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
     includeAdminFields,
     resolvedProductImage,
   );
+  const quotedOfferResolved =
+    typeof o.quotedOfferPrice === 'number'
+      ? o.quotedOfferPrice
+      : typeof o.priceRequest?.quotedOfferPrice === 'number'
+        ? o.priceRequest.quotedOfferPrice
+        : undefined;
+  const quotedMrpResolved =
+    typeof o.quotedMrp === 'number'
+      ? o.quotedMrp
+      : typeof o.priceRequest?.quotedMrp === 'number'
+        ? o.priceRequest.quotedMrp
+        : undefined;
+  if (sanitizedProduct && quotedOfferResolved !== undefined) {
+    sanitizedProduct.offerPrice = quotedOfferResolved;
+  }
+  if (sanitizedProduct && quotedMrpResolved !== undefined) {
+    sanitizedProduct.actualPrice = quotedMrpResolved;
+  }
   const rawOfferPrice =
-    typeof rawProduct?.offerPrice === 'number'
-      ? rawProduct.offerPrice
-      : undefined;
+    quotedOfferResolved !== undefined
+      ? quotedOfferResolved
+      : typeof rawProduct?.offerPrice === 'number'
+        ? rawProduct.offerPrice
+        : undefined;
   const resolvedProductName =
     typeof rawProduct?.name === 'string' && rawProduct.name.trim().length > 0
       ? rawProduct.name.trim()
@@ -320,6 +357,15 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
     createdByRole: (o.createdByRole || 'user') as 'user' | 'mediator' | 'admin',
     orderDate: o.orderDate,
     orderAmount: o.orderAmount,
+    ...(o.priceRequestId ? { priceRequestId: o.priceRequestId } : {}),
+    ...(quotedMrpResolved !== undefined ? { quotedMrp: quotedMrpResolved } : {}),
+    ...(quotedOfferResolved !== undefined
+      ? { quotedOfferPrice: quotedOfferResolved }
+      : {}),
+    ...(includeAdminFields &&
+    typeof o.priceRequest?.quotedSellerCommission === 'number'
+      ? { quotedSellerCommission: o.priceRequest.quotedSellerCommission }
+      : {}),
     ...(rawOfferPrice !== undefined ? { offerPrice: rawOfferPrice } : {}),
     dealType: o.dealType as 'review' | 'rating',
     submittedDealType:
@@ -424,6 +470,7 @@ router.post(
         mediatorName?: string;
         mediatorCommission?: string | number;
         dealFee?: string | number;
+        priceRequestId?: string;
         userReviewText?: string;
         replacingOrderId?: string;
       };
@@ -507,7 +554,6 @@ router.post(
           return;
         }
 
-        const screenshotUrl = await uploadImageToSupabase(req.file, 'orders');
       const now = new Date();
       const deadline = new Date(now.getTime() + 20 * 60 * 60 * 1000);
       const effectiveOrderId =
@@ -553,11 +599,106 @@ router.post(
 
       const productMeta = await prisma.product.findUnique({
         where: { id: productId },
-        select: { name: true, dealModel: true, dealFee: true, dealCategory: true },
+        select: {
+          name: true,
+          pricingMode: true,
+          dealModel: true,
+          dealFee: true,
+          dealCategory: true,
+        },
       });
+      if (!productMeta) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
+      const requestedPriceRequestId = (body.priceRequestId ?? '').trim();
+      let activeQuoteRequest: {
+        id: string;
+        status: string;
+        requesterId: string;
+        requesterRole: string;
+        quotedMrp: number | null;
+        quotedOfferPrice: number | null;
+        quotedDealFee: number | null;
+        quotedMediatorCommission: number | null;
+        quotedSellerCommission: number | null;
+      } | null = null;
+
+      if (productMeta.pricingMode === 'REQUEST' || requestedPriceRequestId) {
+        activeQuoteRequest = requestedPriceRequestId
+          ? await prisma.priceRequest.findUnique({
+              where: { id: requestedPriceRequestId },
+              select: {
+                id: true,
+                status: true,
+                requesterId: true,
+                requesterRole: true,
+                quotedMrp: true,
+                quotedOfferPrice: true,
+                quotedDealFee: true,
+                quotedMediatorCommission: true,
+                quotedSellerCommission: true,
+              },
+            })
+          : await prisma.priceRequest.findUnique({
+              where: {
+                productId_requesterId: {
+                  productId,
+                  requesterId: req.user.userId,
+                },
+              },
+              select: {
+                id: true,
+                status: true,
+                requesterId: true,
+                requesterRole: true,
+                quotedMrp: true,
+                quotedOfferPrice: true,
+                quotedDealFee: true,
+                quotedMediatorCommission: true,
+                quotedSellerCommission: true,
+              },
+            });
+
+        if (
+          !activeQuoteRequest ||
+          activeQuoteRequest.requesterId !== req.user.userId
+        ) {
+          res.status(403).json({
+            error:
+              'A private quoted Price Request for your account is required before placing this order.',
+          });
+          return;
+        }
+
+        if (activeQuoteRequest.status !== 'QUOTED') {
+          res.status(400).json({
+            error:
+              activeQuoteRequest.status === 'ACCEPTED'
+                ? 'This price quote has already been accepted into an order.'
+                : 'Your price request has not been quoted by Admin yet.',
+          });
+          return;
+        }
+      }
+
+      if (activeQuoteRequest) {
+        if (
+          (isMediatorOrder || activeQuoteRequest.requesterRole === 'MEDIATOR') &&
+          typeof activeQuoteRequest.quotedMediatorCommission === 'number'
+        ) {
+          resolvedMediatorCommission = Math.max(
+            0,
+            activeQuoteRequest.quotedMediatorCommission,
+          );
+        }
+      }
+
       const bodyDealFeeRaw = Number(body.dealFee);
-      const resolvedDealFee =
-        productMeta?.dealModel === 'COMMISSION'
+      const resolvedDealFee = activeQuoteRequest
+        ? Math.max(0, activeQuoteRequest.quotedDealFee ?? 0)
+        : productMeta.dealModel === 'COMMISSION'
           ? Math.max(
               0,
               req.user.role === 'admin' &&
@@ -567,6 +708,8 @@ router.post(
                 : productMeta.dealFee ?? 0,
             )
           : 0;
+
+      const screenshotUrl = await uploadImageToSupabase(req.file, 'orders');
 
       if (body.replacingOrderId) {
         const existing = await prisma.order.findUnique({
@@ -592,6 +735,13 @@ router.post(
               mediatorName,
               mediatorCommission: resolvedMediatorCommission,
               dealFee: resolvedDealFee,
+              ...(activeQuoteRequest
+                ? {
+                    priceRequestId: activeQuoteRequest.id,
+                    quotedMrp: activeQuoteRequest.quotedMrp,
+                    quotedOfferPrice: activeQuoteRequest.quotedOfferPrice,
+                  }
+                : {}),
               screenshotUrl,
               status: 'pending',
               verificationStatus: 'pending',
@@ -623,82 +773,89 @@ router.post(
       const isEveningWindow = isWithinEveningCallWindowIST();
 
       const created = await prisma
-        .$transaction(async (tx) => {
-          const newOrder = await tx.order.create({
-            data: {
-              productId,
-              userId: req.user!.userId,
-              submittedAt: now,
-              deadline,
-              orderId: effectiveOrderId || null,
-              userEmail: userEmail || null,
-              reviewerProfileName: reviewerProfileName || forUserName,
-              whatsappNumber: whatsappNumber || forUserPhone,
-              forUserName: forUserName || null,
-              forUserPhone: forUserPhone || null,
-              createdByRole: req.user!.role,
-              orderDate,
-              orderAmount,
-              dealType,
-              mediatorName,
-              mediatorCommission: resolvedMediatorCommission,
-              dealFee: resolvedDealFee,
-              screenshotUrl,
-              status: isMediatorOrder ? 'approved' : 'pending',
-              verificationStatus: isMediatorOrder ? 'verified' : 'pending',
-              verifiedAt: isMediatorOrder ? now : null,
-              verificationNote: isMediatorOrder
-                ? 'Auto-verified (placed by Mediator).'
-                : null,
-              adminVerificationStatus: 'PENDING',
-              payoutStatus: 'PENDING',
-              refundStatus: 'NONE',
-              reviewApprovalStatus: 'NONE',
-              pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
-              userReviewText,
-            },
-            include: {
-              product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
-            },
-          });
-
-          const currentProduct = await tx.product.findUnique({
-            where: { id: productId },
-            select: { available: true },
-          });
-
-          if (currentProduct && currentProduct.available > 0) {
-            const updatedProduct = await tx.product.update({
-              where: { id: productId },
+        .$transaction(
+          async (tx) => {
+            const newOrder = await tx.order.create({
               data: {
-                available: { decrement: 1 },
+                productId,
+                userId: req.user!.userId,
+                submittedAt: now,
+                deadline,
+                orderId: effectiveOrderId || null,
+                userEmail: userEmail || null,
+                reviewerProfileName: reviewerProfileName || forUserName,
+                whatsappNumber: whatsappNumber || forUserPhone,
+                forUserName: forUserName || null,
+                forUserPhone: forUserPhone || null,
+                createdByRole: req.user!.role,
+                orderDate,
+                orderAmount,
+                dealType,
+                mediatorName,
+                mediatorCommission: resolvedMediatorCommission,
+                dealFee: resolvedDealFee,
+                ...(activeQuoteRequest
+                  ? {
+                      priceRequestId: activeQuoteRequest.id,
+                      quotedMrp: activeQuoteRequest.quotedMrp,
+                      quotedOfferPrice: activeQuoteRequest.quotedOfferPrice,
+                    }
+                  : {}),
+                screenshotUrl,
+                status: isMediatorOrder ? 'approved' : 'pending',
+                verificationStatus: isMediatorOrder ? 'verified' : 'pending',
+                verifiedAt: isMediatorOrder ? now : null,
+                verificationNote: isMediatorOrder
+                  ? 'Auto-verified (placed by Mediator).'
+                  : null,
+                adminVerificationStatus: 'PENDING',
+                payoutStatus: 'PENDING',
+                refundStatus: 'NONE',
+                reviewApprovalStatus: 'NONE',
+                pendingAdminCall: Boolean(isExchangeOrEmptyBox && !isEveningWindow),
+                userReviewText,
               },
-              select: { available: true },
+              include: {
+                product: { select: ORDER_PRODUCT_SUMMARY_SELECT },
+              },
             });
 
-            if (updatedProduct.available <= 0) {
-              await tx.product.update({
-                where: { id: productId },
-                data: {
-                  available: 0,
-                  status: 'SOLD_OUT',
-                },
-              });
-            }
-          }
+            await tx.product.updateMany({
+              where: { id: productId, available: { gt: 0 } },
+              data: { available: { decrement: 1 } },
+            });
 
-          await tx.abandonedCart.updateMany({
-            where: {
-              userId: req.user!.userId,
-              productId,
-              isConverted: false,
-            },
-            data: { isConverted: true },
-          });
+            await Promise.all([
+              tx.product.updateMany({
+                where: { id: productId, available: { lte: 0 }, status: { not: 'SOLD_OUT' } },
+                data: { available: 0, status: 'SOLD_OUT' },
+              }),
+              ...(activeQuoteRequest
+                ? [
+                    tx.priceRequest.update({
+                      where: { id: activeQuoteRequest.id },
+                      data: { status: 'ACCEPTED' },
+                    }),
+                  ]
+                : []),
+            ]);
 
-          return newOrder;
-        })
-        .then((newOrder) => {
+            return newOrder;
+          },
+          { maxWait: 10000, timeout: 25000 },
+        )
+        .then(async (newOrder) => {
+          await prisma.abandonedCart
+            .updateMany({
+              where: {
+                userId: req.user!.userId,
+                productId,
+                isConverted: false,
+              },
+              data: { isConverted: true },
+            })
+            .catch(() => {});
+
           if (isExchangeOrEmptyBox && isEveningWindow) {
             void notifyAdminForExchangeOrder(newOrder.id).catch((err) => {
               console.warn('Immediate exchange order alert warning:', err);
@@ -1166,7 +1323,7 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
       },
     },
     orderBy: { createdAt: 'desc' },
-    take: 500,
+    take: 200,
   });
 
   const filtered = candidates.filter((o) => {
@@ -1410,6 +1567,11 @@ router.get(
         res.status(200).json({ ok: true, skipped: true });
         return;
       }
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
       const orders = await prisma.order.findMany({
         where: {
           OR: [
@@ -1424,6 +1586,8 @@ router.get(
           },
         },
         orderBy: { submittedAt: 'desc' },
+        take,
+        skip,
       });
       res.json(orders.map((o) => serializeOrder(o, false)));
     } catch (err) {
@@ -1447,6 +1611,11 @@ router.get(
         res.status(200).json({ ok: true, skipped: true });
         return;
       }
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
       const orders = await prisma.order.findMany({
         where:
           req.user.role === 'admin'
@@ -1469,6 +1638,8 @@ router.get(
           },
         },
         orderBy: { submittedAt: 'desc' },
+        take,
+        skip,
       });
       const isAdminCaller = req.user.role.toLowerCase() === 'admin';
       res.json(orders.map((o) => serializeOrder(o, isAdminCaller)));
@@ -1517,6 +1688,11 @@ router.get(
         },
       ];
 
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
       const orders = await prisma.order.findMany({
         where: { AND: andClauses },
         select: {
@@ -1526,6 +1702,8 @@ router.get(
           },
         },
         orderBy: { createdAt: 'asc' },
+        take,
+        skip,
       });
 
       const filtered = search
@@ -1961,11 +2139,27 @@ async function handleGetAdminOrders(
       ];
     }
 
+    const { take, skip } = parsePaginationParams(
+      req.query as Record<string, unknown>,
+      24,
+      100,
+    );
     const orders = await prisma.order.findMany({
       where,
       select: {
         ...ORDER_LIST_SELECT,
         sentToSeller: true,
+        priceRequest: {
+          select: {
+            id: true,
+            status: true,
+            quotedMrp: true,
+            quotedOfferPrice: true,
+            quotedDealFee: true,
+            quotedMediatorCommission: true,
+            quotedSellerCommission: true,
+          },
+        },
         user: {
           select: {
             name: true,
@@ -1980,6 +2174,8 @@ async function handleGetAdminOrders(
         },
       },
       orderBy: { createdAt: 'desc' },
+      take,
+      skip,
     });
 
     const filtered = orders.filter((o) => {
@@ -2081,6 +2277,11 @@ router.get(
         });
       }
 
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
       const orders = await prisma.order.findMany({
         where: { AND: andClauses },
         select: {
@@ -2102,6 +2303,8 @@ router.get(
           },
         },
         orderBy: { createdAt: 'asc' },
+        take,
+        skip,
       });
 
       const filtered = orders.filter((o) => {

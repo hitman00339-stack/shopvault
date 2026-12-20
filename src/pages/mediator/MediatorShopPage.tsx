@@ -1,10 +1,20 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Search } from 'lucide-react';
+import { Search, Sparkles } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import {
+  AuroraMeshBackground,
+  BentoStagger,
+  BentoTile,
+  GlassDrawer,
+  MagneticCursor,
+  SplitTextReveal,
+} from '../../components/motion';
+import {
+  Button,
   Card,
   Chip,
   EmptyState,
@@ -19,9 +29,15 @@ import {
 import type {
   DealCategory,
   OrderSubmission,
+  PriceRequest,
   Product,
 } from '../../data/products';
-import { fetchMediatorProducts } from '../../lib/api';
+import {
+  createPriceRequest,
+  fetchMediatorProducts,
+  fetchMyPriceRequests,
+  formatINR,
+} from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
 
@@ -44,6 +60,8 @@ export function MediatorShopPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
 
+  const [fixedLimit, setFixedLimit] = useState(24);
+  const [requestLimit, setRequestLimit] = useState(24);
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryFilter>('ALL');
   const [selectedProductCategory, setSelectedProductCategory] =
@@ -51,6 +69,9 @@ export function MediatorShopPage() {
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 250);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
+  const [buyQuote, setBuyQuote] = useState<PriceRequest | null>(null);
+  const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const {
@@ -60,19 +81,41 @@ export function MediatorShopPage() {
     error,
     refetch,
   } = useQuery({
-    queryKey: queryKeys.mediatorProducts,
-    queryFn: fetchMediatorProducts,
+    queryKey: [...queryKeys.mediatorProducts, 'FIXED', fixedLimit],
+    queryFn: () =>
+      fetchMediatorProducts({ pricingMode: 'FIXED', take: fixedLimit }),
   });
 
+  const { data: requestProducts = [] } = useQuery({
+    queryKey: [...queryKeys.mediatorProducts, 'REQUEST', requestLimit],
+    queryFn: () =>
+      fetchMediatorProducts({ pricingMode: 'REQUEST', take: requestLimit }),
+  });
+
+  const { data: myRequests = [] } = useQuery({
+    queryKey: queryKeys.myPriceRequests,
+    queryFn: () => fetchMyPriceRequests({ take: 50 }),
+  });
+
+  const myRequestMap = useMemo(
+    () => new Map(myRequests.map((r) => [r.productId, r])),
+    [myRequests],
+  );
+
+  const allLoadedProducts = useMemo(
+    () => [...products, ...requestProducts],
+    [products, requestProducts],
+  );
+
   const productCategories = useMemo(
-    () => extractProductCategoryPills(products),
-    [products],
+    () => extractProductCategoryPills(allLoadedProducts),
+    [allLoadedProducts],
   );
 
   const filteredProducts = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (p.status === 'paused') return false;
+      if (p.status === 'paused' || p.pricingMode === 'REQUEST') return false;
       if (
         selectedCategory !== 'ALL' &&
         (p.dealCategory ?? 'STANDARD') !== selectedCategory
@@ -91,9 +134,43 @@ export function MediatorShopPage() {
     });
   }, [products, selectedCategory, selectedProductCategory, debouncedSearch]);
 
+  const filteredRequestProducts = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
+    return requestProducts.filter((p) => {
+      if (p.status === 'paused') return false;
+      if (!matchesProductCategory(p, selectedProductCategory)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [requestProducts, selectedProductCategory, debouncedSearch]);
+
+  const handleRequestPrice = async (productId: string) => {
+    if (requestingId) return;
+    setRequestingId(productId);
+    try {
+      await createPriceRequest(productId);
+      setToast('Price request submitted to Admin.');
+      void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.mediatorProducts,
+      });
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to request private quote.',
+      );
+    } finally {
+      setRequestingId(null);
+    }
+  };
+
   return (
     <AppShell variant="mediator" title="Mediator Deals">
-      <div className="flex flex-col gap-3 pb-20 md:pb-8">
+      <AuroraMeshBackground className="relative">
+      <MagneticCursor />
+      <div className="relative z-10 flex flex-col gap-4 pb-20 md:pb-8">
         <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="sv-h2 text-ink truncate">Available Deals</h1>
@@ -191,8 +268,8 @@ export function MediatorShopPage() {
           />
         ) : filteredProducts.length === 0 ? (
           <EmptyState
-            title="No active deals found"
-            description="No active mediator drops match the selected category or search."
+            title="No active fixed-price deals found"
+            description="No active fixed-price mediator drops match the selected category or search."
             action={{
               label: 'Reset Filters',
               onClick: () => {
@@ -203,50 +280,258 @@ export function MediatorShopPage() {
             }}
           />
         ) : (
-          <motion.div
-            layout={!shouldReduceMotion}
-            className="sv-product-grid"
-          >
-            <AnimatePresence mode="popLayout">
-              {filteredProducts.map((product) => (
-                <motion.div
-                  key={product.id}
-                  layout={!shouldReduceMotion}
-                  initial={
-                    shouldReduceMotion
-                      ? { opacity: 0 }
-                      : { opacity: 0, y: 10, scale: 0.98 }
+          <>
+            <motion.div
+              layout={!shouldReduceMotion}
+              className="sv-product-grid"
+            >
+              <AnimatePresence mode="popLayout">
+                {filteredProducts.map((product) => (
+                  <motion.div
+                    key={product.id}
+                    layout={!shouldReduceMotion}
+                    initial={
+                      shouldReduceMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, y: 10, scale: 0.98 }
+                    }
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={
+                      shouldReduceMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.96 }
+                    }
+                    transition={{ duration: 0.22 }}
+                    className="flex"
+                  >
+                    <ProductCard
+                      product={product}
+                      mediatorCommission={product.commissionAmount ?? 0}
+                      showCommission
+                      ctaLabel="Place Order"
+                      onBuyNow={(selected) => {
+                        setBuyQuote(null);
+                        setBuyProduct(selected);
+                      }}
+                      className="w-full"
+                    />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </motion.div>
+
+            {products.length >= fixedLimit && fixedLimit < 100 && (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setFixedLimit((prev) => Math.min(prev + 24, 100))
                   }
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={
-                    shouldReduceMotion
-                      ? { opacity: 0 }
-                      : { opacity: 0, scale: 0.96 }
-                  }
-                  transition={{ duration: 0.22 }}
-                  className="flex"
                 >
-                  <ProductCard
-                    product={product}
-                    mediatorCommission={product.commissionAmount ?? 0}
-                    ctaLabel="Place Order"
-                    onBuyNow={(selected) => setBuyProduct(selected)}
-                    className="w-full"
+                  Load More Deals
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Special Deals • Request Price Section */}
+        {filteredRequestProducts.length > 0 && (
+          <section
+            aria-label="Special Deals Request Price"
+            className="flex flex-col gap-3 pt-2"
+          >
+            <div className="sv-special-section-banner flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <SplitTextReveal
+                    as="h2"
+                    text="Special Deals • Request Price"
+                    className="sv-h2 text-ink m-0"
                   />
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </motion.div>
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Request a private mediator quote from Admin before placing an order.
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setQuotesDrawerOpen(true)}
+              >
+                My Quotes ({myRequests.length})
+              </Button>
+            </div>
+
+            <BentoStagger className="sv-product-grid">
+              {filteredRequestProducts.map((item) => {
+                const req =
+                  myRequestMap.get(item.id) ?? item.myRequest ?? null;
+                return (
+                  <BentoTile key={item.id} className="flex">
+                    <RequestPriceCard
+                      product={{
+                        id: item.id,
+                        name: item.name,
+                        imageUrl: item.imageUrl,
+                        category: item.category,
+                        available: item.available,
+                        status: item.status,
+                        myRequest: req,
+                      }}
+                      myRequest={req}
+                      viewerRole="mediator"
+                      requesting={requestingId === item.id}
+                      onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                      onAcceptAndBuy={(_prod, quote) => {
+                        setBuyQuote(quote);
+                        setBuyProduct({
+                          ...item,
+                          myRequest: quote,
+                        });
+                      }}
+                      className="w-full"
+                    />
+                  </BentoTile>
+                );
+              })}
+            </BentoStagger>
+
+            {requestProducts.length >= requestLimit && requestLimit < 100 && (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setRequestLimit((prev) => Math.min(prev + 24, 100))
+                  }
+                >
+                  Load More Special Deals
+                </Button>
+              </div>
+            )}
+          </section>
         )}
       </div>
+
+      {myRequests.length > 0 && (
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
+          data-cart-target="true"
+          onClick={() => setQuotesDrawerOpen(true)}
+          leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
+          className="sv-quote-trigger-pill rounded-full"
+        >
+          My Quotes ({myRequests.length})
+        </Button>
+      )}
+
+      <GlassDrawer
+        open={quotesDrawerOpen}
+        onClose={() => setQuotesDrawerOpen(false)}
+        title="My Private Quotes"
+        subtitle="Mediator quote offers"
+        progressPercent={
+          myRequests.length > 0
+            ? (myRequests.filter(
+                (r) => r.status === 'QUOTED' || r.status === 'ACCEPTED',
+              ).length /
+                myRequests.length) *
+              100
+            : 0
+        }
+      >
+        {myRequests.length === 0 ? (
+          <EmptyState
+            title="No quote requests yet"
+            description="Request a quote on any special catalog item to unlock private pricing."
+          />
+        ) : (
+          <div className="flex flex-col gap-3">
+            {myRequests.map((req) => (
+              <Card key={req.id} className="p-3 flex flex-col gap-2">
+                <div className="flex items-center gap-3">
+                  {req.product?.imageUrl && (
+                    <div className="sv-ledger-thumb shrink-0">
+                      <img
+                        src={req.product.imageUrl}
+                        alt={req.product.name ?? 'Special deal'}
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-col min-w-0 flex-1">
+                    <span className="sv-label font-semibold text-ink line-clamp-2">
+                      {req.product?.name ?? 'Special Deal'}
+                    </span>
+                    <span className="sv-micro text-ink-secondary">
+                      {req.status}
+                    </span>
+                  </div>
+                </div>
+                {req.status === 'QUOTED' && (
+                  <div className="sv-private-quote-box">
+                    <span className="sv-micro text-accent">
+                      YOUR PRIVATE PRICE
+                    </span>
+                    <span className="sv-body font-bold text-ink tabular-nums">
+                      {formatINR(req.quotedOfferPrice ?? 0)}
+                    </span>
+                    {(req.quotedDealFee ?? 0) > 0 && (
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Deal Fee: {formatINR(req.quotedDealFee ?? 0)}
+                      </span>
+                    )}
+                    {typeof req.quotedMediatorCommission === 'number' &&
+                      req.quotedMediatorCommission > 0 && (
+                        <span className="sv-micro font-semibold text-accent tabular-nums">
+                          Your Commission:{' '}
+                          {formatINR(req.quotedMediatorCommission)}
+                        </span>
+                      )}
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      fullWidth
+                      onClick={() => {
+                        setQuotesDrawerOpen(false);
+                        const match = requestProducts.find(
+                          (p) => p.id === req.productId,
+                        );
+                        if (match) {
+                          setBuyQuote(req);
+                          setBuyProduct({ ...match, myRequest: req });
+                        }
+                      }}
+                    >
+                      Accept &amp; Buy Now
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            ))}
+          </div>
+        )}
+      </GlassDrawer>
 
       {buyProduct && (
         <Suspense fallback={null}>
           <BuyNowSheet
             open={Boolean(buyProduct)}
             product={buyProduct}
+            priceRequest={buyQuote}
             products={products}
-            onClose={() => setBuyProduct(null)}
+            onClose={() => {
+              setBuyProduct(null);
+              setBuyQuote(null);
+            }}
             onSubmitted={(created, msg) => {
               queryClient.setQueryData<OrderSubmission[]>(
                 queryKeys.mediatorOrders,
@@ -255,7 +540,11 @@ export function MediatorShopPage() {
               void queryClient.invalidateQueries({
                 queryKey: queryKeys.mediatorOrders,
               });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myPriceRequests,
+              });
               setBuyProduct(null);
+              setBuyQuote(null);
               setToast(msg);
             }}
           />
@@ -263,6 +552,7 @@ export function MediatorShopPage() {
       )}
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
+      </AuroraMeshBackground>
     </AppShell>
   );
 }

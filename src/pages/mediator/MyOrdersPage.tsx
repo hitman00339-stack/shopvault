@@ -96,12 +96,12 @@ export function MyOrdersPage() {
     refetch: refetchOrders,
   } = useQuery({
     queryKey: queryKeys.mediatorOrders,
-    queryFn: fetchMediatorOrders,
+    queryFn: () => fetchMediatorOrders({ take: 100 }),
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.mediatorProducts,
-    queryFn: fetchMediatorProducts,
+    queryFn: () => fetchMediatorProducts({ take: 100 }),
   });
 
   const loading = ordersLoading || productsLoading;
@@ -572,6 +572,10 @@ export function MyOrdersPage() {
                             <Chip tone={isPaid ? 'success' : 'warning'}>
                               {isPaid ? 'Payout Paid' : 'Payout Pending'}
                             </Chip>
+                            {(Boolean(row.priceRequestId) ||
+                              typeof row.quotedOfferPrice === 'number') && (
+                              <Chip tone="info">Private Quote</Chip>
+                            )}
                           </div>
                           <h2 className="sv-body font-semibold text-ink m-0">
                             {productName}

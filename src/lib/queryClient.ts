@@ -65,6 +65,10 @@ export const queryKeys = {
   mediatorDetails: (id: string) => ['users', 'mediator-details', id] as const,
   mediatorCatalog: (id: string) => ['users', 'mediator-catalog', id] as const,
   sharedMediatorView: (shareId: string) => ['public', 'mediator', shareId] as const,
+  specialCatalog: (shareId: string) => ['public', 'special-catalog', shareId] as const,
+  myPriceRequests: ['requests', 'my'] as const,
+  adminPriceRequests: (status?: string) =>
+    ['admin', 'requests', status ?? 'ALL'] as const,
   commissions: ['commissions'] as const,
   abandonedCarts: ['orders', 'abandoned'] as const,
 };

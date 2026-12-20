@@ -4,6 +4,7 @@ import { queryClient } from './lib/queryClient';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { RequireAdmin } from './components/auth/RequireAdmin';
 import { RequireMediator } from './components/auth/RequireMediator';
+import { FlyToCartProvider } from './components/motion';
 import { AuthProvider } from './context/AuthContext';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -11,6 +12,7 @@ import { SignupPage } from './pages/SignupPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { SharedLedgerPage } from './pages/public/SharedLedgerPage';
 import { SharedMediatorPage } from './pages/public/SharedMediatorPage';
+import { SharedSpecialCatalogPage } from './pages/public/SharedSpecialCatalogPage';
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -42,7 +44,8 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <BrowserRouter>
+        <FlyToCartProvider>
+          <BrowserRouter>
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -52,6 +55,10 @@ export function App() {
           <Route
             path="/shared/mediator/:shareId"
             element={<SharedMediatorPage />}
+          />
+          <Route
+            path="/shared/special/:shareId"
+            element={<SharedSpecialCatalogPage />}
           />
 
           {/* User Portal (Protected for Member role) */}
@@ -379,6 +386,7 @@ export function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
+        </FlyToCartProvider>
     </AuthProvider>
     </QueryClientProvider>
   );

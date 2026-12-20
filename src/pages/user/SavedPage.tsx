@@ -32,7 +32,7 @@ export function SavedPage({ onOpenBuyNow }: SavedPageProps) {
 
   useEffect(() => {
     let active = true;
-    fetchProducts()
+    fetchProducts({ take: 100 })
       .then((list) => {
         if (active) setProducts(list);
       })

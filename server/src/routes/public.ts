@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { prisma } from '../prisma';
 import { handleGetSharedLedger } from './orders';
 import { resolveProductImageUrl } from '../utils/productImage';
+import { parsePaginationParams } from '../utils/pagination';
 
 const router = Router();
 
@@ -65,6 +66,105 @@ function derivePublicOrderState(o: {
 }
 
 router.get('/ledger/:shareId', handleGetSharedLedger);
+
+router.get(
+  '/special-catalog/:shareId',
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const shareId = String(req.params.shareId ?? '').trim();
+      if (!shareId) {
+        res.status(400).json({ error: 'Share ID is required.' });
+        return;
+      }
+
+      const catalog = await prisma.sharedSpecialCatalog.findUnique({
+        where: { id: shareId },
+        select: {
+          id: true,
+          title: true,
+          productIds: true,
+          createdAt: true,
+        },
+      });
+
+      if (!catalog) {
+        res.status(404).json({ error: 'Shared special catalog not found.' });
+        return;
+      }
+
+      const rawIds = Array.isArray(catalog.productIds)
+        ? catalog.productIds.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : [];
+      const cappedIds = Array.from(new Set(rawIds)).slice(0, 200);
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        24,
+        100,
+      );
+      const sliceIds = cappedIds.slice(skip, skip + take);
+
+      const rows =
+        sliceIds.length > 0
+          ? await prisma.product.findMany({
+              where: {
+                id: { in: sliceIds },
+                pricingMode: 'REQUEST',
+                isVisible: true,
+                status: { notIn: ['paused', 'PAUSED'] },
+              },
+              select: {
+                id: true,
+                name: true,
+                imageUrl: true,
+                category: true,
+                pricingMode: true,
+                available: true,
+                status: true,
+                sourcePlatform: true,
+                dealType: true,
+                dealCategory: true,
+                dealEndsAt: true,
+                updatedAt: true,
+              },
+            })
+          : [];
+
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const ordered = sliceIds
+        .map((pid) => byId.get(pid))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          imageUrl: resolveProductImageUrl(p.id, p.imageUrl, p.updatedAt),
+          category: (p.category ?? '').trim() || 'Electronics',
+          pricingMode: 'REQUEST' as const,
+          badge: 'Price on Request',
+          available: p.available,
+          status:
+            p.status.toLowerCase() === 'sold_out' || p.available <= 0
+              ? 'sold_out'
+              : p.status,
+          sourcePlatform: p.sourcePlatform,
+          dealType: p.dealType,
+          dealCategory: p.dealCategory,
+          dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
+        }));
+
+      res.json({
+        shareId: catalog.id,
+        title: catalog.title,
+        createdAt: catalog.createdAt.toISOString(),
+        totalCount: cappedIds.length,
+        hasMore: skip + take < cappedIds.length,
+        products: ordered,
+      });
+    } catch (err) {
+      console.error('Get shared special catalog error:', err);
+      res.status(500).json({ error: 'Failed to load shared special catalog.' });
+    }
+  },
+);
 
 router.get(
   '/mediator/:shareId',

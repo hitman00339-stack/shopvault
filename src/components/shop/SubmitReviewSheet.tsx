@@ -6,7 +6,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
-import imageCompression from 'browser-image-compression';
+import { compressUploadImage } from '../../lib/imageCompression';
 import { Clock, ImagePlus, Star, MessageSquareText, X } from 'lucide-react';
 import { BottomSheet, Button, Chip, Input } from '../ui';
 import type {
@@ -169,28 +169,11 @@ export function SubmitReviewSheet({
     setError(undefined);
     setSubmitting(true);
     try {
-      let uploadFile: File = screenshotFile;
-      try {
-        const compressed = await imageCompression(screenshotFile, {
-          maxSizeMB: 0.5,
-          maxWidthOrHeight: 1200,
-          useWebWorker: true,
-        });
-        uploadFile =
-          compressed instanceof File
-            ? compressed
-            : new File([compressed], screenshotFile.name || 'review-proof.jpg', {
-                type:
-                  (compressed as Blob).type ||
-                  screenshotFile.type ||
-                  'image/jpeg',
-              });
-      } catch (compressionErr) {
-        console.warn(
-          'Review screenshot compression fallback to original:',
-          compressionErr,
-        );
-      }
+      const uploadFile = await compressUploadImage(screenshotFile, {
+        maxSizeMB: 0.5,
+        maxWidthOrHeight: 1200,
+        preferredMimeType: 'image/webp',
+      });
 
       const formData = new FormData();
       formData.append('submittedDealType', submittedDealType);

@@ -30,6 +30,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import {
   DEFAULT_PRODUCT_IMAGE,
+  withQuotedOrderPricing,
   type OrderStatus,
   type OrderSubmission,
   type Product,
@@ -109,12 +110,12 @@ export function DashboardPage() {
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.products,
-    queryFn: fetchProducts,
+    queryFn: () => fetchProducts({ take: 100 }),
   });
 
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
     queryKey: queryKeys.userOrders,
-    queryFn: fetchUserOrders,
+    queryFn: () => fetchUserOrders({ take: 100 }),
   });
 
   const loading = productsLoading || ordersLoading;
@@ -164,12 +165,10 @@ export function DashboardPage() {
     let rejected = 0;
 
     for (const order of orders) {
-      const prod =
-        productById[order.productId] ??
-        order.product ??
-        (order.offerPrice !== undefined
-          ? { offerPrice: order.offerPrice }
-          : undefined);
+      const prod = withQuotedOrderPricing(
+        order,
+        productById[order.productId] ?? order.product,
+      );
       const isPaid =
         order.userPayoutStatus === 'PAID' ||
         order.payoutStatus === 'PAID_TO_USER';
@@ -323,12 +322,10 @@ export function DashboardPage() {
       header: 'PAYOUT',
       align: 'right',
       render: (row) => {
-        const prod =
-          productById[row.productId] ??
-          row.product ??
-          (row.offerPrice !== undefined
-            ? { offerPrice: row.offerPrice }
-            : undefined);
+        const prod = withQuotedOrderPricing(
+          row,
+          productById[row.productId] ?? row.product,
+        );
         const payout = calculateOrderFinances(
           row,
           prod,
@@ -718,12 +715,10 @@ export function DashboardPage() {
 
               <div className="sv-mobile-cards">
                 {recentOrders.map((row) => {
-                  const prod =
-                    productById[row.productId] ??
-                    row.product ??
-                    (row.offerPrice !== undefined
-                      ? { offerPrice: row.offerPrice }
-                      : undefined);
+                  const prod = withQuotedOrderPricing(
+                    row,
+                    productById[row.productId] ?? row.product,
+                  );
                   const payout = calculateOrderFinances(
                     row,
                     prod,
