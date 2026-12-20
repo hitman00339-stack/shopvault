@@ -20,6 +20,11 @@ const SharedFixedCatalogPage = lazy(() =>
     default: m.SharedFixedCatalogPage,
   })),
 );
+const PublicFixedProductPage = lazy(() =>
+  import('./pages/public/PublicFixedProductPage').then((m) => ({
+    default: m.PublicFixedProductPage,
+  })),
+);
 const FixedCatalogPage = lazy(() =>
   import('./pages/admin/FixedCatalogPage').then((m) => ({
     default: m.FixedCatalogPage,
@@ -83,6 +88,20 @@ export function App() {
                 }
               >
                 <SharedFixedCatalogPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/fixed-product/:productId"
+            element={
+              <Suspense
+                fallback={
+                  <div className="min-h-dvh bg-canvas flex items-center justify-center">
+                    <span className="sv-spinner" aria-label="Loading product" />
+                  </div>
+                }
+              >
+                <PublicFixedProductPage />
               </Suspense>
             }
           />

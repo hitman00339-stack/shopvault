@@ -2,7 +2,9 @@ import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ChevronRight, Lock, Moon, Sparkles, Sun } from 'lucide-react';
+import { ChevronRight, Layers, Lock, Moon, Sparkles, Sun } from 'lucide-react';
+import { FixedProductCard } from '../components/shop/FixedProductCard';
+import { FixedProductDetailModal } from '../components/shop/FixedProductDetailModal';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import { RequestPriceCard } from '../components/shop/RequestPriceCard';
 import {
@@ -14,7 +16,7 @@ import {
   SplitTextReveal,
 } from '../components/motion';
 import { Button, Card, Chip, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
-import type { DealCategory, Product } from '../data/products';
+import type { DealCategory, DirectOrder, PriceRequest, Product } from '../data/products';
 import {
   extractProductCategoryPills,
   matchesProductCategory,
@@ -33,6 +35,12 @@ import { useTheme } from '../lib/theme';
 const BuyNowSheet = lazy(() =>
   import('../components/shop/BuyNowSheet').then((m) => ({
     default: m.BuyNowSheet,
+  })),
+);
+
+const DirectCheckoutSheet = lazy(() =>
+  import('../components/shop/DirectCheckoutSheet').then((m) => ({
+    default: m.DirectCheckoutSheet,
   })),
 );
 
@@ -63,6 +71,13 @@ export function LandingPage() {
   const [limit, setLimit] = useState(24);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
+    null,
+  );
+  const [directBuyTarget, setDirectBuyTarget] = useState<{
+    product: Product;
+    quote?: PriceRequest | null;
+  } | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -78,7 +93,12 @@ export function LandingPage() {
     refetch,
   } = useQuery({
     queryKey: [...queryKeys.products, 'landing', limit],
-    queryFn: () => fetchProducts({ take: limit }),
+    queryFn: () => fetchProducts({ catalogType: 'NORMAL', take: limit }),
+  });
+
+  const { data: fixedCatalogRaw = [] } = useQuery({
+    queryKey: [...queryKeys.products, 'landing-fixed-catalog'],
+    queryFn: () => fetchProducts({ catalogType: 'FIXED', take: 48 }),
   });
 
   const { data: myRequests = [] } = useQuery({
@@ -102,19 +122,40 @@ export function LandingPage() {
     [products],
   );
 
+  const liveFixedCatalog = useMemo(
+    () => fixedCatalogRaw.filter((p) => p.status !== 'paused'),
+    [fixedCatalogRaw],
+  );
+
   const requestOffers = useMemo(
-    () => liveOffers.filter((p) => p.pricingMode === 'REQUEST'),
-    [liveOffers],
+    () => [
+      ...liveOffers.filter((p) => p.pricingMode === 'REQUEST'),
+      ...liveFixedCatalog.filter((p) => p.pricingMode === 'REQUEST'),
+    ],
+    [liveOffers, liveFixedCatalog],
+  );
+
+  const directFixedOffers = useMemo(
+    () =>
+      liveFixedCatalog.filter(
+        (p) =>
+          p.pricingMode !== 'REQUEST' &&
+          matchesProductCategory(p, selectedProductCategory),
+      ),
+    [liveFixedCatalog, selectedProductCategory],
   );
 
   const fixedLiveOffers = useMemo(
-    () => liveOffers.filter((p) => p.pricingMode !== 'REQUEST'),
+    () =>
+      liveOffers.filter(
+        (p) => p.catalogType !== 'FIXED' && p.pricingMode !== 'REQUEST',
+      ),
     [liveOffers],
   );
 
   const productCategories = useMemo(
-    () => extractProductCategoryPills(liveOffers),
-    [liveOffers],
+    () => extractProductCategoryPills([...liveOffers, ...liveFixedCatalog]),
+    [liveOffers, liveFixedCatalog],
   );
 
   const filteredOffers = useMemo(() => {
@@ -360,7 +401,7 @@ export function LandingPage() {
                 </Card>
               ))}
             </div>
-          ) : filteredOffers.length === 0 ? (
+          ) : filteredOffers.length === 0 && directFixedOffers.length === 0 ? (
             <EmptyState
               title={
                 selectedCategory === 'EXCHANGE'
@@ -419,6 +460,45 @@ export function LandingPage() {
             </motion.div>
           )}
 
+          {!loading && directFixedOffers.length > 0 && (
+            <section
+              aria-label="Direct Store Fixed Catalog"
+              className="flex flex-col gap-3 pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-accent" aria-hidden="true" />
+                    <SplitTextReveal
+                      as="h2"
+                      text="Direct Store • Fixed Catalog"
+                      className="sv-h2 text-ink m-0"
+                    />
+                  </div>
+                  <span className="sv-label text-ink-secondary">
+                    Buy directly on ShopVault — instant order placement, no review form required.
+                  </span>
+                </div>
+                <Chip tone="purple">{directFixedOffers.length} items</Chip>
+              </div>
+
+              <BentoStagger className="sv-product-grid">
+                {directFixedOffers.map((product) => (
+                  <BentoTile key={product.id} className="flex">
+                    <FixedProductCard
+                      product={product}
+                      onInspect={(prod) => setFixedInspectProduct(prod)}
+                      onBuyNow={(prod) =>
+                        setDirectBuyTarget({ product: prod })
+                      }
+                      className="w-full"
+                    />
+                  </BentoTile>
+                ))}
+              </BentoStagger>
+            </section>
+          )}
+
           {!loading && requestOffers.length > 0 && (
             <section
               aria-label="Special Deals — Request Price"
@@ -465,8 +545,12 @@ export function LandingPage() {
                           : 'Login to Request',
                     onAction: () => {
                       if (isQuoted) {
-                        setHasOpenedBuy(true);
-                        setBuyProduct({ ...product, myRequest: req });
+                        if (product.catalogType === 'FIXED') {
+                          setDirectBuyTarget({ product, quote: req });
+                        } else {
+                          setHasOpenedBuy(true);
+                          setBuyProduct({ ...product, myRequest: req });
+                        }
                       } else if (!req || req.status === 'REJECTED') {
                         void handleRequestPrice(product.id);
                       }
@@ -497,11 +581,15 @@ export function LandingPage() {
                         requesting={requestingId === product.id}
                         onRequestPrice={(pid) => void handleRequestPrice(pid)}
                         onAcceptAndBuy={(_prod, quote) => {
-                          setHasOpenedBuy(true);
-                          setBuyProduct({
-                            ...product,
-                            myRequest: quote,
-                          });
+                          if (product.catalogType === 'FIXED') {
+                            setDirectBuyTarget({ product, quote });
+                          } else {
+                            setHasOpenedBuy(true);
+                            setBuyProduct({
+                              ...product,
+                              myRequest: quote,
+                            });
+                          }
                         }}
                         className="w-full"
                       />
@@ -534,6 +622,39 @@ export function LandingPage() {
             priceRequest={buyProduct?.myRequest ?? null}
             onClose={() => setBuyProduct(null)}
             onSubmitted={(_order, message) => setToast(message)}
+          />
+        </Suspense>
+      )}
+
+      <FixedProductDetailModal
+        open={Boolean(fixedInspectProduct)}
+        product={fixedInspectProduct}
+        onClose={() => setFixedInspectProduct(null)}
+        onBuyNow={(prod) => {
+          setFixedInspectProduct(null);
+          setDirectBuyTarget({ product: prod });
+        }}
+      />
+
+      {directBuyTarget && (
+        <Suspense fallback={null}>
+          <DirectCheckoutSheet
+            open={Boolean(directBuyTarget)}
+            product={directBuyTarget.product}
+            priceRequest={directBuyTarget.quote ?? null}
+            onClose={() => setDirectBuyTarget(null)}
+            onOrderPlaced={(order: DirectOrder) => {
+              setDirectBuyTarget(null);
+              setToast(
+                `Order #${order.orderNumber} placed for ${order.productName}.`,
+              );
+              void queryClient.invalidateQueries({
+                queryKey: [...queryKeys.products, 'landing-fixed-catalog'],
+              });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myPriceRequests,
+              });
+            }}
           />
         </Suspense>
       )}

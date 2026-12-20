@@ -3,9 +3,10 @@ import { Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { BottomSheet, Button, Card, Chip, Input } from '../ui';
-import type { Brand, OrderSubmission, Product } from '../../data/products';
+import type { Brand, DirectOrder, OrderSubmission, Product } from '../../data/products';
 import {
   fetchAllOrders,
+  fetchAdminDirectOrders,
   fetchBrands,
   fetchMediators,
   fetchProducts,
@@ -43,6 +44,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const [userPayoutFilter, setUserPayoutFilter] = useState<PayoutFilter>('All');
   const [mediatorPayoutFilter, setMediatorPayoutFilter] =
     useState<PayoutFilter>('All');
+  const [includeDirectOrders, setIncludeDirectOrders] = useState(false);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -54,6 +56,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
+  const [directOrders, setDirectOrders] = useState<DirectOrder[]>([]);
   const [mediators, setMediators] = useState<string[]>([]);
 
   useEffect(() => {
@@ -63,12 +66,14 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       fetchBrands().catch(() => []),
       fetchProducts({ take: 100 }).catch(() => []),
       fetchAllOrders({ take: 100 }).catch(() => []),
+      fetchAdminDirectOrders({ take: 200 }).catch(() => []),
       fetchMediators().catch(() => []),
-    ]).then(([b, p, o, m]) => {
+    ]).then(([b, p, o, dOrders, m]) => {
       if (!active) return;
       setBrands(b);
       setProducts(p);
       setOrders(o);
+      setDirectOrders(dOrders);
       setMediators(Array.from(new Set(m.map((item) => item.name))));
     });
     return () => {
@@ -164,6 +169,37 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
     mediatorPayoutFilter,
   ]);
 
+  const filteredDirectOrders = useMemo(() => {
+    if (!includeDirectOrders) return [];
+    if (
+      brandFilter !== 'All' ||
+      mediatorFilter !== 'All' ||
+      sellerStatusFilter !== 'All' ||
+      userPayoutFilter !== 'All' ||
+      mediatorPayoutFilter !== 'All'
+    ) {
+      return [];
+    }
+    return directOrders.filter((d) => {
+      const dateStr = d.createdAt.slice(0, 10);
+      if (startDate && dateStr < startDate) return false;
+      if (endDate && dateStr > endDate) return false;
+      return true;
+    });
+  }, [
+    includeDirectOrders,
+    directOrders,
+    brandFilter,
+    mediatorFilter,
+    sellerStatusFilter,
+    userPayoutFilter,
+    mediatorPayoutFilter,
+    startDate,
+    endDate,
+  ]);
+
+  const totalExportCount = exportRows.length + filteredDirectOrders.length;
+
   const handleDownloadCsv = () => {
     const headers = [
       'Order Date',
@@ -191,6 +227,20 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
           .map(escapeCsvCell)
           .join(','),
       ),
+      ...filteredDirectOrders.map((d) =>
+        [
+          d.createdAt.slice(0, 10),
+          d.orderNumber,
+          String(d.totalAmount),
+          `${d.productName} (Qty ${d.quantity})`,
+          d.customerName,
+          '0',
+          'Direct Store Order',
+          d.status,
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      ),
     ];
 
     const blob = new Blob([lines.join('\n')], {
@@ -205,7 +255,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
 
-    onExported?.(`Downloaded CSV (${exportRows.length} orders).`);
+    onExported?.(`Downloaded CSV (${totalExportCount} orders).`);
     onClose();
   };
 
@@ -229,18 +279,30 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       60,
     );
 
-    const body = exportRows.map(
-      ({ order, productName, adminCommission, sellerStatus }) => [
-        order.orderDate,
-        order.orderId || order.id.slice(-6),
-        formatINR(order.orderAmount),
-        productName,
-        order.forUserName || order.reviewerProfileName || 'Shopper',
-        formatINR(adminCommission),
-        order.reviewLink || '-',
-        sellerStatus,
-      ],
-    );
+    const body = [
+      ...exportRows.map(
+        ({ order, productName, adminCommission, sellerStatus }) => [
+          order.orderDate,
+          order.orderId || order.id.slice(-6),
+          formatINR(order.orderAmount),
+          productName,
+          order.forUserName || order.reviewerProfileName || 'Shopper',
+          formatINR(adminCommission),
+          order.reviewLink || '-',
+          sellerStatus,
+        ],
+      ),
+      ...filteredDirectOrders.map((d) => [
+        d.createdAt.slice(0, 10),
+        d.orderNumber,
+        formatINR(d.totalAmount),
+        `${d.productName} (Qty ${d.quantity})`,
+        d.customerName,
+        'Rs. 0',
+        'Direct Store Order',
+        d.status,
+      ]),
+    ];
 
     autoTable(doc, {
       startY: 76,
@@ -262,7 +324,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
     });
 
     doc.save('shopvault-orders-export.pdf');
-    onExported?.(`Downloaded PDF (${exportRows.length} orders).`);
+    onExported?.(`Downloaded PDF (${totalExportCount} orders).`);
     onClose();
   };
 
@@ -385,13 +447,35 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
           </div>
         </div>
 
+        <div className="flex items-center justify-between gap-3 py-1">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeDirectOrders}
+            onClick={() => setIncludeDirectOrders((v) => !v)}
+            className="sv-ios-switch-btn"
+          >
+            <span
+              className={`sv-ios-switch-track ${
+                includeDirectOrders ? 'sv-ios-switch-track--on' : ''
+              }`.trim()}
+              aria-hidden="true"
+            >
+              <span className="sv-ios-switch-thumb" />
+            </span>
+            <span className="sv-label text-ink">
+              Include Direct Store Orders (Fixed Catalog)
+            </span>
+          </button>
+        </div>
+
         <Card className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Download className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
             <span className="sv-label text-ink">Ready to export</span>
           </div>
-          <Chip tone={exportRows.length > 0 ? 'success' : 'neutral'}>
-            {exportRows.length} matching orders
+          <Chip tone={totalExportCount > 0 ? 'success' : 'neutral'}>
+            {totalExportCount} matching orders
           </Chip>
         </Card>
 
@@ -400,7 +484,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
             variant="primary"
             fullWidth
             leftIcon={<FileSpreadsheet className="w-4 h-4" />}
-            disabled={exportRows.length === 0}
+            disabled={totalExportCount === 0}
             onClick={handleDownloadCsv}
           >
             Download CSV
@@ -409,7 +493,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
             variant="primary"
             fullWidth
             leftIcon={<FileText className="w-4 h-4" />}
-            disabled={exportRows.length === 0}
+            disabled={totalExportCount === 0}
             onClick={handleDownloadPdf}
           >
             Download PDF

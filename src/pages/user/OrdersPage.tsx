@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { CheckCircle2, Clock, IndianRupee, Layers } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { DirectOrdersSection } from '../../components/shop/DirectOrdersSection';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
   BottomSheet,
@@ -25,6 +26,7 @@ import {
 } from '../../data/products';
 import {
   deriveEscrowOrderState,
+  fetchMyDirectOrders,
   fetchProducts,
   fetchUserOrders,
   formatINR,
@@ -82,7 +84,12 @@ export function OrdersPage() {
     queryFn: () => fetchProducts({ take: 100 }),
   });
 
-  const loading = ordersLoading || productsLoading;
+  const { data: directOrders = [], isLoading: directOrdersLoading } = useQuery({
+    queryKey: queryKeys.myDirectOrders,
+    queryFn: fetchMyDirectOrders,
+  });
+
+  const loading = ordersLoading || productsLoading || directOrdersLoading;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [reopenTarget, setReopenTarget] = useState<{
     orderId: string;
@@ -527,7 +534,7 @@ export function OrdersPage() {
               </Card>
             ))}
           </div>
-        ) : orders.length === 0 ? (
+        ) : orders.length === 0 && directOrders.length === 0 ? (
           <EmptyState
             title="No orders yet. Time to grab your first deal!"
             description="Orders you submit through Buy Now within the 20-hour window will appear here."
@@ -538,6 +545,8 @@ export function OrdersPage() {
           />
         ) : (
           <>
+            {orders.length > 0 && (
+              <>
             <motion.div
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
@@ -751,6 +760,10 @@ export function OrdersPage() {
                 );
               })}
             </div>
+              </>
+            )}
+
+            <DirectOrdersSection orders={directOrders} />
           </>
         )}
       </div>

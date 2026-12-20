@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { MorphingCTA } from '../../components/motion';
-import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
   Button,
   Card,
@@ -28,6 +27,7 @@ import {
   fetchAdminFixedCatalog,
   fetchAdminFixedCatalogPdfData,
   fetchBrands,
+  formatINR,
   toggleProductVisibility,
   type AdminFixedCatalogProduct,
 } from '../../lib/api';
@@ -165,6 +165,20 @@ export function FixedCatalogPage() {
     }
   };
 
+  const handleCopyProductLink = async (product: AdminFixedCatalogProduct) => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    const link = `${origin}/fixed-product/${product.id}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setToastTone('success');
+      setToast(`Product link copied: ${link}`);
+    } catch {
+      setToastTone('danger');
+      setToast('Copy failed.');
+    }
+  };
+
   const columns: TableColumn<AdminFixedCatalogProduct>[] = [
     {
       key: 'product',
@@ -185,7 +199,8 @@ export function FixedCatalogPage() {
               {row.name}
             </span>
             <span className="sv-micro text-ink-secondary truncate max-w-xs">
-              {row.category || 'Electronics'} · {row.dealCategory} · {row.dealType}
+              {row.category || 'Electronics'}
+              {row.description ? ` · ${row.description}` : ''}
             </span>
           </div>
         </div>
@@ -193,15 +208,29 @@ export function FixedCatalogPage() {
     },
     {
       key: 'platform',
-      header: 'Source',
+      header: 'Channel',
       align: 'left',
-      render: (row) => <SourceBadge platform={row.sourcePlatform} />,
+      render: () => <Chip tone="purple">Direct Store</Chip>,
     },
     {
       key: 'pricing',
-      header: 'Pricing',
+      header: 'Selling Price',
       align: 'left',
-      render: () => <Chip tone="info">Price on Request</Chip>,
+      render: (row) =>
+        row.pricingMode === 'REQUEST' ? (
+          <Chip tone="info">Price on Request</Chip>
+        ) : (
+          <div className="flex items-baseline gap-2">
+            <span className="sv-body font-semibold text-accent tabular-nums">
+              {formatINR(row.offerPrice)}
+            </span>
+            {row.actualPrice > row.offerPrice && (
+              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                {formatINR(row.actualPrice)}
+              </span>
+            )}
+          </div>
+        ),
     },
     {
       key: 'available',
@@ -247,18 +276,29 @@ export function FixedCatalogPage() {
     },
     {
       key: 'actions',
-      header: 'Action',
+      header: 'Actions',
       align: 'right',
       render: (row) => (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
-          onClick={() => navigate(`/admin/products/${row.id}/edit`)}
-        >
-          Edit
-        </Button>
+        <div className="inline-flex items-center justify-end gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => void handleCopyProductLink(row)}
+          >
+            Copy Link
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
+            onClick={() => navigate(`/admin/products/${row.id}/edit`)}
+          >
+            Edit
+          </Button>
+        </div>
       ),
     },
   ];
@@ -403,20 +443,35 @@ export function FixedCatalogPage() {
                     </div>
                     <div className="flex-1 min-w-0 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-2">
-                        <SourceBadge platform={row.sourcePlatform} />
-                        <Chip tone="purple">Fixed</Chip>
+                        <Chip tone="purple">Direct Store</Chip>
+                        <Chip tone="neutral">{row.category || 'Electronics'}</Chip>
                       </div>
                       <h2 className="sv-body font-semibold text-ink m-0">
                         {row.name}
                       </h2>
-                      <span className="sv-micro text-ink-secondary">
-                        {row.category || 'Electronics'} · {row.dealCategory} · {row.dealType}
-                      </span>
+                      {row.description && (
+                        <span className="sv-micro text-ink-secondary line-clamp-2">
+                          {row.description}
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <Chip tone="info">Price on Request</Chip>
+                    {row.pricingMode === 'REQUEST' ? (
+                      <Chip tone="info">Price on Request</Chip>
+                    ) : (
+                      <div className="flex items-baseline gap-2">
+                        <span className="sv-h2 font-semibold text-accent tabular-nums m-0">
+                          {formatINR(row.offerPrice)}
+                        </span>
+                        {row.actualPrice > row.offerPrice && (
+                          <span className="sv-label text-ink-tertiary line-through tabular-nums">
+                            {formatINR(row.actualPrice)}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <span className="sv-label text-ink-secondary tabular-nums">
                       {row.available} units
                     </span>
@@ -443,15 +498,26 @@ export function FixedCatalogPage() {
                         {row.isVisible !== false ? 'Visible' : 'Hidden'}
                       </span>
                     </button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
-                      onClick={() => navigate(`/admin/products/${row.id}/edit`)}
-                    >
-                      Edit
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                        onClick={() => void handleCopyProductLink(row)}
+                      >
+                        Link
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
+                        onClick={() => navigate(`/admin/products/${row.id}/edit`)}
+                      >
+                        Edit
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               ))}

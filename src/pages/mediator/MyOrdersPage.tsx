@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, Clock, IndianRupee, Layers, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { DirectOrdersSection } from '../../components/shop/DirectOrdersSection';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
   Button,
@@ -25,6 +26,7 @@ import {
   deriveEscrowOrderState,
   fetchMediatorOrders,
   fetchMediatorProducts,
+  fetchMyDirectOrders,
   requestOrderRefund,
 } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
@@ -104,7 +106,12 @@ export function MyOrdersPage() {
     queryFn: () => fetchMediatorProducts({ take: 100 }),
   });
 
-  const loading = ordersLoading || productsLoading;
+  const { data: directOrders = [], isLoading: directOrdersLoading } = useQuery({
+    queryKey: queryKeys.myDirectOrders,
+    queryFn: fetchMyDirectOrders,
+  });
+
+  const loading = ordersLoading || productsLoading || directOrdersLoading;
 
   const productById = useMemo(
     () =>
@@ -506,7 +513,7 @@ export function MyOrdersPage() {
               onClick: () => void refetchOrders(),
             }}
           />
-        ) : visibleOrders.length === 0 ? (
+        ) : visibleOrders.length === 0 && directOrders.length === 0 ? (
           <EmptyState
             title="No orders yet. Time to grab your first deal!"
             description="Browse active deals with guaranteed mediator commissions to place your first order."
@@ -517,6 +524,8 @@ export function MyOrdersPage() {
           />
         ) : (
           <>
+            {visibleOrders.length > 0 && (
+              <>
             <motion.div
               initial={fadeUpInitial}
               animate={fadeUpAnimate}
@@ -673,6 +682,10 @@ export function MyOrdersPage() {
                 );
               })}
             </div>
+              </>
+            )}
+
+            <DirectOrdersSection orders={directOrders} />
           </>
         )}
       </div>

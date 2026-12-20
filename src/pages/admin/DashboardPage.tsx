@@ -49,6 +49,7 @@ import {
   createSharedLedgerLink,
   deriveEscrowOrderState,
   fetchAbandonedCarts,
+  fetchAdminDirectOrders,
   fetchAdminOverdueReviews,
   fetchAdminPriceRequests,
   fetchAllOrders,
@@ -64,6 +65,7 @@ import {
   updateOrderTriplePayoutStatus,
   type AbandonedCartRecord,
 } from '../../lib/api';
+import { AdminDirectOrdersSection } from '../../components/admin/AdminDirectOrdersSection';
 import { AdminPriceRequestsSection } from '../../components/admin/AdminPriceRequestsSection';
 import { useDebounce } from '../../lib/useDebounce';
 import {
@@ -82,6 +84,7 @@ const ExportSheet = lazy(() =>
 
 type AdminTab =
   | 'Overview'
+  | 'Direct Orders'
   | 'Price Requests'
   | 'Reviews to Approve'
   | 'Overdue Reviews'
@@ -94,6 +97,7 @@ type AdminTab =
 
 const ADMIN_TABS: AdminTab[] = [
   'Overview',
+  'Direct Orders',
   'Price Requests',
   'Reviews to Approve',
   'Overdue Reviews',
@@ -130,6 +134,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
 
 function resolveTabFromQueryParam(rawParam: string | null): AdminTab | null {
   const norm = (rawParam ?? '').trim().toLowerCase();
+  if (norm === 'direct' || norm === 'direct-orders') return 'Direct Orders';
   if (norm === 'requests' || norm === 'price-requests') return 'Price Requests';
   if (norm === 'reviews') return 'Reviews to Approve';
   if (norm === 'overdue' || norm === 'overdue-reviews') return 'Overdue Reviews';
@@ -351,6 +356,11 @@ export function DashboardPage() {
   const { data: allOverdueOrders = [] } = useQuery({
     queryKey: queryKeys.adminOverdueReviews({}),
     queryFn: () => fetchAdminOverdueReviews(),
+  });
+
+  const { data: placedDirectOrders = [] } = useQuery({
+    queryKey: queryKeys.adminDirectOrders('PLACED', 200),
+    queryFn: () => fetchAdminDirectOrders({ status: 'PLACED', take: 200 }),
   });
 
   const {
@@ -1924,15 +1934,17 @@ export function DashboardPage() {
             {ADMIN_TABS.map((tab) => {
               const selected = activeTab === tab;
               const tabBadgeCount =
-                tab === 'Price Requests'
-                  ? pendingPriceRequests.length
-                  : tab === 'Reviews to Approve'
-                    ? pendingReviews.length
-                    : tab === 'Overdue Reviews'
-                      ? allOverdueOrders.length
-                      : tab === 'All Done'
-                        ? completedCountBadge
-                        : 0;
+                tab === 'Direct Orders'
+                  ? placedDirectOrders.length
+                  : tab === 'Price Requests'
+                    ? pendingPriceRequests.length
+                    : tab === 'Reviews to Approve'
+                      ? pendingReviews.length
+                      : tab === 'Overdue Reviews'
+                        ? allOverdueOrders.length
+                        : tab === 'All Done'
+                          ? completedCountBadge
+                          : 0;
               return (
                 <button
                   key={tab}
@@ -1954,7 +1966,8 @@ export function DashboardPage() {
                         tone={
                           tab === 'Overdue Reviews'
                             ? 'danger'
-                            : tab === 'Reviews to Approve'
+                            : tab === 'Reviews to Approve' ||
+                                tab === 'Direct Orders'
                               ? 'warning'
                               : 'success'
                         }
@@ -3658,6 +3671,15 @@ export function DashboardPage() {
               </>
             )}
           </section>
+        )}
+
+        {!loading && activeTab === 'Direct Orders' && (
+          <AdminDirectOrdersSection
+            onNotify={(message, tone = 'success') => {
+              setToastTone(tone);
+              setToast(message);
+            }}
+          />
         )}
 
         {!loading && activeTab === 'Price Requests' && (

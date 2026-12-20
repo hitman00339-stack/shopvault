@@ -1079,6 +1079,7 @@ interface SharedLedgerFilters {
   submittedEndDate?: string;
   statusFilter?: string;
   completedOnly?: boolean;
+  includeDirectOrders?: boolean;
   query?: string;
 }
 
@@ -1089,6 +1090,9 @@ interface PublicSharedLedgerRow {
   orderAmount: number;
   submittedAt: string;
   createdAt?: string;
+  isDirectOrder?: boolean;
+  quantity?: number;
+  unitPrice?: number;
   dealType: string;
   submittedDealType?: string;
   productId: string;
@@ -1160,6 +1164,9 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
     orderAmount: Number(r.orderAmount ?? 0) || 0,
     submittedAt: typeof r.submittedAt === 'string' ? r.submittedAt : '',
     ...(typeof r.createdAt === 'string' ? { createdAt: r.createdAt } : {}),
+    ...(r.isDirectOrder ? { isDirectOrder: true } : {}),
+    ...(typeof r.quantity === 'number' ? { quantity: r.quantity } : {}),
+    ...(typeof r.unitPrice === 'number' ? { unitPrice: r.unitPrice } : {}),
     dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
     ...(r.submittedDealType === 'REVIEW' || r.submittedDealType === 'RATING'
       ? { submittedDealType: r.submittedDealType }
@@ -1223,6 +1230,7 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
   const submittedEndDate = String(rawFilters.submittedEndDate ?? '').trim();
   const statusFilter = String(rawFilters.statusFilter ?? 'All').trim() || 'All';
   const completedOnly = Boolean(rawFilters.completedOnly);
+  const includeDirectOrders = Boolean(rawFilters.includeDirectOrders);
   const query = String(rawFilters.query ?? '').trim();
 
   let resolvedBrandName = '';
@@ -1265,6 +1273,7 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
     submittedEndDate,
     statusFilter,
     completedOnly,
+    includeDirectOrders,
     query,
   };
 }
@@ -1418,6 +1427,93 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
     refundStatus: o.refundStatus,
   }));
 
+  if (meta.includeDirectOrders && !meta.brandId && !meta.completedOnly) {
+    const directCandidates = await prisma.directOrder.findMany({
+      where: {
+        ...(gte || lte
+          ? {
+              createdAt: {
+                ...(gte ? { gte } : {}),
+                ...(lte ? { lte } : {}),
+              },
+            }
+          : {}),
+        ...(meta.productId ? { productId: meta.productId } : {}),
+        ...(meta.mediatorId ? { userId: meta.mediatorId } : {}),
+      },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            updatedAt: true,
+          },
+        },
+        user: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+
+    const filteredDirect = directCandidates.filter((d) => {
+      const dDate = d.createdAt.toISOString().slice(0, 10);
+      if (meta.startDate && dDate < meta.startDate) return false;
+      if (meta.endDate && dDate > meta.endDate) return false;
+      if (searchQuery) {
+        const hay = [
+          d.orderNumber,
+          d.customerName,
+          d.product?.name ?? '',
+          d.user?.name ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(searchQuery)) return false;
+      }
+      return true;
+    });
+
+    for (const d of filteredDirect) {
+      rows.push({
+        id: d.id,
+        orderId: d.orderNumber,
+        orderDate: d.createdAt.toISOString().slice(0, 10),
+        orderAmount: d.totalAmount,
+        submittedAt: d.createdAt.toISOString(),
+        createdAt: d.createdAt.toISOString(),
+        isDirectOrder: true,
+        quantity: d.quantity,
+        unitPrice: d.unitPrice,
+        dealType: 'direct',
+        productId: d.productId,
+        productName: d.product?.name ?? 'Fixed Catalog Product',
+        productImageUrl: resolveProductImageUrl(
+          d.product?.id ?? d.productId,
+          d.product?.imageUrl,
+          d.product?.updatedAt,
+        ),
+        sourcePlatform: '',
+        brandName: '—',
+        customerName: d.customerName,
+        reviewerName: d.customerName,
+        createdByRole: d.orderedByRole || 'guest',
+        mediatorName:
+          d.orderedByRole === 'mediator' && d.user?.name
+            ? d.user.name
+            : 'Direct Store',
+        screenshotUrl: '',
+        status: d.status,
+        verificationStatus: 'verified',
+        adminVerificationStatus: 'VERIFIED',
+        reviewApprovalStatus: 'NONE',
+        payoutStatus: 'PENDING',
+        refundStatus: 'NONE',
+      });
+    }
+    rows.sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt));
+  }
+
   return { meta, rows };
 }
 
@@ -1439,6 +1535,7 @@ router.post(
         submittedEndDate: String(body.submittedEndDate ?? '').trim(),
         statusFilter: String(body.statusFilter ?? 'All').trim() || 'All',
         completedOnly: Boolean(body.completedOnly),
+        includeDirectOrders: Boolean(body.includeDirectOrders),
         query: String(body.query ?? '').trim(),
       };
 
@@ -1490,6 +1587,7 @@ function buildSharedLedgerPayload(
       submittedEndDate: meta.submittedEndDate,
       statusFilter: meta.statusFilter,
       completedOnly: meta.completedOnly,
+      includeDirectOrders: meta.includeDirectOrders,
       query: meta.query,
     },
     filterSummary: {

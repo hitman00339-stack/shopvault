@@ -136,6 +136,9 @@ export function SharedLedgerPage() {
   } else if (data?.filterSummary.completedOnly) {
     filterChips.push('Status: All Done');
   }
+  if (data?.filterSummary.includeDirectOrders) {
+    filterChips.push('Includes Direct Orders');
+  }
 
   return (
     <div className="min-h-dvh bg-canvas text-ink flex flex-col">
@@ -257,17 +260,42 @@ export function SharedLedgerPage() {
                 </thead>
                 <tbody>
                   {rows.map((row) => {
-                    const escrow = deriveEscrowOrderState(toEscrowInput(row));
+                    const isDirect = Boolean(row.isDirectOrder);
+                    const escrow = isDirect
+                      ? null
+                      : deriveEscrowOrderState(toEscrowInput(row));
+                    const directTone: 'warning' | 'info' | 'success' | 'danger' =
+                      row.status === 'DELIVERED'
+                        ? 'success'
+                        : row.status === 'CONFIRMED'
+                          ? 'info'
+                          : row.status === 'CANCELLED'
+                            ? 'danger'
+                            : 'warning';
+                    const directLabel =
+                      row.status === 'DELIVERED'
+                        ? 'Direct · Delivered'
+                        : row.status === 'CONFIRMED'
+                          ? 'Direct · Confirmed'
+                          : row.status === 'CANCELLED'
+                            ? 'Direct · Cancelled'
+                            : 'Direct · Placed';
                     const reviewerName = row.reviewerName || row.customerName;
                     const roleLabel =
-                      row.createdByRole === 'mediator' ? 'Mediator' : 'User';
+                      row.createdByRole === 'mediator'
+                        ? 'Mediator'
+                        : row.createdByRole === 'guest'
+                          ? 'Guest'
+                          : 'User';
                     const resolvedProductName =
                       row.productName && row.productName !== 'Shop Product'
                         ? row.productName
                         : row.productId
                           ? `Product Unavailable (#${row.productId})`
                           : 'Product Unavailable';
-                    const resolvedBrandName = row.brandName?.trim() || '—';
+                    const resolvedBrandName = isDirect
+                      ? 'Direct Store'
+                      : row.brandName?.trim() || '—';
 
                     return (
                       <tr key={row.id} className="transition-colors">
@@ -321,7 +349,9 @@ export function SharedLedgerPage() {
                             <span className="font-medium text-ink whitespace-nowrap">
                               {row.customerName}
                             </span>
-                            <Chip tone="neutral">{roleLabel}</Chip>
+                            <Chip tone={isDirect ? 'purple' : 'neutral'}>
+                              {roleLabel}
+                            </Chip>
                             <ArrowRight
                               className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
                               aria-hidden="true"
@@ -333,11 +363,19 @@ export function SharedLedgerPage() {
                         </td>
 
                         <td className="text-left whitespace-nowrap">
-                          <Chip tone={escrow.tone}>{escrow.label}</Chip>
+                          {isDirect ? (
+                            <Chip tone={directTone}>{directLabel}</Chip>
+                          ) : (
+                            <Chip tone={escrow?.tone ?? 'neutral'}>
+                              {escrow?.label ?? row.status}
+                            </Chip>
+                          )}
                         </td>
 
                         <td className="text-left whitespace-nowrap">
-                          {row.screenshotUrl ? (
+                          {isDirect ? (
+                            <Chip tone="purple">Direct Store</Chip>
+                          ) : row.screenshotUrl ? (
                             <a
                               href={row.screenshotUrl}
                               target="_blank"

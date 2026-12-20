@@ -340,7 +340,13 @@ export function ProductsPage() {
       key: 'source',
       header: 'Source',
       align: 'left',
-      render: (row) => <SourceBadge platform={row.sourcePlatform} />,
+      render: (row) =>
+        row.catalogType === 'FIXED' ||
+        (row.sourcePlatform !== 'amazon' && row.sourcePlatform !== 'flipkart') ? (
+          <Chip tone="purple">Direct Store</Chip>
+        ) : (
+          <SourceBadge platform={row.sourcePlatform} />
+        ),
     },
     {
       key: 'available',
@@ -355,8 +361,10 @@ export function ProductsPage() {
       header: 'MRP',
       align: 'right',
       render: (row) =>
-        row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
+        row.pricingMode === 'REQUEST' ? (
           <Chip tone="info">Price on Request</Chip>
+        ) : row.catalogType === 'FIXED' && row.actualPrice <= 0 ? (
+          <span className="sv-label text-ink-secondary">—</span>
         ) : (
           <span className="sv-label text-ink-tertiary line-through">
             {formatINR(row.actualPrice)}
@@ -365,11 +373,15 @@ export function ProductsPage() {
     },
     {
       key: 'offer',
-      header: 'Offer / Deal Fee',
+      header: 'Selling / Offer',
       align: 'right',
       render: (row) =>
-        row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
+        row.pricingMode === 'REQUEST' ? (
           <Chip tone="neutral">Quote Per Request</Chip>
+        ) : row.catalogType === 'FIXED' ? (
+          <span className="sv-body font-semibold text-accent tabular-nums">
+            {formatINR(row.offerPrice)}
+          </span>
         ) : (
           <span className="sv-body font-semibold text-accent tabular-nums">
             {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
@@ -642,9 +654,12 @@ export function ProductsPage() {
                     <div className="flex-1 min-w-0 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <SourceBadge platform={row.sourcePlatform} />
-                          {row.catalogType === 'FIXED' && (
-                            <Chip tone="purple">Fixed</Chip>
+                          {row.catalogType === 'FIXED' ||
+                          (row.sourcePlatform !== 'amazon' &&
+                            row.sourcePlatform !== 'flipkart') ? (
+                            <Chip tone="purple">Direct Store</Chip>
+                          ) : (
+                            <SourceBadge platform={row.sourcePlatform} />
                           )}
                         </div>
                         <button
@@ -663,8 +678,19 @@ export function ProductsPage() {
                   </div>
 
                   <div className="flex items-baseline gap-2">
-                    {row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
+                    {row.pricingMode === 'REQUEST' ? (
                       <Chip tone="info">Price on Request</Chip>
+                    ) : row.catalogType === 'FIXED' ? (
+                      <>
+                        <span className="sv-h2 text-accent font-semibold tabular-nums">
+                          {formatINR(row.offerPrice)}
+                        </span>
+                        {row.actualPrice > row.offerPrice && (
+                          <span className="sv-label text-ink-tertiary line-through tabular-nums">
+                            {formatINR(row.actualPrice)}
+                          </span>
+                        )}
+                      </>
                     ) : (
                       <>
                         <span className="sv-h2 text-accent font-semibold tabular-nums">

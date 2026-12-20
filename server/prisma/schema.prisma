@@ -34,6 +34,7 @@ model User {
   mediatorCommissions ProductMediatorCommission[]
   abandonedCarts      AbandonedCart[]
   priceRequests       PriceRequest[]
+  directOrders        DirectOrder[]
 }
 
 model Brand {
@@ -50,8 +51,9 @@ model Product {
   id                 String   @id @default(cuid())
   name               String
   imageUrl           String
-  sourcePlatform     String
-  sourceUrl          String
+  description        String?
+  sourcePlatform     String   @default("")
+  sourceUrl          String   @default("")
   available          Int      @default(0)
   actualPrice        Float    @default(0)
   offerPrice         Float    @default(0)
@@ -65,7 +67,7 @@ model Product {
   dealType            String   @default("review")
   dealCategory        String   @default("STANDARD")
   category            String   @default("Electronics")
-  reviewInstructions  String
+  reviewInstructions  String   @default("")
   dealModel           String   @default("MARGIN")
   sellerCommission    Float    @default(0.0)
   sellerDealAmount    Float    @default(0.0)
@@ -78,6 +80,7 @@ model Product {
   mediatorCommissions ProductMediatorCommission[]
   abandonedCarts      AbandonedCart[]
   priceRequests       PriceRequest[]
+  directOrders        DirectOrder[]
 
   @@index([brandId])
   @@index([dealCategory])
@@ -264,5 +267,31 @@ model SharedFixedCatalog {
   snapshot   Json
   createdAt  DateTime @default(now())
 
+  @@index([createdAt])
+}
+
+model DirectOrder {
+  id              String   @id @default(cuid())
+  orderNumber     String   @unique
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id])
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  orderedByRole   String   @default("guest")
+  customerName    String
+  phone           String
+  deliveryAddress String
+  quantity        Int      @default(1)
+  unitPrice       Float
+  totalAmount     Float
+  note            String?
+  status          String   @default("PLACED")
+  priceRequestId  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([userId])
+  @@index([productId])
+  @@index([status])
   @@index([createdAt])
 }

@@ -6,6 +6,7 @@ import {
   Bookmark,
   Clock,
   ExternalLink,
+  Layers,
   LayoutGrid,
   List,
   MapPin,
@@ -13,6 +14,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { FixedProductCard } from '../../components/shop/FixedProductCard';
+import { FixedProductDetailModal } from '../../components/shop/FixedProductDetailModal';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { SourceBadge } from '../../components/shop/SourceBadge';
@@ -42,7 +45,12 @@ import {
   matchesProductCategory,
 } from '../../data/categories';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
-import type { OrderSubmission, PriceRequest, Product } from '../../data/products';
+import type {
+  DirectOrder,
+  OrderSubmission,
+  PriceRequest,
+  Product,
+} from '../../data/products';
 import {
   createPriceRequest,
   fetchMyPriceRequests,
@@ -59,9 +67,15 @@ import { useDebounce } from '../../lib/useDebounce';
 
 const loadBuyNowSheet = () => import('../../components/shop/BuyNowSheet');
 
-const BuyNowSheet = lazy(() =>
+  const BuyNowSheet = lazy(() =>
   loadBuyNowSheet().then((m) => ({
     default: m.BuyNowSheet,
+  })),
+);
+
+const DirectCheckoutSheet = lazy(() =>
+  import('../../components/shop/DirectCheckoutSheet').then((m) => ({
+    default: m.DirectCheckoutSheet,
   })),
 );
 
@@ -127,6 +141,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     queryFn: () => fetchProducts({ pricingMode: 'REQUEST', take: requestLimit }),
   });
 
+  const { data: fixedCatalogProducts = [] } = useQuery({
+    queryKey: [...queryKeys.products, 'CATALOG_FIXED'],
+    queryFn: () => fetchProducts({ catalogType: 'FIXED', take: 48 }),
+  });
+
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
     queryFn: () => fetchMyPriceRequests({ take: 50 }),
@@ -156,6 +175,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [buyQuote, setBuyQuote] = useState<PriceRequest | null>(null);
   const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
+    null,
+  );
+  const [directBuyTarget, setDirectBuyTarget] = useState<{
+    product: Product;
+    quote?: PriceRequest | null;
+  } | null>(null);
   const [openingProductId, setOpeningProductId] = useState<string | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
@@ -202,14 +228,27 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     });
   }, [requestProducts, selectedProductCategory, debouncedQuery]);
 
+  const visibleDirectFixedCatalog = useMemo(() => {
+    const q = debouncedQuery.trim().toLowerCase();
+    return fixedCatalogProducts.filter((p) => {
+      if (p.status === 'paused' || p.pricingMode === 'REQUEST') return false;
+      if (!matchesProductCategory(p, selectedProductCategory)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [fixedCatalogProducts, selectedProductCategory, debouncedQuery]);
+
   const myRequestByProductId = useMemo(
     () => new Map(myRequests.map((r) => [r.productId, r])),
     [myRequests],
   );
 
   const allLoadedProducts = useMemo(
-    () => [...visibleCatalog, ...requestProducts],
-    [visibleCatalog, requestProducts],
+    () => [...visibleCatalog, ...requestProducts, ...fixedCatalogProducts],
+    [visibleCatalog, requestProducts, fixedCatalogProducts],
   );
 
   const productCategories = useMemo(
@@ -291,6 +330,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   };
 
   const handleBuyNow = (product: Product, quote?: PriceRequest | null) => {
+    if (product.catalogType === 'FIXED') {
+      setDirectBuyTarget({ product, quote: quote ?? null });
+      return;
+    }
     setOpeningProductId(product.id);
     setRecentIds(recordRecentProductId(product.id));
     if (onOpenBuyNow) {
@@ -651,35 +694,38 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
               )}
 
               {filteredProducts.length === 0 ? (
-                <EmptyState
-                  title={
-                    selectedCategory === 'EXCHANGE'
-                      ? 'No exchange deals'
-                      : selectedCategory === 'EMPTY_BOX'
-                        ? 'No empty box deals'
-                        : selectedCategory === 'STANDARD'
-                          ? 'No standard deals'
-                          : 'No matching products'
-                  }
-                  description={
-                    selectedCategory === 'EXCHANGE'
-                      ? 'No exchange deals available right now. Check back later.'
-                      : selectedCategory === 'EMPTY_BOX'
-                        ? 'No empty box deals available right now. Check back later.'
-                        : selectedCategory === 'STANDARD'
-                          ? 'No standard deals available right now. Check back later.'
-                          : 'No shop listings match your current category, search, or filter.'
-                  }
-                  action={{
-                    label: 'Reset filters',
-                    onClick: () => {
-                      setActiveFilter('All');
-                      setSelectedCategory('ALL');
-                      setSelectedProductCategory('All');
-                      setQuery('');
-                    },
-                  }}
-                />
+                visibleDirectFixedCatalog.length === 0 &&
+                visibleSpecialCatalog.length === 0 ? (
+                  <EmptyState
+                    title={
+                      selectedCategory === 'EXCHANGE'
+                        ? 'No exchange deals'
+                        : selectedCategory === 'EMPTY_BOX'
+                          ? 'No empty box deals'
+                          : selectedCategory === 'STANDARD'
+                            ? 'No standard deals'
+                            : 'No matching products'
+                    }
+                    description={
+                      selectedCategory === 'EXCHANGE'
+                        ? 'No exchange deals available right now. Check back later.'
+                        : selectedCategory === 'EMPTY_BOX'
+                          ? 'No empty box deals available right now. Check back later.'
+                          : selectedCategory === 'STANDARD'
+                            ? 'No standard deals available right now. Check back later.'
+                            : 'No shop listings match your current category, search, or filter.'
+                    }
+                    action={{
+                      label: 'Reset filters',
+                      onClick: () => {
+                        setActiveFilter('All');
+                        setSelectedCategory('ALL');
+                        setSelectedProductCategory('All');
+                        setQuery('');
+                      },
+                    }}
+                  />
+                ) : null
               ) : viewMode === 'grid' ? (
                 <>
                   <motion.div
@@ -849,6 +895,46 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 </>
               )}
             </section>
+
+            {/* Direct Store • Fixed Catalog Section */}
+            {visibleDirectFixedCatalog.length > 0 && (
+              <section
+                aria-label="Direct Store Fixed Catalog"
+                className="flex flex-col gap-3 pt-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-accent" aria-hidden="true" />
+                      <SplitTextReveal
+                        as="h2"
+                        text="Direct Store • Fixed Catalog"
+                        className="sv-h2 text-ink m-0"
+                      />
+                    </div>
+                    <span className="sv-label text-ink-secondary">
+                      Shop directly on ShopVault — instant checkout with no external order form or 10-day wait.
+                    </span>
+                  </div>
+                  <Chip tone="purple">{visibleDirectFixedCatalog.length} items</Chip>
+                </div>
+
+                <BentoStagger className="sv-product-grid">
+                  {visibleDirectFixedCatalog.map((item) => (
+                    <BentoTile key={item.id} className="flex">
+                      <FixedProductCard
+                        product={item}
+                        onInspect={(prod) => setFixedInspectProduct(prod)}
+                        onBuyNow={(prod) =>
+                          setDirectBuyTarget({ product: prod })
+                        }
+                        className="w-full"
+                      />
+                    </BentoTile>
+                  ))}
+                </BentoStagger>
+              </section>
+            )}
 
             {/* Special Deals • Request Price Section */}
             {visibleSpecialCatalog.length > 0 && (
@@ -1269,6 +1355,42 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 queryKey: queryKeys.myPriceRequests,
               });
               setToast(message);
+            }}
+          />
+        </Suspense>
+      )}
+
+      <FixedProductDetailModal
+        open={Boolean(fixedInspectProduct)}
+        product={fixedInspectProduct}
+        onClose={() => setFixedInspectProduct(null)}
+        onBuyNow={(prod) => {
+          setFixedInspectProduct(null);
+          setDirectBuyTarget({ product: prod });
+        }}
+      />
+
+      {directBuyTarget && (
+        <Suspense fallback={null}>
+          <DirectCheckoutSheet
+            open={Boolean(directBuyTarget)}
+            product={directBuyTarget.product}
+            priceRequest={directBuyTarget.quote ?? null}
+            onClose={() => setDirectBuyTarget(null)}
+            onOrderPlaced={(order: DirectOrder) => {
+              setDirectBuyTarget(null);
+              setToast(
+                `Order #${order.orderNumber} placed for ${order.productName}.`,
+              );
+              void queryClient.invalidateQueries({
+                queryKey: [...queryKeys.products, 'CATALOG_FIXED'],
+              });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myDirectOrders,
+              });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myPriceRequests,
+              });
             }}
           />
         </Suspense>

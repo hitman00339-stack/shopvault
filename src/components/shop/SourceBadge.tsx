@@ -15,7 +15,7 @@ const BRAND_STYLES: Record<SourcePlatform, CSSProperties> = {
 };
 
 export interface SourceBadgeProps {
-  platform: SourcePlatform;
+  platform?: SourcePlatform | '' | null;
   overImage?: boolean;
   className?: string;
 }
@@ -25,6 +25,9 @@ export function SourceBadge({
   overImage = false,
   className = '',
 }: SourceBadgeProps) {
+  if (platform !== 'amazon' && platform !== 'flipkart') {
+    return null;
+  }
   const label = platform === 'amazon' ? 'Amazon' : 'Flipkart';
 
   if (overImage) {

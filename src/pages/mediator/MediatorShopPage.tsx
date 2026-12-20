@@ -1,8 +1,10 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Search, Sparkles } from 'lucide-react';
+import { Layers, Search, Sparkles } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { FixedProductCard } from '../../components/shop/FixedProductCard';
+import { FixedProductDetailModal } from '../../components/shop/FixedProductDetailModal';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import {
@@ -29,6 +31,7 @@ import {
 } from '../../data/categories';
 import type {
   DealCategory,
+  DirectOrder,
   OrderSubmission,
   PriceRequest,
   Product,
@@ -45,6 +48,12 @@ import { useDebounce } from '../../lib/useDebounce';
 const BuyNowSheet = lazy(() =>
   import('../../components/shop/BuyNowSheet').then((m) => ({
     default: m.BuyNowSheet,
+  })),
+);
+
+const DirectCheckoutSheet = lazy(() =>
+  import('../../components/shop/DirectCheckoutSheet').then((m) => ({
+    default: m.DirectCheckoutSheet,
   })),
 );
 
@@ -93,6 +102,12 @@ export function MediatorShopPage() {
       fetchMediatorProducts({ pricingMode: 'REQUEST', take: requestLimit }),
   });
 
+  const { data: fixedCatalogProducts = [] } = useQuery({
+    queryKey: [...queryKeys.mediatorProducts, 'CATALOG_FIXED'],
+    queryFn: () =>
+      fetchMediatorProducts({ catalogType: 'FIXED', take: 48 }),
+  });
+
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
     queryFn: () => fetchMyPriceRequests({ take: 50 }),
@@ -103,9 +118,17 @@ export function MediatorShopPage() {
     [myRequests],
   );
 
+  const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
+    null,
+  );
+  const [directBuyTarget, setDirectBuyTarget] = useState<{
+    product: Product;
+    quote?: PriceRequest | null;
+  } | null>(null);
+
   const allLoadedProducts = useMemo(
-    () => [...products, ...requestProducts],
-    [products, requestProducts],
+    () => [...products, ...requestProducts, ...fixedCatalogProducts],
+    [products, requestProducts, fixedCatalogProducts],
   );
 
   const productCategories = useMemo(
@@ -147,6 +170,19 @@ export function MediatorShopPage() {
       );
     });
   }, [requestProducts, selectedProductCategory, debouncedSearch]);
+
+  const filteredDirectFixedCatalog = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
+    return fixedCatalogProducts.filter((p) => {
+      if (p.status === 'paused' || p.pricingMode === 'REQUEST') return false;
+      if (!matchesProductCategory(p, selectedProductCategory)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [fixedCatalogProducts, selectedProductCategory, debouncedSearch]);
 
   const handleRequestPrice = async (productId: string) => {
     if (requestingId) return;
@@ -267,7 +303,9 @@ export function MediatorShopPage() {
               onClick: () => void refetch(),
             }}
           />
-        ) : filteredProducts.length === 0 ? (
+        ) : filteredProducts.length === 0 &&
+          filteredDirectFixedCatalog.length === 0 &&
+          filteredRequestProducts.length === 0 ? (
           <EmptyState
             title="No active fixed-price deals found"
             description="No active fixed-price mediator drops match the selected category or search."
@@ -336,6 +374,44 @@ export function MediatorShopPage() {
               </div>
             )}
           </>
+        )}
+
+        {/* Direct Store • Fixed Catalog Section */}
+        {filteredDirectFixedCatalog.length > 0 && (
+          <section
+            aria-label="Direct Store Fixed Catalog"
+            className="flex flex-col gap-3 pt-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-accent" aria-hidden="true" />
+                  <SplitTextReveal
+                    as="h2"
+                    text="Direct Store • Fixed Catalog"
+                    className="sv-h2 text-ink m-0"
+                  />
+                </div>
+                <span className="sv-label text-ink-secondary">
+                  Direct website orders — no external review link or 10-day escrow hold.
+                </span>
+              </div>
+              <Chip tone="purple">{filteredDirectFixedCatalog.length} items</Chip>
+            </div>
+
+            <BentoStagger className="sv-product-grid">
+              {filteredDirectFixedCatalog.map((item) => (
+                <BentoTile key={item.id} className="flex">
+                  <FixedProductCard
+                    product={item}
+                    onInspect={(prod) => setFixedInspectProduct(prod)}
+                    onBuyNow={(prod) => setDirectBuyTarget({ product: prod })}
+                    className="w-full"
+                  />
+                </BentoTile>
+              ))}
+            </BentoStagger>
+          </section>
         )}
 
         {/* Special Deals • Request Price Section */}
@@ -420,11 +496,15 @@ export function MediatorShopPage() {
                       requesting={requestingId === item.id}
                       onRequestPrice={(pid) => void handleRequestPrice(pid)}
                       onAcceptAndBuy={(_prod, quote) => {
-                        setBuyQuote(quote);
-                        setBuyProduct({
-                          ...item,
-                          myRequest: quote,
-                        });
+                        if (item.catalogType === 'FIXED') {
+                          setDirectBuyTarget({ product: item, quote });
+                        } else {
+                          setBuyQuote(quote);
+                          setBuyProduct({
+                            ...item,
+                            myRequest: quote,
+                          });
+                        }
                       }}
                       className="w-full"
                     />
@@ -538,8 +618,12 @@ export function MediatorShopPage() {
                           (p) => p.id === req.productId,
                         );
                         if (match) {
-                          setBuyQuote(req);
-                          setBuyProduct({ ...match, myRequest: req });
+                          if (match.catalogType === 'FIXED') {
+                            setDirectBuyTarget({ product: match, quote: req });
+                          } else {
+                            setBuyQuote(req);
+                            setBuyProduct({ ...match, myRequest: req });
+                          }
                         }
                       }}
                     >
@@ -578,6 +662,42 @@ export function MediatorShopPage() {
               setBuyProduct(null);
               setBuyQuote(null);
               setToast(msg);
+            }}
+          />
+        </Suspense>
+      )}
+
+      <FixedProductDetailModal
+        open={Boolean(fixedInspectProduct)}
+        product={fixedInspectProduct}
+        onClose={() => setFixedInspectProduct(null)}
+        onBuyNow={(prod) => {
+          setFixedInspectProduct(null);
+          setDirectBuyTarget({ product: prod });
+        }}
+      />
+
+      {directBuyTarget && (
+        <Suspense fallback={null}>
+          <DirectCheckoutSheet
+            open={Boolean(directBuyTarget)}
+            product={directBuyTarget.product}
+            priceRequest={directBuyTarget.quote ?? null}
+            onClose={() => setDirectBuyTarget(null)}
+            onOrderPlaced={(order: DirectOrder) => {
+              setDirectBuyTarget(null);
+              setToast(
+                `Order #${order.orderNumber} placed for ${order.productName}.`,
+              );
+              void queryClient.invalidateQueries({
+                queryKey: [...queryKeys.mediatorProducts, 'CATALOG_FIXED'],
+              });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myDirectOrders,
+              });
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.myPriceRequests,
+              });
             }}
           />
         </Suspense>

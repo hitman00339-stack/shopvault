@@ -67,6 +67,10 @@ export const queryKeys = {
   sharedMediatorView: (shareId: string) => ['public', 'mediator', shareId] as const,
   specialCatalog: (shareId: string) => ['public', 'special-catalog', shareId] as const,
   fixedCatalog: (shareId: string) => ['public', 'fixed-catalog', shareId] as const,
+  fixedProduct: (productId: string) => ['public', 'fixed-product', productId] as const,
+  myDirectOrders: ['direct-orders', 'my'] as const,
+  adminDirectOrders: (status?: string, limit?: number) =>
+    ['direct-orders', 'admin', status ?? 'ALL', limit ?? 50] as const,
   adminProducts: (catalogFilter?: string, limit?: number) =>
     ['admin', 'products', catalogFilter ?? 'All', limit ?? 24] as const,
   adminFixedCatalog: (take?: number, skip?: number) =>

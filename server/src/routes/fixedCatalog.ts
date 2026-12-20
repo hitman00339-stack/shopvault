@@ -13,12 +13,10 @@ export interface PublicFixedCatalogItem {
   name: string;
   imageUrl: string;
   category: string;
-  pricingMode: 'REQUEST';
-  badge: string;
-  dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
-  dealType: 'review' | 'rating' | 'both';
-  sourcePlatform: 'amazon' | 'flipkart';
-  sourceUrl: string;
+  description: string;
+  pricingMode: 'FIXED' | 'REQUEST';
+  actualPrice: number | null;
+  offerPrice: number | null;
   available: number;
   status: string;
 }
@@ -28,10 +26,10 @@ const FIXED_PUBLIC_PRODUCT_SELECT = {
   name: true,
   imageUrl: true,
   category: true,
-  dealCategory: true,
-  dealType: true,
-  sourcePlatform: true,
-  sourceUrl: true,
+  description: true,
+  pricingMode: true,
+  actualPrice: true,
+  offerPrice: true,
   available: true,
   status: true,
   updatedAt: true,
@@ -42,22 +40,18 @@ function sanitizeFixedSnapshotItem(raw: {
   name: string;
   imageUrl?: string | null;
   category?: string | null;
-  dealCategory?: string | null;
-  dealType?: string | null;
-  sourcePlatform?: string | null;
-  sourceUrl?: string | null;
+  description?: string | null;
+  pricingMode?: string | null;
+  actualPrice?: number | null;
+  offerPrice?: number | null;
   available?: number | null;
   status?: string | null;
   updatedAt?: Date | string | null;
 }): PublicFixedCatalogItem {
-  const dealCategoryRaw = String(raw.dealCategory ?? '').toUpperCase();
-  const dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX' =
-    dealCategoryRaw === 'EXCHANGE' || dealCategoryRaw === 'EMPTY_BOX'
-      ? dealCategoryRaw
-      : 'STANDARD';
-  const dealTypeRaw = String(raw.dealType ?? '').toLowerCase();
-  const dealType: 'review' | 'rating' | 'both' =
-    dealTypeRaw === 'rating' || dealTypeRaw === 'both' ? dealTypeRaw : 'review';
+  const pricingMode =
+    String(raw.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
+      ? 'REQUEST'
+      : 'FIXED';
   const available = Math.max(0, Number(raw.available ?? 0) || 0);
   const rawStatus = String(raw.status ?? 'active').toLowerCase();
   const status = rawStatus === 'sold_out' || available <= 0 ? 'sold_out' : rawStatus;
@@ -67,15 +61,16 @@ function sanitizeFixedSnapshotItem(raw: {
     name: raw.name,
     imageUrl: resolveProductImageUrl(raw.id, raw.imageUrl, raw.updatedAt),
     category: (raw.category ?? '').trim() || 'Electronics',
-    pricingMode: 'REQUEST',
-    badge: 'Price on Request',
-    dealCategory,
-    dealType,
-    sourcePlatform:
-      String(raw.sourcePlatform ?? '').toLowerCase() === 'flipkart'
-        ? 'flipkart'
-        : 'amazon',
-    sourceUrl: raw.sourceUrl ?? '',
+    description: (raw.description ?? '').trim(),
+    pricingMode,
+    actualPrice:
+      pricingMode === 'REQUEST'
+        ? null
+        : Math.max(0, Number(raw.actualPrice ?? 0) || 0),
+    offerPrice:
+      pricingMode === 'REQUEST'
+        ? null
+        : Math.max(0, Number(raw.offerPrice ?? 0) || 0),
     available,
     status,
   };
@@ -86,8 +81,8 @@ export const fixedCatalogAdminRouter = Router();
 
 /**
  * POST /api/fixed-catalog/share (Admin only)
- * Snapshots all visible FIXED products into an immutable SharedFixedCatalog record.
- * Strict privacy: emits NO brand, NO prices, NO seller/mediator/admin financial fields.
+ * Snapshots all visible FIXED direct-catalog products into an immutable SharedFixedCatalog record.
+ * Strict privacy: emits NO brand, NO review/rating/deal/sourceUrl, NO commissions/adminProfit.
  */
 fixedCatalogRouter.post(
   '/share',
@@ -149,8 +144,41 @@ fixedCatalogRouter.post(
 );
 
 /**
+ * GET /api/fixed-catalog/product/:productId (Public, no auth)
+ * Individual shareable view for a single visible Fixed Catalog product.
+ */
+fixedCatalogRouter.get(
+  '/product/:productId',
+  async (req, res: Response): Promise<void> => {
+    try {
+      const productId = String(req.params.productId ?? '').trim();
+      if (!productId) {
+        res.status(400).json({ error: 'Product ID is required.' });
+        return;
+      }
+      const p = await prisma.product.findUnique({
+        where: { id: productId },
+        select: {
+          ...FIXED_PUBLIC_PRODUCT_SELECT,
+          catalogType: true,
+          isVisible: true,
+        },
+      });
+      if (!p || !p.isVisible || p.catalogType !== 'FIXED') {
+        res.status(404).json({ error: 'Fixed catalog product not found.' });
+        return;
+      }
+      res.json(sanitizeFixedSnapshotItem(p));
+    } catch (err) {
+      console.error('Get public fixed product error:', err);
+      res.status(500).json({ error: 'Failed to load fixed product.' });
+    }
+  },
+);
+
+/**
  * GET /api/fixed-catalog/:shareId (Public, no auth)
- * Returns the immutable snapshot from SharedFixedCatalog (price-masked: Price on Request).
+ * Returns the immutable snapshot from SharedFixedCatalog.
  */
 fixedCatalogRouter.get('/:shareId', async (req, res: Response): Promise<void> => {
   try {
@@ -192,18 +220,18 @@ fixedCatalogRouter.get('/:shareId', async (req, res: Response): Promise<void> =>
             typeof item.imageUrl === 'string' ? item.imageUrl : undefined,
           category:
             typeof item.category === 'string' ? item.category : undefined,
-          dealCategory:
-            typeof item.dealCategory === 'string'
-              ? item.dealCategory
-              : undefined,
-          dealType:
-            typeof item.dealType === 'string' ? item.dealType : undefined,
-          sourcePlatform:
-            typeof item.sourcePlatform === 'string'
-              ? item.sourcePlatform
-              : undefined,
-          sourceUrl:
-            typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
+          description:
+            typeof item.description === 'string' ? item.description : undefined,
+          pricingMode:
+            typeof item.pricingMode === 'string' ? item.pricingMode : 'FIXED',
+          actualPrice:
+            item.actualPrice === null || item.actualPrice === undefined
+              ? null
+              : Number(item.actualPrice),
+          offerPrice:
+            item.offerPrice === null || item.offerPrice === undefined
+              ? null
+              : Number(item.offerPrice),
           available: Number(item.available ?? 0),
           status: typeof item.status === 'string' ? item.status : undefined,
         }),
@@ -224,7 +252,7 @@ fixedCatalogRouter.get('/:shareId', async (req, res: Response): Promise<void> =>
 
 /**
  * GET /api/admin/fixed-catalog (Admin only)
- * Returns paginated FIXED products with full admin metadata.
+ * Returns paginated FIXED products for Admin Fixed Catalog page.
  */
 fixedCatalogAdminRouter.get(
   '/fixed-catalog',
@@ -249,8 +277,7 @@ fixedCatalogAdminRouter.get(
             id: true,
             name: true,
             imageUrl: true,
-            sourcePlatform: true,
-            sourceUrl: true,
+            description: true,
             available: true,
             actualPrice: true,
             offerPrice: true,
@@ -258,19 +285,7 @@ fixedCatalogAdminRouter.get(
             catalogType: true,
             status: true,
             isVisible: true,
-            dealEndsAt: true,
-            brandId: true,
-            brand: { select: { id: true, name: true } },
-            dealType: true,
-            dealCategory: true,
             category: true,
-            reviewInstructions: true,
-            dealModel: true,
-            sellerCommission: true,
-            sellerDealAmount: true,
-            dealFee: true,
-            adminProfit: true,
-            adminEarningType: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -284,31 +299,32 @@ fixedCatalogAdminRouter.get(
           id: p.id,
           name: p.name,
           imageUrl: resolveProductImageUrl(p.id, p.imageUrl, p.updatedAt),
-          sourcePlatform: p.sourcePlatform,
-          sourceUrl: p.sourceUrl,
+          description: p.description ?? '',
+          sourcePlatform: '',
+          sourceUrl: '',
           available: p.available,
-          actualPrice: 0,
-          offerPrice: 0,
-          pricingMode: 'REQUEST',
+          actualPrice: p.actualPrice,
+          offerPrice: p.offerPrice,
+          pricingMode:
+            p.pricingMode.toUpperCase() === 'REQUEST' ? 'REQUEST' : 'FIXED',
           catalogType: 'FIXED',
           status:
             p.status.toLowerCase() === 'sold_out' || p.available <= 0
               ? 'sold_out'
               : p.status,
           isVisible: Boolean(p.isVisible),
-          dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
-          brandId: p.brandId ?? '',
-          brandName: p.brand?.name ?? '—',
-          dealType: p.dealType,
-          dealCategory: p.dealCategory,
+          dealEndsAt: null,
+          brandId: null,
+          dealType: 'rating',
+          dealCategory: 'STANDARD',
           category: (p.category ?? '').trim() || 'Electronics',
-          reviewInstructions: p.reviewInstructions,
-          dealModel: p.dealModel,
+          reviewInstructions: '',
+          dealModel: 'COMMISSION',
           sellerCommission: 0,
           sellerDealAmount: 0,
           dealFee: 0,
           adminProfit: 0,
-          adminEarningType: p.adminEarningType,
+          adminEarningType: 'COMMISSION',
           createdAt: p.createdAt.toISOString(),
           updatedAt: p.updatedAt.toISOString(),
         })),
@@ -322,7 +338,7 @@ fixedCatalogAdminRouter.get(
 
 /**
  * GET /api/admin/fixed-catalog/pdf-data (Admin only)
- * Returns privacy-safe lightweight data for PDF generation (zero brand, zero public prices).
+ * Returns direct-catalog fields only for clean PDF generation (zero brand/review/URL/commission).
  */
 fixedCatalogAdminRouter.get(
   '/fixed-catalog/pdf-data',

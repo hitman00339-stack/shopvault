@@ -214,6 +214,7 @@ export function AdminDealsPage() {
   );
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [busyRowKey, setBusyRowKey] = useState<string | null>(null);
+  const [includeDirectOrders, setIncludeDirectOrders] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
@@ -654,6 +655,7 @@ export function AdminDealsPage() {
         submittedStartDate: submittedStartIso,
         submittedEndDate: submittedEndIso,
         statusFilter,
+        includeDirectOrders,
         query: query.trim(),
       });
 
@@ -696,7 +698,26 @@ export function AdminDealsPage() {
             <Chip tone="neutral">{summary.totalDeals} deals</Chip>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeDirectOrders}
+              onClick={() => setIncludeDirectOrders((v) => !v)}
+              className="sv-ios-switch-btn"
+            >
+              <span
+                className={`sv-ios-switch-track ${
+                  includeDirectOrders ? 'sv-ios-switch-track--on' : ''
+                }`.trim()}
+                aria-hidden="true"
+              >
+                <span className="sv-ios-switch-thumb" />
+              </span>
+              <span className="sv-label text-ink-secondary whitespace-nowrap">
+                Include Direct Orders
+              </span>
+            </button>
             {hasAnyActiveFilter && (
               <Button
                 type="button"

@@ -6,7 +6,41 @@ export type DealModel = 'MARGIN' | 'COMMISSION';
 export type AdminEarningType = DealModel;
 export type PricingMode = 'FIXED' | 'REQUEST';
 export type CatalogType = 'NORMAL' | 'FIXED';
+export type DirectOrderStatus =
+  | 'PLACED'
+  | 'CONFIRMED'
+  | 'DELIVERED'
+  | 'CANCELLED';
 export type PriceRequestStatus = 'PENDING' | 'QUOTED' | 'ACCEPTED' | 'REJECTED';
+
+export interface DirectOrder {
+  id: string;
+  orderNumber: string;
+  productId: string;
+  productName: string;
+  productImage: string;
+  category: string;
+  userId: string | null;
+  orderedByRole: 'guest' | 'user' | 'mediator' | 'admin' | string;
+  customerName: string;
+  phone: string;
+  deliveryAddress: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  note?: string;
+  status: DirectOrderStatus;
+  priceRequestId?: string;
+  createdAt: string;
+  updatedAt: string;
+  user?: {
+    id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    role: string;
+  };
+}
 
 export interface PriceRequest {
   id: string;
@@ -55,7 +89,8 @@ export interface Product {
   id: string;
   name: string;
   imageUrl: string;
-  sourcePlatform: SourcePlatform;
+  description?: string;
+  sourcePlatform: SourcePlatform | '';
   sourceUrl: string;
   available: number;
   actualPrice: number;

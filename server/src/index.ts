@@ -20,6 +20,7 @@ import {
   fixedCatalogAdminRouter,
   fixedCatalogRouter,
 } from './routes/fixedCatalog';
+import directOrdersRouter from './routes/directOrders';
 import { ensureAdminExists } from './seed';
 import { startReminderScheduler } from './jobs/reminders';
 
@@ -71,6 +72,7 @@ app.use('/api/commissions', commissionsRouter);
 app.use('/api/cron', cronRouter);
 app.use('/api/public', publicRouter);
 app.use('/api/requests', requestsRouter);
+app.use('/api/direct-orders', directOrdersRouter);
 app.use('/api/fixed-catalog', fixedCatalogRouter);
 app.use('/api/admin', fixedCatalogAdminRouter);
 app.use('/api/admin', adminRouter);

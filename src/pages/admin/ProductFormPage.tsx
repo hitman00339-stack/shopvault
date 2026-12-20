@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { FixedProductCard } from '../../components/shop/FixedProductCard';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { PRODUCT_CATEGORIES } from '../../lib/constants';
@@ -70,10 +71,9 @@ export function ProductFormPage() {
   const [platform, setPlatform] = useState<SourcePlatform>('amazon');
   const [sourceUrl, setSourceUrl] = useState('');
   const [brandId, setBrandId] = useState('');
-  const [pricingMode, setPricingMode] = useState<PricingMode>(
-    initialCatalogType === 'FIXED' ? 'REQUEST' : 'FIXED',
-  );
+  const [pricingMode, setPricingMode] = useState<PricingMode>('FIXED');
   const [catalogType, setCatalogType] = useState<CatalogType>(initialCatalogType);
+  const [description, setDescription] = useState('');
   const [dealType, setDealType] = useState<ProductDealType>('review');
   const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
   const [category, setCategory] = useState<string>('Electronics');
@@ -105,17 +105,16 @@ export function ProductFormPage() {
         setExisting(found);
         setName(found.name);
         setImageUrl(found.imageUrl);
-        setPlatform(found.sourcePlatform);
-        setSourceUrl(found.sourceUrl);
+        setPlatform(found.sourcePlatform || 'amazon');
+        setSourceUrl(found.sourceUrl ?? '');
         setBrandId(found.brandId ?? '');
         const resolvedCatalogType: CatalogType =
           found.catalogType === 'FIXED' ? 'FIXED' : 'NORMAL';
         setCatalogType(resolvedCatalogType);
         setPricingMode(
-          resolvedCatalogType === 'FIXED' || found.pricingMode === 'REQUEST'
-            ? 'REQUEST'
-            : 'FIXED',
+          found.pricingMode === 'REQUEST' ? 'REQUEST' : 'FIXED',
         );
+        setDescription(found.description ?? '');
         setDealType(found.dealType);
         setDealCategory(
           found.dealCategory === 'EXCHANGE' || found.dealCategory === 'EMPTY_BOX'
@@ -125,8 +124,16 @@ export function ProductFormPage() {
         setCategory(found.category?.trim() || 'Electronics');
         setReviewInstructions(found.reviewInstructions ?? '');
         setAvailable(found.available);
-        setActualPrice(String(found.actualPrice ?? 0));
-        setOfferPrice(String(found.offerPrice ?? 0));
+        setActualPrice(
+          resolvedCatalogType === 'FIXED' && (!found.actualPrice || found.actualPrice <= 0)
+            ? ''
+            : String(found.actualPrice ?? 0),
+        );
+        setOfferPrice(
+          resolvedCatalogType === 'FIXED' && (!found.offerPrice || found.offerPrice <= 0)
+            ? ''
+            : String(found.offerPrice ?? 0),
+        );
         const resolvedModel: DealModel =
           found.dealModel === 'COMMISSION' || found.adminEarningType === 'COMMISSION'
             ? 'COMMISSION'
@@ -183,26 +190,49 @@ export function ProductFormPage() {
     }
   };
 
-  const urlValid = isValidSourceUrl(sourceUrl, platform);
+  const isFixedCatalog = catalogType === 'FIXED';
+  const isNormalRequestMode = !isFixedCatalog && pricingMode === 'REQUEST';
+  const isFixedRequestMode = isFixedCatalog && pricingMode === 'REQUEST';
+  const isRequestMode = isNormalRequestMode;
+
+  const urlValid = isFixedCatalog ? true : isValidSourceUrl(sourceUrl, platform);
   const urlError =
-    (submitted || sourceUrl.trim().length > 0) && !urlValid
+    !isFixedCatalog &&
+    (submitted || sourceUrl.trim().length > 0) &&
+    !urlValid
       ? 'URL must be a valid Amazon or Flipkart link (e.g., amazon.in, amzn.in, flipkart.com)'
       : undefined;
 
-  const isFixedCatalog = catalogType === 'FIXED';
-  const isRequestMode = isFixedCatalog || pricingMode === 'REQUEST';
+  const fixedSellingPriceError =
+    isFixedCatalog &&
+    !isFixedRequestMode &&
+    submitted &&
+    (offerPrice.trim().length === 0 ||
+      !Number.isFinite(offerNum) ||
+      offerNum <= 0)
+      ? 'Enter a valid selling price greater than ₹0.'
+      : undefined;
+
+  const fixedMrpError =
+    isFixedCatalog &&
+    !isFixedRequestMode &&
+    actualPrice.trim().length > 0 &&
+    (!Number.isFinite(mrpNum) || mrpNum < 0)
+      ? 'Compare-at MRP cannot be negative.'
+      : undefined;
 
   const brandError =
-    !isRequestMode && submitted && !brandId
+    !isFixedCatalog && !isRequestMode && submitted && !brandId
       ? 'Please select an internal brand.'
       : undefined;
 
   const instructionsError =
-    !isRequestMode && submitted && reviewInstructions.trim().length === 0
+    !isFixedCatalog && !isRequestMode && submitted && reviewInstructions.trim().length === 0
       ? 'Review instructions are required.'
       : undefined;
 
   const mrpError =
+    !isFixedCatalog &&
     !isRequestMode &&
     submitted &&
     (!Number.isFinite(mrpNum) || mrpNum <= 0)
@@ -210,6 +240,7 @@ export function ProductFormPage() {
       : undefined;
 
   const offerError =
+    !isFixedCatalog &&
     !isRequestMode &&
     dealModel === 'MARGIN' &&
     (submitted || (offerPrice.trim().length > 0 && actualPrice.trim().length > 0)) &&
@@ -218,6 +249,7 @@ export function ProductFormPage() {
       : undefined;
 
   const sellerCommissionError =
+    !isFixedCatalog &&
     !isRequestMode &&
     dealModel === 'COMMISSION' &&
     submitted &&
@@ -228,6 +260,7 @@ export function ProductFormPage() {
       : undefined;
 
   const sellerDealAmountError =
+    !isFixedCatalog &&
     !isRequestMode &&
     dealModel === 'MARGIN' &&
     submitted &&
@@ -238,6 +271,7 @@ export function ProductFormPage() {
       : undefined;
 
   const dealFeeError =
+    !isFixedCatalog &&
     !isRequestMode &&
     dealModel === 'COMMISSION' &&
     submitted &&
@@ -295,88 +329,133 @@ export function ProductFormPage() {
     setSubmitError(undefined);
 
     const hasName = name.trim().length > 0 && name.length <= 200;
-    const hasPrices =
-      isRequestMode ||
-      (Number.isFinite(mrpNum) &&
-        mrpNum > 0 &&
-        (dealModel === 'COMMISSION' ||
-          (offerPrice.trim().length > 0 &&
-            Number.isFinite(offerNum) &&
-            offerNum >= 0 &&
-            offerNum < mrpNum)));
-    const hasBrand = isRequestMode || Boolean(brandId);
-    const hasInstructions =
-      isRequestMode || reviewInstructions.trim().length > 0;
-    const hasModelFinance =
-      isRequestMode ||
-      (dealModel === 'COMMISSION'
-        ? sellerCommission.trim().length > 0 &&
-          Number.isFinite(sellerCommissionNum) &&
-          sellerCommissionNum >= 0
-        : sellerDealAmount.trim().length > 0 &&
-          Number.isFinite(sellerDealAmountNum) &&
-          sellerDealAmountNum >= 0);
+    if (isFixedCatalog) {
+      const hasFixedPrices =
+        isFixedRequestMode ||
+        (offerPrice.trim().length > 0 &&
+          Number.isFinite(offerNum) &&
+          offerNum > 0 &&
+          (!actualPrice.trim() || (Number.isFinite(mrpNum) && mrpNum >= 0)));
+      if (!hasName || !hasFixedPrices || Boolean(imageError)) {
+        return;
+      }
+    } else {
+      const hasPrices =
+        isRequestMode ||
+        (Number.isFinite(mrpNum) &&
+          mrpNum > 0 &&
+          (dealModel === 'COMMISSION' ||
+            (offerPrice.trim().length > 0 &&
+              Number.isFinite(offerNum) &&
+              offerNum >= 0 &&
+              offerNum < mrpNum)));
+      const hasBrand = isRequestMode || Boolean(brandId);
+      const hasInstructions =
+        isRequestMode || reviewInstructions.trim().length > 0;
+      const hasModelFinance =
+        isRequestMode ||
+        (dealModel === 'COMMISSION'
+          ? sellerCommission.trim().length > 0 &&
+            Number.isFinite(sellerCommissionNum) &&
+            sellerCommissionNum >= 0
+          : sellerDealAmount.trim().length > 0 &&
+            Number.isFinite(sellerDealAmountNum) &&
+            sellerDealAmountNum >= 0);
 
-    if (
-      !hasName ||
-      !urlValid ||
-      !hasPrices ||
-      !hasBrand ||
-      !hasInstructions ||
-      !hasModelFinance ||
-      Boolean(dealFeeError) ||
-      Boolean(imageError)
-    ) {
-      return;
+      if (
+        !hasName ||
+        !urlValid ||
+        !hasPrices ||
+        !hasBrand ||
+        !hasInstructions ||
+        !hasModelFinance ||
+        Boolean(dealFeeError) ||
+        Boolean(imageError)
+      ) {
+        return;
+      }
     }
 
     const resolvedStatus: ProductStatus =
       available <= 0 ? 'sold_out' : existing?.status === 'paused' ? 'paused' : 'active';
 
-    const payload = {
-      name: name.trim(),
-      imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
-      sourcePlatform: platform,
-      sourceUrl: sourceUrl.trim(),
-      available,
-      pricingMode: isFixedCatalog ? ('REQUEST' as const) : pricingMode,
-      catalogType,
-      actualPrice: isRequestMode ? 0 : mrpNum,
-      offerPrice: isRequestMode
-        ? 0
-        : dealModel === 'COMMISSION'
-          ? 0
-          : Math.max(0, offerNum),
-      status: resolvedStatus,
-      isVisible,
-      dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
-      brandId: isFixedCatalog ? null : brandId || null,
-      dealType,
-      dealCategory,
-      category: category.trim() || 'Electronics',
-      reviewInstructions:
-        reviewInstructions.trim() ||
-        'Submit a 5-star review or rating as instructed.',
-      dealModel: isFixedCatalog ? ('COMMISSION' as const) : dealModel,
-      sellerCommission:
-        !isRequestMode && dealModel === 'COMMISSION'
-          ? Math.max(0, sellerCommissionNum)
-          : 0,
-      sellerDealAmount:
-        !isRequestMode && dealModel === 'MARGIN'
-          ? Math.max(0, sellerDealAmountNum)
-          : 0,
-      dealFee:
-        !isRequestMode && dealModel === 'COMMISSION'
-          ? Math.max(0, dealFeeNum)
-          : 0,
-      adminProfit: isRequestMode
-        ? 0
-        : dealModel === 'COMMISSION'
-          ? Math.max(0, sellerCommissionNum) + Math.max(0, dealFeeNum)
-          : Math.max(0, sellerDealAmountNum) - Math.max(0, offerNum),
-      adminEarningType: isFixedCatalog ? ('COMMISSION' as const) : dealModel,
-    };
+    const payload = isFixedCatalog
+      ? {
+          name: name.trim(),
+          imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
+          category: category.trim() || 'Electronics',
+          description: description.trim(),
+          sourcePlatform: '' as const,
+          sourceUrl: '',
+          available,
+          pricingMode: (isFixedRequestMode ? 'REQUEST' : 'FIXED') as PricingMode,
+          catalogType: 'FIXED' as const,
+          actualPrice: isFixedRequestMode
+            ? 0
+            : actualPrice.trim().length > 0 &&
+                Number.isFinite(mrpNum) &&
+                mrpNum > 0
+              ? mrpNum
+              : 0,
+          offerPrice: isFixedRequestMode ? 0 : Math.max(0, offerNum),
+          status: resolvedStatus,
+          isVisible,
+          dealEndsAt: null,
+          brandId: null,
+          dealType: 'rating' as const,
+          dealCategory: 'STANDARD' as const,
+          reviewInstructions: '',
+          dealModel: 'COMMISSION' as const,
+          sellerCommission: 0,
+          sellerDealAmount: 0,
+          dealFee: 0,
+          adminProfit: 0,
+          adminEarningType: 'COMMISSION' as const,
+        }
+      : {
+          name: name.trim(),
+          imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
+          sourcePlatform: platform,
+          sourceUrl: sourceUrl.trim(),
+          available,
+          pricingMode,
+          catalogType: 'NORMAL' as const,
+          actualPrice: isRequestMode ? 0 : mrpNum,
+          offerPrice: isRequestMode
+            ? 0
+            : dealModel === 'COMMISSION'
+              ? 0
+              : Math.max(0, offerNum),
+          status: resolvedStatus,
+          isVisible,
+          dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
+          brandId: brandId || null,
+          dealType,
+          dealCategory,
+          category: category.trim() || 'Electronics',
+          reviewInstructions:
+            reviewInstructions.trim() ||
+            'Submit a 5-star review or rating as instructed.',
+          dealModel,
+          sellerCommission:
+            !isRequestMode && dealModel === 'COMMISSION'
+              ? Math.max(0, sellerCommissionNum)
+              : 0,
+          sellerDealAmount:
+            !isRequestMode && dealModel === 'MARGIN'
+              ? Math.max(0, sellerDealAmountNum)
+              : 0,
+          dealFee:
+            !isRequestMode && dealModel === 'COMMISSION'
+              ? Math.max(0, dealFeeNum)
+              : 0,
+          adminProfit: isRequestMode
+            ? 0
+            : dealModel === 'COMMISSION'
+              ? Math.max(0, sellerCommissionNum) + Math.max(0, dealFeeNum)
+              : Math.max(0, sellerDealAmountNum) - Math.max(0, offerNum),
+          adminEarningType: dealModel,
+        };
 
     setSaving(true);
     try {
@@ -407,12 +486,24 @@ export function ProductFormPage() {
     id: existing?.id ?? 'preview-product',
     name: name.trim() || 'Sample Product Title',
     imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
-    sourcePlatform: platform,
-    sourceUrl: sourceUrl.trim() || 'https://www.amazon.in/',
+    description: description.trim(),
+    sourcePlatform: isFixedCatalog ? '' : platform,
+    sourceUrl: isFixedCatalog ? '' : sourceUrl.trim() || 'https://www.amazon.in/',
     available,
-    actualPrice: mrpNum > 0 ? mrpNum : 9999,
-    offerPrice:
-      dealModel === 'COMMISSION'
+    actualPrice: isFixedCatalog
+      ? Number.isFinite(mrpNum) && mrpNum > 0
+        ? mrpNum
+        : 0
+      : mrpNum > 0
+        ? mrpNum
+        : 9999,
+    offerPrice: isFixedCatalog
+      ? isFixedRequestMode
+        ? 0
+        : Number.isFinite(offerNum) && offerNum > 0
+          ? offerNum
+          : 999
+      : dealModel === 'COMMISSION'
         ? 0
         : offerNum > 0 && offerNum < (mrpNum > 0 ? mrpNum : 9999)
           ? offerNum
@@ -421,21 +512,33 @@ export function ProductFormPage() {
             : 6999,
     status: available <= 0 ? 'sold_out' : 'active',
     isVisible,
-    dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
-    brandId: brandId || brands[0]?.id || '',
-    dealType,
-    dealCategory,
+    dealEndsAt: isFixedCatalog
+      ? null
+      : dealEndsAt
+        ? new Date(dealEndsAt).toISOString()
+        : null,
+    brandId: isFixedCatalog ? null : brandId || brands[0]?.id || '',
+    dealType: isFixedCatalog ? 'rating' : dealType,
+    dealCategory: isFixedCatalog ? 'STANDARD' : dealCategory,
     category: category.trim() || 'Electronics',
-    reviewInstructions:
-      reviewInstructions.trim() || 'Submit verified feedback after delivery.',
-    dealModel,
+    reviewInstructions: isFixedCatalog
+      ? ''
+      : reviewInstructions.trim() || 'Submit verified feedback after delivery.',
+    dealModel: isFixedCatalog ? 'COMMISSION' : dealModel,
     sellerCommission:
-      dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
+      !isFixedCatalog && dealModel === 'COMMISSION'
+        ? Math.max(0, sellerCommissionNum)
+        : 0,
     sellerDealAmount:
-      dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
-    dealFee: !isRequestMode && dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
+      !isFixedCatalog && dealModel === 'MARGIN'
+        ? Math.max(0, sellerDealAmountNum)
+        : 0,
+    dealFee:
+      !isFixedCatalog && !isRequestMode && dealModel === 'COMMISSION'
+        ? Math.max(0, dealFeeNum)
+        : 0,
     adminEarningType: isFixedCatalog ? 'COMMISSION' : dealModel,
-    pricingMode: isFixedCatalog ? 'REQUEST' : pricingMode,
+    pricingMode,
     catalogType,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -469,7 +572,7 @@ export function ProductFormPage() {
           </div>
           <p className="sv-body text-ink-secondary m-0">
             {isFixedCatalog
-              ? 'Price-on-Request catalog item. Admin sets private quotes per request.'
+              ? 'Direct-order ShopVault catalog item. Customers buy straight on the website — no review links, brands, or escrow form.'
               : 'Configure hidden internal brand, deal type, review instructions, and INR offer pricing.'}
           </p>
         </header>
@@ -623,145 +726,194 @@ export function ProductFormPage() {
               </div>
             </div>
 
-            {/* Source Platform Tiles */}
-            <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Source platform</span>
-              <div className="grid grid-cols-2 gap-3">
-                {(['amazon', 'flipkart'] as const).map((p) => {
-                  const selected = platform === p;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPlatform(p)}
-                      aria-pressed={selected}
-                      className={`sv-platform-tile ${
-                        selected ? 'sv-platform-tile--selected' : ''
-                      }`.trim()}
-                    >
-                      <span className="sv-h2">
-                        {p === 'amazon' ? 'Amazon' : 'Flipkart'}
-                      </span>
-                      {selected && (
-                        <Check
-                          className="w-5 h-5 text-accent shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {isFixedCatalog ? (
+              <>
+                {/* Selling Price & Optional MRP */}
+                {!isFixedRequestMode && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Input
+                      size="lg"
+                      type="number"
+                      min={1}
+                      label="Selling Price (₹)"
+                      leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                      value={offerPrice}
+                      onChange={(e) => setOfferPrice(e.target.value)}
+                      placeholder="e.g. 499"
+                      error={fixedSellingPriceError}
+                      required
+                    />
+                    <Input
+                      size="lg"
+                      type="number"
+                      min={0}
+                      label="MRP / Compare-at Price (₹) (Optional)"
+                      leftIcon={<span className="sv-label text-ink-secondary">₹</span>}
+                      value={actualPrice}
+                      onChange={(e) => setActualPrice(e.target.value)}
+                      placeholder="e.g. 799"
+                      error={fixedMrpError}
+                    />
+                  </div>
+                )}
 
-            {/* Deal Type Tiles */}
-            <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Deal Type</span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {DEAL_TYPES.map((dt) => {
-                  const selected = dealType === dt.id;
-                  return (
-                    <button
-                      key={dt.id}
-                      type="button"
-                      onClick={() => setDealType(dt.id)}
-                      aria-pressed={selected}
-                      className={`sv-platform-tile ${
-                        selected ? 'sv-platform-tile--selected' : ''
-                      }`.trim()}
-                    >
-                      <div className="flex flex-col gap-1 min-w-0">
-                        <span className="sv-body font-semibold">{dt.label}</span>
-                        <span className="sv-micro text-ink-secondary">
-                          {dt.caption}
-                        </span>
-                      </div>
-                      {selected && (
-                        <Check
-                          className="w-4 h-4 text-accent shrink-0"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                {/* Product Details / Description */}
+                <div className="flex flex-col gap-2">
+                  <label htmlFor="sv-fixed-description" className="sv-label text-ink">
+                    Product Details / Description
+                  </label>
+                  <textarea
+                    id="sv-fixed-description"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Material, dimensions, highlights, care instructions, or pack contents shown on the catalog product view..."
+                    className="sv-textarea"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Source Platform Tiles */}
+                <div className="flex flex-col gap-2">
+                  <span className="sv-label text-ink">Source platform</span>
+                  <div className="grid grid-cols-2 gap-3">
+                    {(['amazon', 'flipkart'] as const).map((p) => {
+                      const selected = platform === p;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => setPlatform(p)}
+                          aria-pressed={selected}
+                          className={`sv-platform-tile ${
+                            selected ? 'sv-platform-tile--selected' : ''
+                          }`.trim()}
+                        >
+                          <span className="sv-h2">
+                            {p === 'amazon' ? 'Amazon' : 'Flipkart'}
+                          </span>
+                          {selected && (
+                            <Check
+                              className="w-5 h-5 text-accent shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            {/* Deal Category Pill Selector (Standard / Exchange / Empty Box) */}
-            <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Deal Category</span>
-              <div
-                role="group"
-                aria-label="Deal category"
-                className="sv-segmented-control"
-              >
-                <span
-                  aria-hidden="true"
-                  className="sv-segmented-slider"
-                  style={{
-                    width: 'calc((100% - var(--space-8)) / 3)',
-                    transform: `translateX(${
-                      DEAL_CATEGORIES.findIndex((c) => c.id === dealCategory) * 100
-                    }%)`,
-                  }}
+                {/* Deal Type Tiles */}
+                <div className="flex flex-col gap-2">
+                  <span className="sv-label text-ink">Deal Type</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {DEAL_TYPES.map((dt) => {
+                      const selected = dealType === dt.id;
+                      return (
+                        <button
+                          key={dt.id}
+                          type="button"
+                          onClick={() => setDealType(dt.id)}
+                          aria-pressed={selected}
+                          className={`sv-platform-tile ${
+                            selected ? 'sv-platform-tile--selected' : ''
+                          }`.trim()}
+                        >
+                          <div className="flex flex-col gap-1 min-w-0">
+                            <span className="sv-body font-semibold">{dt.label}</span>
+                            <span className="sv-micro text-ink-secondary">
+                              {dt.caption}
+                            </span>
+                          </div>
+                          {selected && (
+                            <Check
+                              className="w-4 h-4 text-accent shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Deal Category Pill Selector (Standard / Exchange / Empty Box) */}
+                <div className="flex flex-col gap-2">
+                  <span className="sv-label text-ink">Deal Category</span>
+                  <div
+                    role="group"
+                    aria-label="Deal category"
+                    className="sv-segmented-control"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="sv-segmented-slider"
+                      style={{
+                        width: 'calc((100% - var(--space-8)) / 3)',
+                        transform: `translateX(${
+                          DEAL_CATEGORIES.findIndex((c) => c.id === dealCategory) * 100
+                        }%)`,
+                      }}
+                    />
+                    {DEAL_CATEGORIES.map((cat) => {
+                      const selected = dealCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setDealCategory(cat.id)}
+                          aria-pressed={selected}
+                          className={`sv-segmented-option ${
+                            selected ? 'sv-segmented-option--active' : ''
+                          }`.trim()}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Review Instructions */}
+                <div className="flex flex-col gap-2">
+                  <label htmlFor="sv-review-instructions" className="sv-label text-ink">
+                    Review Instructions
+                  </label>
+                  <textarea
+                    id="sv-review-instructions"
+                    value={reviewInstructions}
+                    onChange={(e) => setReviewInstructions(e.target.value)}
+                    placeholder="Instructions displayed to shoppers before submitting their review or rating..."
+                    aria-invalid={Boolean(instructionsError) || undefined}
+                    className={`sv-textarea ${
+                      instructionsError ? 'sv-select--error' : ''
+                    }`.trim()}
+                    required={!isRequestMode}
+                  />
+                  {instructionsError && (
+                    <span className="sv-label text-danger" role="alert">
+                      {instructionsError}
+                    </span>
+                  )}
+                </div>
+
+                {/* Source URL */}
+                <Input
+                  size="lg"
+                  label="Source product & order URL"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder={
+                    platform === 'amazon'
+                      ? 'https://www.amazon.in/dp/...'
+                      : 'https://www.flipkart.com/...'
+                  }
+                  error={urlError}
+                  required
                 />
-                {DEAL_CATEGORIES.map((cat) => {
-                  const selected = dealCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setDealCategory(cat.id)}
-                      aria-pressed={selected}
-                      className={`sv-segmented-option ${
-                        selected ? 'sv-segmented-option--active' : ''
-                      }`.trim()}
-                    >
-                      {cat.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Review Instructions */}
-            <div className="flex flex-col gap-2">
-              <label htmlFor="sv-review-instructions" className="sv-label text-ink">
-                Review Instructions
-              </label>
-              <textarea
-                id="sv-review-instructions"
-                value={reviewInstructions}
-                onChange={(e) => setReviewInstructions(e.target.value)}
-                placeholder="Instructions displayed to shoppers before submitting their review or rating..."
-                aria-invalid={Boolean(instructionsError) || undefined}
-                className={`sv-textarea ${
-                  instructionsError ? 'sv-select--error' : ''
-                }`.trim()}
-                required={!isRequestMode}
-              />
-              {instructionsError && (
-                <span className="sv-label text-danger" role="alert">
-                  {instructionsError}
-                </span>
-              )}
-            </div>
-
-            {/* Source URL */}
-            <Input
-              size="lg"
-              label="Source product & order URL"
-              value={sourceUrl}
-              onChange={(e) => setSourceUrl(e.target.value)}
-              placeholder={
-                platform === 'amazon'
-                  ? 'https://www.amazon.in/dp/...'
-                  : 'https://www.flipkart.com/...'
-              }
-              error={urlError}
-              required
-            />
+              </>
+            )}
 
             {/* Available Stepper */}
             <div className="flex flex-col gap-2">
@@ -823,32 +975,34 @@ export function ProductFormPage() {
                 </button>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="sv-deal-ends-at" className="sv-label text-ink">
-                    Offer Ends At
-                  </label>
-                  {dealEndsAt && (
-                    <button
-                      type="button"
-                      onClick={() => setDealEndsAt('')}
-                      className="sv-micro text-accent bg-transparent border-0 cursor-pointer p-0"
-                    >
-                      Clear timer
-                    </button>
-                  )}
+              {!isFixedCatalog && (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="sv-deal-ends-at" className="sv-label text-ink">
+                      Offer Ends At
+                    </label>
+                    {dealEndsAt && (
+                      <button
+                        type="button"
+                        onClick={() => setDealEndsAt('')}
+                        className="sv-micro text-accent bg-transparent border-0 cursor-pointer p-0"
+                      >
+                        Clear timer
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="sv-deal-ends-at"
+                    type="datetime-local"
+                    value={dealEndsAt}
+                    onChange={(e) => setDealEndsAt(e.target.value)}
+                    className="sv-select"
+                  />
                 </div>
-                <input
-                  id="sv-deal-ends-at"
-                  type="datetime-local"
-                  value={dealEndsAt}
-                  onChange={(e) => setDealEndsAt(e.target.value)}
-                  className="sv-select"
-                />
-              </div>
+              )}
             </div>
 
-            {/* Pricing Mode Toggle (Normal Products only; Fixed Products are always Price on Request) */}
+            {/* Pricing Mode Toggle */}
             {!isFixedCatalog ? (
               <div className="flex flex-col gap-2">
                 <span className="sv-label text-ink">Pricing Mode</span>
@@ -902,17 +1056,39 @@ export function ProductFormPage() {
                 )}
               </div>
             ) : (
-              <div className="sv-private-quote-box" role="note">
-                <span className="sv-label font-semibold text-accent">
-                  Fixed Product · Price on Request
+              <div className="flex flex-col gap-2">
+                <span className="sv-label text-ink">
+                  Price on Request (Optional)
                 </span>
-                <span className="sv-micro text-ink-secondary">
-                  No brand or upfront price required. Shoppers click &ldquo;Request This&rdquo; and Admin quotes private pricing per request.
-                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isFixedRequestMode}
+                  onClick={() =>
+                    setPricingMode((prev) =>
+                      prev === 'REQUEST' ? 'FIXED' : 'REQUEST',
+                    )
+                  }
+                  className="sv-ios-switch-btn"
+                >
+                  <span
+                    className={`sv-ios-switch-track ${
+                      isFixedRequestMode ? 'sv-ios-switch-track--on' : ''
+                    }`.trim()}
+                    aria-hidden="true"
+                  >
+                    <span className="sv-ios-switch-thumb" />
+                  </span>
+                  <span className="sv-label text-ink-secondary">
+                    {isFixedRequestMode
+                      ? 'Enabled — require Admin private quote before checkout'
+                      : 'Off — direct website purchase at Selling Price'}
+                  </span>
+                </button>
               </div>
             )}
 
-            {!isRequestMode && (
+            {!isFixedCatalog && !isRequestMode && (
               <>
                 {/* Deal Model (Margin / Commission) */}
                 <div className="flex flex-col gap-2">
@@ -1071,7 +1247,25 @@ export function ProductFormPage() {
               Live shop card preview
             </span>
             <div className="max-w-xs">
-              {isRequestMode ? (
+              {isFixedCatalog ? (
+                isFixedRequestMode ? (
+                  <RequestPriceCard product={previewProduct} />
+                ) : (
+                  <FixedProductCard
+                    product={{
+                      id: previewProduct.id,
+                      name: previewProduct.name,
+                      imageUrl: previewProduct.imageUrl,
+                      category: previewProduct.category,
+                      description: previewProduct.description,
+                      actualPrice: previewProduct.actualPrice,
+                      offerPrice: previewProduct.offerPrice,
+                      available: previewProduct.available,
+                      status: previewProduct.status,
+                    }}
+                  />
+                )
+              ) : isRequestMode ? (
                 <RequestPriceCard product={previewProduct} />
               ) : (
                 <ProductCard product={previewProduct} />

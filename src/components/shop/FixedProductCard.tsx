@@ -1,0 +1,110 @@
+import { ShoppingBag } from 'lucide-react';
+import { DualImageCrossfade, MorphingCTA, TiltCard } from '../motion';
+import { Card, Chip } from '../ui';
+import { formatINR } from '../../lib/utils';
+
+export interface FixedProductCardItem {
+  id: string;
+  name: string;
+  imageUrl: string;
+  category?: string;
+  description?: string;
+  actualPrice?: number | null;
+  offerPrice?: number | null;
+  available: number;
+  status?: string;
+}
+
+export interface FixedProductCardProps<T extends FixedProductCardItem = FixedProductCardItem> {
+  product: T;
+  onBuyNow?: (product: T) => void;
+  onInspect?: (product: T) => void;
+  className?: string;
+}
+
+/**
+ * Direct-order Website Fixed Catalog card.
+ * Displays ONLY: Product image, Product Name, subtle Category, Selling Price
+ * (+ MRP strikethrough if > Selling Price), and Buy Now CTA.
+ * Zero review/rating/slots/timer/sourcePlatform/URL/brand/commission fields.
+ */
+export function FixedProductCard<T extends FixedProductCardItem>({
+  product,
+  onBuyNow,
+  onInspect,
+  className = '',
+}: FixedProductCardProps<T>) {
+  const isOutOfStock =
+    (product.status ?? '').toLowerCase() === 'sold_out' ||
+    product.available <= 0;
+  const sellingPrice = Math.max(0, Number(product.offerPrice ?? 0) || 0);
+  const mrpPrice = Math.max(0, Number(product.actualPrice ?? 0) || 0);
+  const showMrp = mrpPrice > sellingPrice;
+  const cleanCategory = (product.category ?? '').trim();
+
+  return (
+    <TiltCard disabled={isOutOfStock} cursorMode="view" className="h-full w-full min-w-0">
+      <Card
+        className={`sv-product-card h-full min-w-0 ${className}`.trim()}
+        media={
+          <div
+            className="sv-product-media"
+            data-cursor="view"
+            onClick={onInspect ? () => onInspect(product) : undefined}
+          >
+            <DualImageCrossfade src={product.imageUrl} alt={product.name} />
+            {isOutOfStock && (
+              <div className="sv-product-scrim">
+                <Chip tone="danger">Out of stock</Chip>
+              </div>
+            )}
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-2 flex-1 min-w-0">
+          {cleanCategory && (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Chip tone="neutral">{cleanCategory}</Chip>
+            </div>
+          )}
+
+          <h3
+            onClick={onInspect ? () => onInspect(product) : undefined}
+            className={`sv-product-title text-ink line-clamp-2 m-0 ${
+              onInspect ? 'cursor-pointer' : ''
+            }`.trim()}
+          >
+            {product.name}
+          </h3>
+
+          <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">
+            <span className="sv-body sm:sv-h2 font-bold text-accent tabular-nums">
+              {formatINR(sellingPrice)}
+            </span>
+            {showMrp && (
+              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                {formatINR(mrpPrice)}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-auto pt-1 sm:pt-2">
+            <MorphingCTA
+              stateKey={isOutOfStock ? 'out' : 'buy'}
+              label={isOutOfStock ? 'Out of stock' : 'Buy Now'}
+              icon={
+                isOutOfStock ? undefined : (
+                  <ShoppingBag className="w-4 h-4" aria-hidden="true" />
+                )
+              }
+              variant={isOutOfStock ? 'secondary' : 'primary'}
+              disabled={isOutOfStock}
+              onClick={() => onBuyNow?.(product)}
+              cursorMode="view"
+            />
+          </div>
+        </div>
+      </Card>
+    </TiltCard>
+  );
+}

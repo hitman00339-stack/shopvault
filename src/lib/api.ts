@@ -3,6 +3,8 @@ import type { MediatorProfile, MediatorStatus } from '../data/mediator';
 import type {
   AdminVerificationStatus,
   Brand,
+  DirectOrder,
+  DirectOrderStatus,
   OrderSubmission,
   PayoutStatus,
   PriceRequest,
@@ -737,6 +739,8 @@ export async function addBrandFunds(id: string, amount: number): Promise<Brand> 
 function normalizeProduct(p: Product): Product {
   return {
     ...p,
+    description: typeof p.description === 'string' ? p.description : '',
+    sourcePlatform: p.sourcePlatform ?? '',
     pricingMode:
       (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST'
         ? 'REQUEST'
@@ -992,12 +996,10 @@ export interface PublicFixedCatalogItem {
   name: string;
   imageUrl: string;
   category: string;
-  pricingMode: 'REQUEST';
-  badge: string;
-  dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
-  dealType: 'review' | 'rating' | 'both';
-  sourcePlatform: 'amazon' | 'flipkart';
-  sourceUrl: string;
+  description?: string;
+  pricingMode: 'FIXED' | 'REQUEST';
+  actualPrice: number | null;
+  offerPrice: number | null;
   available: number;
   status: string;
 }
@@ -1053,6 +1055,18 @@ export async function fetchSharedFixedCatalog(
       ...p,
       imageUrl: resolveAssetUrl(p.imageUrl),
     })),
+  };
+}
+
+export async function fetchPublicFixedProduct(
+  productId: string,
+): Promise<PublicFixedCatalogItem> {
+  const item = await apiClient<PublicFixedCatalogItem>(
+    `/api/fixed-catalog/product/${encodeURIComponent(productId)}`,
+  );
+  return {
+    ...item,
+    imageUrl: resolveAssetUrl(item.imageUrl),
   };
 }
 
@@ -1250,6 +1264,7 @@ export interface SharedLedgerFilterPayload {
   submittedEndDate?: string;
   statusFilter?: string;
   completedOnly?: boolean;
+  includeDirectOrders?: boolean;
   query?: string;
 }
 
@@ -1260,6 +1275,9 @@ export interface SharedLedgerOrderRow {
   orderAmount: number;
   submittedAt: string;
   dealType: string;
+  isDirectOrder?: boolean;
+  quantity?: number;
+  unitPrice?: number;
   submittedDealType?: 'REVIEW' | 'RATING';
   productId: string;
   productName: string;
@@ -1297,6 +1315,7 @@ export interface SharedLedgerResponse {
     submittedEndDate?: string;
     statusFilter?: string;
     completedOnly?: boolean;
+    includeDirectOrders?: boolean;
     query?: string;
   };
   orders: SharedLedgerOrderRow[];
@@ -1851,4 +1870,98 @@ export async function applyBulkMediatorCommissions(payload: {
   void queryClient.invalidateQueries({ queryKey: queryKeys.commissions });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
   return result;
+}
+
+function normalizeDirectOrder(d: DirectOrder): DirectOrder {
+  return {
+    ...d,
+    productImage: resolveAssetUrl(d.productImage),
+  };
+}
+
+export interface CreateDirectOrderPayload {
+  productId: string;
+  customerName: string;
+  phone: string;
+  deliveryAddress: string;
+  quantity?: number;
+  note?: string;
+  priceRequestId?: string;
+}
+
+export async function createDirectOrder(
+  payload: CreateDirectOrderPayload,
+): Promise<DirectOrder> {
+  const created = await apiClient<DirectOrder>('/api/direct-orders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.myDirectOrders });
+  void queryClient.invalidateQueries({ queryKey: ['direct-orders', 'admin'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
+  void queryClient.invalidateQueries({ queryKey: ['fixed-catalog'] });
+  void queryClient.invalidateQueries({
+    queryKey: queryKeys.fixedProduct(payload.productId),
+  });
+  return normalizeDirectOrder(created);
+}
+
+export async function fetchMyDirectOrders(): Promise<DirectOrder[]> {
+  if (!getAuthToken()) return [];
+  const list = await apiClient<DirectOrder[]>('/api/direct-orders/my', {
+    cache: 'no-store',
+  });
+  return list.map(normalizeDirectOrder);
+}
+
+export async function fetchAdminDirectOrders(params?: {
+  status?: DirectOrderStatus | 'ALL' | '';
+  search?: string;
+  submittedStartDate?: string;
+  submittedEndDate?: string;
+  take?: number;
+  skip?: number;
+}): Promise<DirectOrder[]> {
+  if (!getAuthToken()) return [];
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') {
+    qs.set('status', params.status);
+  }
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (params?.submittedStartDate) {
+    qs.set('submittedStartDate', params.submittedStartDate);
+  }
+  if (params?.submittedEndDate) {
+    qs.set('submittedEndDate', params.submittedEndDate);
+  }
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const list = await apiClient<DirectOrder[]>(
+    query ? `/api/direct-orders/admin?${query}` : '/api/direct-orders/admin',
+    { cache: 'no-store' },
+  );
+  return list.map(normalizeDirectOrder);
+}
+
+export async function updateDirectOrderStatus(
+  id: string,
+  status: DirectOrderStatus,
+): Promise<DirectOrder> {
+  const updated = await apiClient<DirectOrder>(
+    `/api/direct-orders/${encodeURIComponent(id)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    },
+  );
+  void queryClient.invalidateQueries({ queryKey: ['direct-orders', 'admin'] });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.myDirectOrders });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
+  return normalizeDirectOrder(updated);
 }

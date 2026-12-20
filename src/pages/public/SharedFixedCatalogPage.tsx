@@ -1,7 +1,16 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FileText, Layers, Lock, Moon, Sun } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  FileText,
+  Layers,
+  Lock,
+  Moon,
+  Share2,
+  Sun,
+} from 'lucide-react';
 import {
   AuroraMeshBackground,
   BentoStagger,
@@ -9,6 +18,8 @@ import {
   MagneticCursor,
   SplitTextReveal,
 } from '../../components/motion';
+import { FixedProductCard } from '../../components/shop/FixedProductCard';
+import { FixedProductDetailModal } from '../../components/shop/FixedProductDetailModal';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import {
   Button,
@@ -19,28 +30,29 @@ import {
   Skeleton,
   Toast,
 } from '../../components/ui';
-import type { PriceRequest, Product } from '../../data/products';
+import type { DirectOrder, PriceRequest } from '../../data/products';
 import {
   createPriceRequest,
   fetchMyPriceRequests,
   fetchSharedFixedCatalog,
   loadSession,
+  type PublicFixedCatalogItem,
 } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
 import { queryKeys } from '../../lib/queryClient';
 import { useTheme } from '../../lib/theme';
 
-const BuyNowSheet = lazy(() =>
-  import('../../components/shop/BuyNowSheet').then((m) => ({
-    default: m.BuyNowSheet,
+const DirectCheckoutSheet = lazy(() =>
+  import('../../components/shop/DirectCheckoutSheet').then((m) => ({
+    default: m.DirectCheckoutSheet,
   })),
 );
 
 /**
- * Public read-only Fixed Catalog page (/shared/fixed-catalog/:shareId).
- * No login required. Strictly displays NO brand names, NO public price numbers,
- * NO seller commission, and NO admin profit.
- * Logged-in requesters can tap "Request This" and view their own private quote only.
+ * Public Fixed Catalog page (/shared/fixed-catalog/:shareId).
+ * No login required. Direct website ordering with zero brand names,
+ * zero external source URLs/platforms, zero review/rating/escrow forms,
+ * and zero internal commission/profit fields.
  */
 export function SharedFixedCatalogPage() {
   const { shareId = '' } = useParams<{ shareId: string }>();
@@ -54,10 +66,14 @@ export function SharedFixedCatalogPage() {
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [inspectItem, setInspectItem] = useState<PublicFixedCatalogItem | null>(
+    null,
+  );
   const [buyTarget, setBuyTarget] = useState<{
-    product: Product;
-    quote: PriceRequest;
+    product: PublicFixedCatalogItem;
+    quote?: PriceRequest | null;
   } | null>(null);
+  const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
@@ -109,6 +125,28 @@ export function SharedFixedCatalogPage() {
         selectedCategory.trim().toLowerCase(),
     );
   }, [catalog, selectedCategory]);
+
+  const handleCopyProductLink = async (productId: string) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const link = `${origin}/fixed-product/${productId}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedItemId(productId);
+      setToastTone('success');
+      setToast('Direct product link copied.');
+      window.setTimeout(() => {
+        setCopiedItemId((prev) => (prev === productId ? null : prev));
+      }, 2000);
+    } catch {
+      setToastTone('danger');
+      setToast('Copy failed.');
+    }
+  };
+
+  const hasQuoteItems = useMemo(
+    () => (catalog?.products ?? []).some((p) => p.pricingMode === 'REQUEST'),
+    [catalog],
+  );
 
   const handleRequestPrice = async (productId: string) => {
     if (!isLoggedIn) {
@@ -217,16 +255,16 @@ export function SharedFixedCatalogPage() {
                   Open Portal
                 </Button>
               </Link>
-            ) : (
+            ) : hasQuoteItems ? (
               <Link
                 to={`/login?next=${encodeURIComponent(`/shared/fixed-catalog/${shareId}`)}`}
                 className="no-underline"
               >
                 <Button variant="primary" size="sm">
-                  Login to Request
+                  Sign In
                 </Button>
               </Link>
-            )}
+            ) : null}
           </div>
         </div>
       </header>
@@ -234,14 +272,14 @@ export function SharedFixedCatalogPage() {
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-5 sm:py-6 flex flex-col gap-5">
         <section className="sv-hero-aurora flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="success">Price on Request</Chip>
+            <Chip tone="purple">Direct Store</Chip>
             {catalog && (
               <Chip tone="neutral">{catalog.totalCount} products</Chip>
             )}
-            {!isLoggedIn && (
+            {hasQuoteItems && !isLoggedIn && (
               <Chip tone="info">
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sign in to request private pricing</span>
+                <span>Sign in for Price-on-Request quotes</span>
               </Chip>
             )}
           </div>
@@ -251,7 +289,7 @@ export function SharedFixedCatalogPage() {
             className="sv-h1 text-ink m-0"
           />
           <p className="sv-body text-ink-secondary m-0">
-            Curated Price-on-Request products. Tap &ldquo;Request This&rdquo; to receive your private offer directly from Admin.
+            Order directly on ShopVault with transparent prices and instant checkout. Tap any product for details.
           </p>
         </section>
 
@@ -318,69 +356,67 @@ export function SharedFixedCatalogPage() {
               const req = isLoggedIn
                 ? requestByProductId.get(item.id) ?? null
                 : null;
+              const isItemRequest = item.pricingMode === 'REQUEST';
+
               return (
                 <BentoTile key={item.id} className="flex flex-col gap-1.5 min-w-0">
-                  <RequestPriceCard
-                    product={{
-                      id: item.id,
-                      name: item.name,
-                      imageUrl: item.imageUrl,
-                      category: item.category,
-                      available: item.available,
-                      status: item.status,
-                      myRequest: req,
-                    }}
-                    myRequest={req}
-                    viewerRole={viewerRole}
-                    requesting={requestingId === item.id}
-                    onRequestPrice={(pid) => void handleRequestPrice(pid)}
-                    onAcceptAndBuy={(_prod, quote) => {
-                      setBuyTarget({
-                        product: {
-                          id: item.id,
-                          name: item.name,
-                          imageUrl: item.imageUrl,
-                          sourcePlatform: item.sourcePlatform,
-                          sourceUrl:
-                            quote.product?.sourceUrl ||
-                            item.sourceUrl ||
-                            'https://www.amazon.in/',
-                          available: item.available,
-                          actualPrice: quote.quotedMrp ?? 0,
-                          offerPrice: quote.quotedOfferPrice ?? 0,
-                          pricingMode: 'REQUEST',
-                          catalogType: 'FIXED',
-                          myRequest: quote,
-                          status: item.status as Product['status'],
-                          brandId: null,
-                          dealType: item.dealType,
-                          dealCategory: item.dealCategory,
-                          category: item.category,
-                          reviewInstructions: '',
-                          createdAt: '',
-                          updatedAt: '',
-                        },
-                        quote,
-                      });
-                    }}
-                    className="w-full flex-1"
-                  />
-                  {item.sourceUrl && (
-                    <a
-                      href={item.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="sv-micro text-ink-secondary inline-flex items-center gap-1 px-1 no-underline"
-                    >
-                      <span>
-                        View on{' '}
-                        {item.sourcePlatform === 'flipkart'
-                          ? 'Flipkart'
-                          : 'Amazon'}
-                      </span>
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    </a>
+                  {isItemRequest ? (
+                    <RequestPriceCard
+                      product={{
+                        id: item.id,
+                        name: item.name,
+                        imageUrl: item.imageUrl,
+                        category: item.category,
+                        available: item.available,
+                        status: item.status,
+                        myRequest: req,
+                      }}
+                      myRequest={req}
+                      viewerRole={viewerRole}
+                      requesting={requestingId === item.id}
+                      onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                      onAcceptAndBuy={(_prod, quote) => {
+                        setBuyTarget({
+                          product: item,
+                          quote,
+                        });
+                      }}
+                      className="w-full flex-1"
+                    />
+                  ) : (
+                    <FixedProductCard
+                      product={item}
+                      onInspect={(prod) => setInspectItem(prod)}
+                      onBuyNow={(prod) => setBuyTarget({ product: prod })}
+                      className="w-full flex-1"
+                    />
                   )}
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <Link
+                      to={`/fixed-product/${item.id}`}
+                      className="sv-micro text-ink-secondary inline-flex items-center gap-1 no-underline hover:text-ink"
+                    >
+                      <Share2 className="w-3 h-3" aria-hidden="true" />
+                      <span>Open product page</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyProductLink(item.id)}
+                      className="sv-micro text-accent bg-transparent border-0 cursor-pointer inline-flex items-center gap-1 p-0"
+                    >
+                      {copiedItemId === item.id ? (
+                        <>
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                          <span>Copy Link</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </BentoTile>
               );
             })}
@@ -391,22 +427,37 @@ export function SharedFixedCatalogPage() {
       <footer className="relative z-10 border-t border-line py-4 px-4 sm:px-6 md:px-10">
         <div className="max-w-7xl mx-auto">
           <p className="sv-micro text-ink-secondary m-0">
-            This is a read-only catalog generated by ShopVault. Price numbers remain hidden until Admin quotes your request.
+            ShopVault Fixed Catalog — direct website checkout with transparent pricing and live availability.
           </p>
         </div>
       </footer>
 
+      <FixedProductDetailModal
+        open={Boolean(inspectItem)}
+        product={inspectItem}
+        onClose={() => setInspectItem(null)}
+        onBuyNow={(prod) => {
+          setInspectItem(null);
+          setBuyTarget({ product: prod });
+        }}
+      />
+
       {buyTarget && (
         <Suspense fallback={null}>
-          <BuyNowSheet
+          <DirectCheckoutSheet
             open={Boolean(buyTarget)}
             product={buyTarget.product}
-            priceRequest={buyTarget.quote}
+            priceRequest={buyTarget.quote ?? null}
             onClose={() => setBuyTarget(null)}
-            onSubmitted={(_order, message) => {
+            onOrderPlaced={(order: DirectOrder) => {
               setBuyTarget(null);
               setToastTone('success');
-              setToast(message);
+              setToast(
+                `Order #${order.orderNumber} placed for ${order.productName}.`,
+              );
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.fixedCatalog(shareId),
+              });
               void queryClient.invalidateQueries({
                 queryKey: queryKeys.myPriceRequests,
               });
