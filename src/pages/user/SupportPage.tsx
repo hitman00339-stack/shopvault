@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AppShell, type PortalVariant } from '../../components/layout/AppShell';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   BottomSheet,
   Button,
@@ -67,6 +68,8 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | undefined>();
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const [toastDurationMs, setToastDurationMs] = useState(2400);
 
   useEffect(() => {
     let active = true;
@@ -83,17 +86,42 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
     };
   }, []);
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleAttachmentFile = (
+    file: File | undefined,
+    source: 'picker' | 'paste' = 'picker',
+  ): boolean => {
+    if (!file) return false;
+    if (
+      (source === 'paste' || file.type.startsWith('image/')) &&
+      !isAllowedImageMime(file.type)
+    ) {
+      setFormError('Please select a PNG, JPG, or WebP image.');
+      return false;
+    }
     if (file.size > 5 * 1024 * 1024) {
       setFormError('Attachment exceeds 5MB limit.');
-      return;
+      return false;
     }
     setFormError(undefined);
     setAttachmentFile(file);
     setAttachmentName(file.name);
+    return true;
   };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    handleAttachmentFile(e.target.files?.[0], 'picker');
+  };
+
+  useImagePaste(
+    (file) => {
+      if (handleAttachmentFile(file, 'paste')) {
+        setToastTone('success');
+        setToastDurationMs(1500);
+        setToast('Screenshot pasted');
+      }
+    },
+    { enabled: sheetOpen && !submitting },
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -124,6 +152,8 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
       setAttachmentFile(null);
       setAttachmentName('');
       setSheetOpen(false);
+      setToastTone('success');
+      setToastDurationMs(2400);
       setToast('Support ticket submitted. Confirmation emailed.');
     } catch (err) {
       setFormError(
@@ -271,30 +301,58 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
               aria-hidden="true"
             />
             {attachmentName ? (
-              <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
-                <span className="sv-label text-ink truncate">{attachmentName}</span>
-                <button
-                  type="button"
-                  className="sv-icon-btn shrink-0"
-                  aria-label="Remove attachment"
-                  onClick={() => {
-                    setAttachmentFile(null);
-                    setAttachmentName('');
-                    if (fileInputRef.current) fileInputRef.current.value = '';
-                  }}
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
+              <>
+                <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
+                  <span className="sv-label text-ink truncate">{attachmentName}</span>
+                  <button
+                    type="button"
+                    className="sv-icon-btn shrink-0"
+                    aria-label="Remove attachment"
+                    onClick={() => {
+                      setAttachmentFile(null);
+                      setAttachmentName('');
+                      if (fileInputRef.current) fileInputRef.current.value = '';
+                    }}
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <span className="sv-micro text-ink-tertiary">
+                  <span className="hidden sm:inline">
+                    or press Ctrl+V to paste a screenshot
+                  </span>
+                  <span className="sm:hidden">
+                    Tap remove to upload another or paste from clipboard
+                  </span>
+                </span>
+              </>
             ) : (
-              <Button
-                type="button"
-                variant="secondary"
-                leftIcon={<ImagePlus className="w-4 h-4" />}
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                aria-label="Upload screenshot or file attachment"
+                className="sv-dropzone"
               >
-                Upload Screenshot / File
-              </Button>
+                <ImagePlus className="w-5 h-5 text-ink-secondary" aria-hidden="true" />
+                <span className="sv-label font-medium text-ink">
+                  Upload Screenshot / File
+                </span>
+                <span className="sv-micro text-ink-tertiary">
+                  <span className="hidden sm:inline">
+                    or press Ctrl+V to paste a screenshot
+                  </span>
+                  <span className="sm:hidden">
+                    Tap to upload or paste from clipboard
+                  </span>
+                </span>
+              </div>
             )}
           </div>
 
@@ -317,7 +375,12 @@ export function SupportPage({ variant = 'user' }: SupportPageProps) {
         </form>
       </BottomSheet>
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        durationMs={toastDurationMs}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

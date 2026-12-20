@@ -7,8 +7,9 @@ import {
   type FormEvent,
 } from 'react';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import { Clock, ImagePlus, Star, MessageSquareText, X } from 'lucide-react';
-import { BottomSheet, Button, Chip, Input } from '../ui';
+import { BottomSheet, Button, Chip, Input, Toast } from '../ui';
 import type {
   OrderSubmission,
   Product,
@@ -67,6 +68,7 @@ export function SubmitReviewSheet({
   const [screenshotName, setScreenshotName] = useState('');
   const [error, setError] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
+  const [pasteToast, setPasteToast] = useState<string | null>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -97,6 +99,7 @@ export function SubmitReviewSheet({
     setScreenshotName('');
     setError(undefined);
     setSubmitting(false);
+    setPasteToast(null);
   }, [order, product]);
 
   const tenDaysElapsed = useMemo(
@@ -123,16 +126,15 @@ export function SubmitReviewSheet({
       !submitting,
   );
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+  const handleFile = (file: File | undefined): boolean => {
+    if (!file) return false;
+    if (!isAllowedImageMime(file.type)) {
       setError('Please upload a valid image file (PNG, JPG, or WebP).');
-      return;
+      return false;
     }
     if (file.size > MAX_RAW_SCREENSHOT_BYTES) {
       setError('Screenshot exceeds 8MB limit. Choose a smaller image.');
-      return;
+      return false;
     }
     setError(undefined);
     setScreenshotFile(file);
@@ -144,7 +146,21 @@ export function SubmitReviewSheet({
       }
     };
     reader.readAsDataURL(file);
+    return true;
   };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    handleFile(e.target.files?.[0]);
+  };
+
+  useImagePaste(
+    (file) => {
+      if (handleFile(file)) {
+        setPasteToast('Screenshot pasted');
+      }
+    },
+    { enabled: Boolean(order) && tenDaysElapsed && !submitting },
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -203,6 +219,7 @@ export function SubmitReviewSheet({
   const selectedIndex = submittedDealType === 'REVIEW' ? 0 : 1;
 
   return (
+    <>
     <BottomSheet
       open={Boolean(order)}
       onClose={onClose}
@@ -326,38 +343,50 @@ export function SubmitReviewSheet({
               aria-hidden="true"
             />
             {screenshotPreview ? (
-              <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="sv-admin-thumb sv-admin-thumb--lg">
-                    <img
-                      src={screenshotPreview}
-                      alt="Final review/rating screenshot preview"
-                    />
+              <>
+                <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="sv-admin-thumb sv-admin-thumb--lg">
+                      <img
+                        src={screenshotPreview}
+                        alt="Final review/rating screenshot preview"
+                      />
+                    </div>
+                    <div className="flex flex-col min-w-0">
+                      <span className="sv-label font-medium text-ink truncate">
+                        {screenshotName || 'review-proof.png'}
+                      </span>
+                      <span className="sv-micro text-success">
+                        Ready to submit
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-col min-w-0">
-                    <span className="sv-label font-medium text-ink truncate">
-                      {screenshotName || 'review-proof.png'}
-                    </span>
-                    <span className="sv-micro text-success">
-                      Ready to submit
-                    </span>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={!tenDaysElapsed || submitting}
+                    className="sv-icon-btn shrink-0"
+                    aria-label="Remove screenshot"
+                    onClick={() => {
+                      setScreenshotFile(null);
+                      setScreenshotPreview('');
+                      setScreenshotName('');
+                      if (fileInputRef.current) fileInputRef.current.value = '';
+                    }}
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={!tenDaysElapsed || submitting}
-                  className="sv-icon-btn shrink-0"
-                  aria-label="Remove screenshot"
-                  onClick={() => {
-                    setScreenshotFile(null);
-                    setScreenshotPreview('');
-                    setScreenshotName('');
-                    if (fileInputRef.current) fileInputRef.current.value = '';
-                  }}
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
+                {tenDaysElapsed && (
+                  <span className="sv-micro text-ink-tertiary">
+                    <span className="hidden sm:inline">
+                      or press Ctrl+V to paste a screenshot
+                    </span>
+                    <span className="sm:hidden">
+                      Tap upload or paste from clipboard
+                    </span>
+                  </span>
+                )}
+              </>
             ) : (
               <div
                 role="button"
@@ -393,6 +422,16 @@ export function SubmitReviewSheet({
                 <span className="sv-micro text-ink-tertiary">
                   PNG, JPG, or WebP (auto-compressed)
                 </span>
+                {tenDaysElapsed && (
+                  <span className="sv-micro text-ink-tertiary">
+                    <span className="hidden sm:inline">
+                      or press Ctrl+V to paste a screenshot
+                    </span>
+                    <span className="sm:hidden">
+                      Tap to upload or paste from clipboard
+                    </span>
+                  </span>
+                )}
               </div>
             )}
             {error && (
@@ -421,5 +460,12 @@ export function SubmitReviewSheet({
         </form>
       )}
     </BottomSheet>
+    <Toast
+      message={pasteToast}
+      tone="success"
+      durationMs={1500}
+      onDismiss={() => setPasteToast(null)}
+    />
+    </>
   );
 }

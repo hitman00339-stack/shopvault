@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -8,6 +15,7 @@ import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { PRODUCT_CATEGORIES } from '../../lib/constants';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
@@ -92,6 +100,8 @@ export function ProductFormPage() {
   const [submitError, setSubmitError] = useState<string | undefined>();
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('danger');
+  const [toastDurationMs, setToastDurationMs] = useState(4000);
+  const [dragOver, setDragOver] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -280,10 +290,12 @@ export function ProductFormPage() {
       ? 'Deal fee cannot be negative.'
       : undefined;
 
-  const handleImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+  const handleImageFile = async (
+    file: File | undefined,
+    source: 'picker' | 'drop' | 'paste' = 'picker',
+  ) => {
+    if (!file || uploadingImage) return;
+    if (!isAllowedImageMime(file.type)) {
       setImageError('Please select a PNG, JPG, or WebP image.');
       return;
     }
@@ -291,12 +303,17 @@ export function ProductFormPage() {
       const oversizeMsg = 'Original file exceeds 9MB. Please select a smaller image.';
       setImageError(oversizeMsg);
       setToastTone('danger');
+      setToastDurationMs(4000);
       setToast(oversizeMsg);
-      e.target.value = '';
       return;
     }
 
     setImageError(undefined);
+    if (source === 'paste') {
+      setToastTone('success');
+      setToastDurationMs(1500);
+      setToast('Screenshot pasted');
+    }
     setUploadingImage(true);
     try {
       const compressed = await compressUploadImage(file, {
@@ -307,6 +324,7 @@ export function ProductFormPage() {
       const uploadedUrl = await uploadProductImage(compressed);
       setImageUrl(uploadedUrl);
       setToastTone('success');
+      setToastDurationMs(4000);
       setToast('Product image compressed and uploaded to storage.');
     } catch (err) {
       const msg =
@@ -315,12 +333,34 @@ export function ProductFormPage() {
           : 'Failed to upload compressed product image.';
       setImageError(msg);
       setToastTone('danger');
+      setToastDurationMs(4000);
       setToast(msg);
     } finally {
       setUploadingImage(false);
+    }
+  };
+
+  const handleImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    try {
+      await handleImageFile(file, 'picker');
+    } finally {
       e.target.value = '';
     }
   };
+
+  const handleImageDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    void handleImageFile(e.dataTransfer.files?.[0], 'drop');
+  };
+
+  useImagePaste(
+    (file) => {
+      void handleImageFile(file, 'paste');
+    },
+    { enabled: !uploadingImage && !saving },
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -599,43 +639,80 @@ export function ProductFormPage() {
                 aria-hidden="true"
               />
               {imageUrl ? (
-                <Card className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="sv-admin-thumb sv-admin-thumb--lg">
-                      <img src={imageUrl} alt="Product preview" />
+                <>
+                  <Card className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="sv-admin-thumb sv-admin-thumb--lg">
+                        <img src={imageUrl} alt="Product preview" />
+                      </div>
+                      <span className="sv-label text-ink-secondary truncate">
+                        {uploadingImage
+                          ? 'Compressing & uploading image...'
+                          : 'Image ready in storage'}
+                      </span>
                     </div>
-                    <span className="sv-label text-ink-secondary truncate">
-                      {uploadingImage
-                        ? 'Compressing & uploading image...'
-                        : 'Image ready in storage'}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={uploadingImage}
+                      disabled={uploadingImage}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Replace
+                    </Button>
+                  </Card>
+                  <span className="sv-micro text-ink-tertiary">
+                    <span className="hidden sm:inline">
+                      or press Ctrl+V to paste a screenshot
                     </span>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={uploadingImage}
-                    disabled={uploadingImage}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    Replace
-                  </Button>
-                </Card>
+                    <span className="sm:hidden">
+                      Tap Replace or paste from clipboard
+                    </span>
+                  </span>
+                </>
               ) : (
-                <Card
-                  tappable
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     if (!uploadingImage) fileInputRef.current?.click();
                   }}
-                  className="flex flex-col items-center justify-center gap-2 py-8"
+                  onKeyDown={(e) => {
+                    if (
+                      !uploadingImage &&
+                      (e.key === 'Enter' || e.key === ' ')
+                    ) {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={handleImageDrop}
+                  aria-label="Upload product image"
+                  className={`sv-dropzone ${dragOver ? 'sv-dropzone--active' : ''} ${
+                    imageError ? 'sv-dropzone--error' : ''
+                  }`.trim()}
                 >
                   <ImagePlus className="w-6 h-6 text-ink-secondary" aria-hidden="true" />
                   <span className="sv-label text-ink">
                     {uploadingImage ? 'Compressing & uploading...' : 'Add image'}
                   </span>
+                  <span className="sv-micro text-ink-tertiary text-center">
+                    <span className="hidden sm:inline">
+                      Click to upload, drag &amp; drop, or press Ctrl+V to paste.
+                    </span>
+                    <span className="sm:hidden">
+                      Tap to upload or paste from clipboard
+                    </span>
+                  </span>
                   <span className="sv-micro text-ink-tertiary">
                     PNG, JPG or WebP (compressed to WebP before upload)
                   </span>
-                </Card>
+                </div>
               )}
               {imageError && (
                 <span className="sv-label text-danger" role="alert">
@@ -1278,7 +1355,7 @@ export function ProductFormPage() {
       <Toast
         message={toast}
         tone={toastTone}
-        durationMs={4000}
+        durationMs={toastDurationMs}
         onDismiss={() => setToast(null)}
       />
     </AppShell>

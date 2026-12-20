@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   Check,
   CheckCircle2,
@@ -206,6 +207,7 @@ export function BuyNowSheet({
   const [screenshotSizeError, setScreenshotSizeError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | undefined>();
   const [uploadErrorToast, setUploadErrorToast] = useState<string | null>(null);
+  const [pasteToast, setPasteToast] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -311,6 +313,7 @@ export function BuyNowSheet({
     setScreenshotSizeError(undefined);
     setSubmitError(undefined);
     setUploadErrorToast(null);
+    setPasteToast(null);
     submitLockRef.current = false;
     setIsSubmitting(false);
     setDragOver(false);
@@ -472,16 +475,16 @@ export function BuyNowSheet({
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
-  const handleFile = (file: File | undefined) => {
+  const handleFile = (file: File | undefined): boolean => {
     markTouched('screenshot');
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!file) return false;
+    if (!isAllowedImageMime(file.type)) {
       setScreenshotSizeError('Please upload a valid image file (PNG, JPG, or WebP).');
-      return;
+      return false;
     }
     if (file.size > MAX_SCREENSHOT_BYTES) {
       setScreenshotSizeError('Screenshot exceeds 10MB limit. Choose a smaller image.');
-      return;
+      return false;
     }
     setScreenshotSizeError(undefined);
     setScreenshotFile(file);
@@ -493,7 +496,17 @@ export function BuyNowSheet({
       }
     };
     reader.readAsDataURL(file);
+    return true;
   };
+
+  useImagePaste(
+    (file) => {
+      if (handleFile(file)) {
+        setPasteToast('Screenshot pasted');
+      }
+    },
+    { enabled: isOpen && !isSubmitting && !submittedOrder && !sampleOpen },
+  );
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     handleFile(e.target.files?.[0]);
@@ -618,6 +631,7 @@ export function BuyNowSheet({
     submitLockRef.current = true;
     setIsSubmitting(true);
     setUploadErrorToast(null);
+    setPasteToast(null);
 
     try {
       const uploadScreenshot = await compressUploadImage(screenshotFile, {
@@ -1135,35 +1149,45 @@ export function BuyNowSheet({
               />
 
               {screenshotUrl ? (
-                <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="sv-admin-thumb sv-admin-thumb--lg">
-                      <img src={screenshotUrl} alt="Uploaded order screenshot" />
+                <>
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-md bg-canvas border border-line">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="sv-admin-thumb sv-admin-thumb--lg">
+                        <img src={screenshotUrl} alt="Uploaded order screenshot" />
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <span className="sv-label font-medium text-ink truncate">
+                          {screenshotName || 'order-screenshot.png'}
+                        </span>
+                        <span className="sv-micro text-success">
+                          Ready for submission
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex flex-col min-w-0">
-                      <span className="sv-label font-medium text-ink truncate">
-                        {screenshotName || 'order-screenshot.png'}
-                      </span>
-                      <span className="sv-micro text-success">
-                        Ready for submission
-                      </span>
-                    </div>
+                    <button
+                      type="button"
+                      className="sv-icon-btn shrink-0"
+                      aria-label="Remove uploaded screenshot"
+                      onClick={() => {
+                        setScreenshotUrl('');
+                        setScreenshotFile(null);
+                        setScreenshotName('');
+                        markTouched('screenshot');
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }}
+                    >
+                      <X className="w-4 h-4" aria-hidden="true" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="sv-icon-btn shrink-0"
-                    aria-label="Remove uploaded screenshot"
-                    onClick={() => {
-                      setScreenshotUrl('');
-                      setScreenshotFile(null);
-                      setScreenshotName('');
-                      markTouched('screenshot');
-                      if (fileInputRef.current) fileInputRef.current.value = '';
-                    }}
-                  >
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
+                  <span className="sv-micro text-ink-tertiary">
+                    <span className="hidden sm:inline">
+                      or press Ctrl+V to paste a screenshot
+                    </span>
+                    <span className="sm:hidden">
+                      Tap remove to upload another or paste from clipboard
+                    </span>
+                  </span>
+                </>
               ) : (
                 <div
                   role="button"
@@ -1181,7 +1205,7 @@ export function BuyNowSheet({
                   }}
                   onDragLeave={() => setDragOver(false)}
                   onDrop={handleDrop}
-                  aria-label="Upload order screenshot (max 2MB)"
+                  aria-label="Upload order screenshot (max 10MB)"
                   className={`sv-dropzone ${dragOver ? 'sv-dropzone--active' : ''} ${
                     screenshotError ? 'sv-dropzone--error' : ''
                   }`.trim()}
@@ -1190,8 +1214,13 @@ export function BuyNowSheet({
                     className="w-6 h-6 text-ink-secondary"
                     aria-hidden="true"
                   />
-                  <span className="sv-label font-medium text-ink">
-                    Drop desktop or full-screen order screenshot here, or tap to browse
+                  <span className="sv-label font-medium text-ink text-center">
+                    <span className="hidden sm:inline">
+                      Drop screenshot here, tap to browse, or press Ctrl+V to paste.
+                    </span>
+                    <span className="sm:hidden">
+                      Tap to upload or paste from clipboard
+                    </span>
                   </span>
                   <span className="sv-micro text-ink-tertiary">
                     PNG, JPG, or WebP (auto-compressed for fast upload)
@@ -1342,6 +1371,12 @@ export function BuyNowSheet({
         message={uploadErrorToast}
         tone="danger"
         onDismiss={() => setUploadErrorToast(null)}
+      />
+      <Toast
+        message={pasteToast}
+        tone="success"
+        durationMs={1500}
+        onDismiss={() => setPasteToast(null)}
       />
     </>
   );
