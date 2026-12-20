@@ -120,13 +120,17 @@ export function RequestPriceCard({
 
             {reqStatus === 'QUOTED' && activeRequest && (
               <motion.div
-                initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.22 }}
+                initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={
+                  shouldReduceMotion
+                    ? { duration: 0.16 }
+                    : { type: 'spring', stiffness: 420, damping: 24 }
+                }
                 className="sv-private-quote-box"
               >
                 <span className="sv-micro text-accent">
-                  YOUR PRIVATE PRICE
+                  Your Private Offer
                 </span>
                 <span className="sv-h2 font-bold text-ink">
                   <OdometerPrice
@@ -135,7 +139,14 @@ export function RequestPriceCard({
                 </span>
                 {(activeRequest.quotedDealFee ?? 0) > 0 && (
                   <span className="sv-label text-ink-secondary tabular-nums">
-                    Deal Fee: {formatINR(activeRequest.quotedDealFee ?? 0)}
+                    Deal Fee: {formatINR(activeRequest.quotedDealFee ?? 0)} · Net:{' '}
+                    {formatINR(
+                      Math.max(
+                        0,
+                        (activeRequest.quotedOfferPrice ?? 0) -
+                          (activeRequest.quotedDealFee ?? 0),
+                      ),
+                    )}
                   </span>
                 )}
                 {viewerRole === 'mediator' &&

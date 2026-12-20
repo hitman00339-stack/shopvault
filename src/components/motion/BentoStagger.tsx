@@ -55,16 +55,16 @@ export function BentoTile({ children, className = '' }: BentoTileProps) {
               visible: { opacity: 1, transition: { duration: 0.2 } },
             }
           : {
-              hidden: { opacity: 0, y: 10, scale: 0.985 },
+              hidden: { opacity: 0, y: 12, scale: 0.97 },
               visible: {
                 opacity: 1,
                 y: 0,
                 scale: 1,
                 transition: {
                   type: 'spring',
-                  stiffness: 360,
-                  damping: 30,
-                  mass: 0.8,
+                  stiffness: 400,
+                  damping: 26,
+                  mass: 0.78,
                 },
               },
             }

@@ -874,7 +874,7 @@ export function BuyNowSheet({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="sv-label font-semibold text-accent tabular-nums">
                       {effectiveQuote
-                        ? `Private Price: ${formatINR(effectiveQuote.quotedOfferPrice ?? 0)}`
+                        ? `Your Private Offer: ${formatINR(effectiveQuote.quotedOfferPrice ?? 0)}`
                         : formatINR(
                             (activeProduct.dealModel ??
                               activeProduct.adminEarningType) === 'COMMISSION'

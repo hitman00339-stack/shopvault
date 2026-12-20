@@ -26,6 +26,7 @@ import {
   createPriceRequest,
   fetchMyPriceRequests,
   fetchSharedSpecialCatalog,
+  formatINR,
   loadSession,
 } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
@@ -113,44 +114,57 @@ export function SharedSpecialCatalogPage() {
     }
   };
 
-  const lookbookItems = (catalog?.products ?? []).slice(0, 6).map((item) => ({
-    id: item.id,
-    title: item.name,
-    imageUrl: item.imageUrl,
-    category: item.category,
-    badgeText: 'Price on Request',
-    actionLabel: isLoggedIn ? 'Request This' : 'Login to Request',
-    onAction: () => {
-      const existingReq = requestByProductId.get(item.id);
-      if (existingReq?.status === 'QUOTED') {
-        setBuyTarget({
-          product: {
-            id: item.id,
-            name: item.name,
-            imageUrl: item.imageUrl,
-            sourcePlatform: item.sourcePlatform,
-            sourceUrl: '',
-            available: item.available,
-            actualPrice: existingReq.quotedMrp ?? 0,
-            offerPrice: existingReq.quotedOfferPrice ?? 0,
-            pricingMode: 'REQUEST',
-            myRequest: existingReq,
-            status: item.status,
-            brandId: '',
-            dealType: item.dealType,
-            dealCategory: item.dealCategory,
-            category: item.category,
-            reviewInstructions: '',
-            createdAt: '',
-            updatedAt: '',
-          },
-          quote: existingReq,
-        });
-        return;
-      }
-      void handleRequestPrice(item.id);
-    },
-  }));
+  const lookbookItems = (catalog?.products ?? []).slice(0, 6).map((item) => {
+    const existingReq = requestByProductId.get(item.id);
+    const isQuoted = existingReq?.status === 'QUOTED';
+    return {
+      id: item.id,
+      title: item.name,
+      imageUrl: item.imageUrl,
+      category: item.category,
+      badgeText: isQuoted
+        ? `Your Private Offer: ${formatINR(existingReq.quotedOfferPrice ?? 0)}`
+        : 'Price on Request',
+      actionLabel: isQuoted
+        ? 'Accept & Buy'
+        : existingReq?.status === 'PENDING'
+          ? 'Requested ✓'
+          : isLoggedIn
+            ? 'Request This'
+            : 'Login to Request',
+      onAction: () => {
+        if (existingReq?.status === 'QUOTED') {
+          setBuyTarget({
+            product: {
+              id: item.id,
+              name: item.name,
+              imageUrl: item.imageUrl,
+              sourcePlatform: item.sourcePlatform,
+              sourceUrl:
+                existingReq.product?.sourceUrl || 'https://www.amazon.in/',
+              available: item.available,
+              actualPrice: existingReq.quotedMrp ?? 0,
+              offerPrice: existingReq.quotedOfferPrice ?? 0,
+              pricingMode: 'REQUEST',
+              myRequest: existingReq,
+              status: item.status,
+              brandId: '',
+              dealType: item.dealType,
+              dealCategory: item.dealCategory,
+              category: item.category,
+              reviewInstructions: '',
+              createdAt: '',
+              updatedAt: '',
+            },
+            quote: existingReq,
+          });
+          return;
+        }
+        if (existingReq?.status === 'PENDING') return;
+        void handleRequestPrice(item.id);
+      },
+    };
+  });
 
   return (
     <AuroraMeshBackground className="min-h-dvh bg-canvas text-ink flex flex-col">
@@ -209,7 +223,7 @@ export function SharedSpecialCatalogPage() {
       </header>
 
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-6 md:px-10 py-6 flex flex-col gap-6">
-        <section className="flex flex-col gap-2">
+        <section className="sv-hero-aurora flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Chip tone="neutral">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />

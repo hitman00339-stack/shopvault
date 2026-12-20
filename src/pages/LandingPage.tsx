@@ -9,6 +9,7 @@ import {
   AuroraMeshBackground,
   BentoStagger,
   BentoTile,
+  HorizontalLookbook,
   MagneticCursor,
   SplitTextReveal,
 } from '../components/motion';
@@ -22,6 +23,7 @@ import {
   createPriceRequest,
   fetchMyPriceRequests,
   fetchProducts,
+  formatINR,
   loadSession,
 } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
@@ -200,7 +202,21 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-2.5 sm:py-3 flex flex-col gap-3">
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 sm:py-4 flex flex-col gap-4">
+        <section className="sv-hero-aurora flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="sv-micro text-accent">ShapVault Live Marketplace</span>
+            <SplitTextReveal
+              as="h1"
+              text="The quiet place for loud deals."
+              className="sv-h1 text-ink m-0"
+            />
+          </div>
+          <Chip tone="neutral" className="shrink-0 self-start sm:self-center">
+            {liveOffers.length} Live Drops
+          </Chip>
+        </section>
+
         <section id="live-offers" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
@@ -424,6 +440,41 @@ export function LandingPage() {
                 </div>
                 <Chip tone="neutral">{requestOffers.length} drops</Chip>
               </div>
+
+              <HorizontalLookbook
+                title="Featured Request Picks"
+                items={requestOffers.slice(0, 5).map((product) => {
+                  const req = isLoggedIn
+                    ? requestMap.get(product.id) ?? product.myRequest ?? null
+                    : null;
+                  const isQuoted = req?.status === 'QUOTED';
+                  return {
+                    id: product.id,
+                    title: product.name,
+                    imageUrl: product.imageUrl,
+                    category: product.category,
+                    badgeText: isQuoted
+                      ? `Your Private Offer: ${formatINR(req.quotedOfferPrice ?? 0)}`
+                      : 'Price on Request',
+                    actionLabel: isQuoted
+                      ? 'Accept & Buy'
+                      : req?.status === 'PENDING'
+                        ? 'Requested ✓'
+                        : isLoggedIn
+                          ? 'Request This'
+                          : 'Login to Request',
+                    onAction: () => {
+                      if (isQuoted) {
+                        setHasOpenedBuy(true);
+                        setBuyProduct({ ...product, myRequest: req });
+                      } else if (!req || req.status === 'REJECTED') {
+                        void handleRequestPrice(product.id);
+                      }
+                    },
+                  };
+                })}
+              />
+
               <BentoStagger className="sv-product-grid">
                 {requestOffers.map((product) => {
                   const req = isLoggedIn

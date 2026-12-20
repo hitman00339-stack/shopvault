@@ -856,7 +856,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 aria-label="Special Deals Request Price"
                 className="flex flex-col gap-3 pt-2"
               >
-                <div className="sv-special-section-banner flex flex-wrap items-center justify-between gap-2">
+                <div className="sv-special-section-banner sv-hero-aurora flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-col gap-0.5">
                     <div className="flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
@@ -894,7 +894,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                       category: item.category,
                       badgeText:
                         req?.status === 'QUOTED'
-                          ? `Private Price: ${formatINR(req.quotedOfferPrice ?? 0)}`
+                          ? `Your Private Offer: ${formatINR(req.quotedOfferPrice ?? 0)}`
                           : 'Price on Request',
                       actionLabel:
                         req?.status === 'QUOTED'
@@ -1182,7 +1182,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 {req.status === 'QUOTED' && (
                   <div className="sv-private-quote-box">
                     <span className="sv-micro text-accent">
-                      YOUR PRIVATE PRICE
+                      Your Private Offer
                     </span>
                     <span className="sv-body font-bold text-ink tabular-nums">
                       {formatINR(req.quotedOfferPrice ?? 0)}

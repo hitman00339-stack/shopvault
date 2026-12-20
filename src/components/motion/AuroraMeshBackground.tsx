@@ -58,7 +58,7 @@ export function AuroraMeshBackground({
             ? undefined
             : { x: pointerShift.x, y: pointerShift.y }
         }
-        transition={{ duration: 0.35, ease: 'easeOut' }}
+        transition={{ type: 'spring', stiffness: 140, damping: 24, mass: 0.9 }}
       />
       {children}
     </div>

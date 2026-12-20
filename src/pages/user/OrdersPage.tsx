@@ -120,12 +120,10 @@ export function OrdersPage() {
     let inProgressCount = 0;
 
     for (const order of orders) {
-      const product =
-        productById[order.productId] ??
-        order.product ??
-        (order.offerPrice !== undefined
-          ? { offerPrice: order.offerPrice }
-          : undefined);
+      const product = withQuotedOrderPricing(
+        order,
+        productById[order.productId] ?? order.product,
+      );
       const userPayout = calculateOrderFinances(
         order,
         product,
@@ -327,12 +325,10 @@ export function OrdersPage() {
       header: 'AMOUNT & PAYOUT',
       align: 'right',
       render: (order) => {
-        const product =
-          productById[order.productId] ??
-          order.product ??
-          (order.offerPrice !== undefined
-            ? { offerPrice: order.offerPrice }
-            : undefined);
+        const product = withQuotedOrderPricing(
+          order,
+          productById[order.productId] ?? order.product,
+        );
         const payoutAmount = calculateOrderFinances(
           order,
           product,

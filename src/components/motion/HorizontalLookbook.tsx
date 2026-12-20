@@ -60,8 +60,13 @@ export function HotspotPin({
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
-        transition={{ duration: 0.16, ease: 'easeOut' }}
+        whileHover={shouldReduceMotion ? undefined : { scale: 1.08 }}
+        whileTap={shouldReduceMotion ? undefined : { scale: 0.92 }}
+        transition={
+          shouldReduceMotion
+            ? { duration: 0.14 }
+            : { type: 'spring', stiffness: 460, damping: 22 }
+        }
         className={`sv-hotspot-dot ${open ? 'sv-hotspot-dot--active' : ''}`.trim()}
       >
         <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
@@ -69,9 +74,13 @@ export function HotspotPin({
 
       {open && (
         <motion.div
-          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.94 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
+          transition={
+            shouldReduceMotion
+              ? { duration: 0.16 }
+              : { type: 'spring', stiffness: 420, damping: 24 }
+          }
           onClick={(e) => e.stopPropagation()}
           className="sv-hotspot-popover sv-glass"
         >

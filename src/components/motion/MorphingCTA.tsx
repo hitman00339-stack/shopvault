@@ -43,8 +43,13 @@ export function MorphingCTA({
       disabled={disabled || loading}
       onClick={onClick}
       data-cursor={cursorMode}
-      whileTap={shouldReduceMotion || disabled || loading ? undefined : { scale: 0.98 }}
-      transition={{ duration: 0.16, ease: 'easeOut' }}
+      whileHover={shouldReduceMotion || disabled || loading ? undefined : { y: -1 }}
+      whileTap={shouldReduceMotion || disabled || loading ? undefined : { scale: 0.96 }}
+      transition={
+        shouldReduceMotion
+          ? { duration: 0.16 }
+          : { type: 'spring', stiffness: 460, damping: 24 }
+      }
       className={`sv-btn ${variantClass} ${sizeClass} ${widthClass} ${className}`.trim()}
     >
       <AnimatePresence mode="wait" initial={false}>

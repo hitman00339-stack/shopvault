@@ -10,6 +10,7 @@ import {
   BentoStagger,
   BentoTile,
   GlassDrawer,
+  HorizontalLookbook,
   MagneticCursor,
   SplitTextReveal,
 } from '../../components/motion';
@@ -343,7 +344,7 @@ export function MediatorShopPage() {
             aria-label="Special Deals Request Price"
             className="flex flex-col gap-3 pt-2"
           >
-            <div className="sv-special-section-banner flex flex-wrap items-center justify-between gap-2">
+            <div className="sv-special-section-banner sv-hero-aurora flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-col gap-0.5">
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
@@ -366,6 +367,37 @@ export function MediatorShopPage() {
                 My Quotes ({myRequests.length})
               </Button>
             </div>
+
+            <HorizontalLookbook
+              title="Mediator Quick Quote Picks"
+              items={filteredRequestProducts.slice(0, 5).map((item) => {
+                const req =
+                  myRequestMap.get(item.id) ?? item.myRequest ?? null;
+                const isQuoted = req?.status === 'QUOTED';
+                return {
+                  id: item.id,
+                  title: item.name,
+                  imageUrl: item.imageUrl,
+                  category: item.category,
+                  badgeText: isQuoted
+                    ? `Your Private Offer: ${formatINR(req.quotedOfferPrice ?? 0)}`
+                    : 'Price on Request',
+                  actionLabel: isQuoted
+                    ? 'Accept & Buy'
+                    : req?.status === 'PENDING'
+                      ? 'Requested ✓'
+                      : 'Request This',
+                  onAction: () => {
+                    if (isQuoted) {
+                      setBuyQuote(req);
+                      setBuyProduct({ ...item, myRequest: req });
+                    } else if (!req || req.status === 'REJECTED') {
+                      void handleRequestPrice(item.id);
+                    }
+                  },
+                };
+              })}
+            />
 
             <BentoStagger className="sv-product-grid">
               {filteredRequestProducts.map((item) => {
@@ -478,7 +510,7 @@ export function MediatorShopPage() {
                 {req.status === 'QUOTED' && (
                   <div className="sv-private-quote-box">
                     <span className="sv-micro text-accent">
-                      YOUR PRIVATE PRICE
+                      Your Private Offer
                     </span>
                     <span className="sv-body font-bold text-ink tabular-nums">
                       {formatINR(req.quotedOfferPrice ?? 0)}
