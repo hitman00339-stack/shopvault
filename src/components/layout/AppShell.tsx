@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Compass,
   IndianRupee,
+  Layers,
   LayoutDashboard,
   LifeBuoy,
   LogOut,
@@ -181,6 +182,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Products',
       shortLabel: 'Products',
       icon: <Package className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/fixed-catalog',
+      label: 'Fixed Catalog',
+      shortLabel: 'Fixed',
+      icon: <Layers className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/commissions',

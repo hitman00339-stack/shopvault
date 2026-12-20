@@ -1,8 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Download,
   Edit3,
+  FileText,
+  Layers,
   MoreVertical,
   Pause,
   Play,
@@ -12,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { MorphingCTA } from '../../components/motion';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
   BottomSheet,
@@ -21,6 +25,7 @@ import {
   ConfirmSheet,
   EmptyState,
   Input,
+  Skeleton,
   Table,
   Toast,
   type ChipTone,
@@ -28,13 +33,17 @@ import {
 } from '../../components/ui';
 import type { Product, ProductStatus } from '../../data/products';
 import {
+  createSharedFixedCatalog,
   createSharedSpecialCatalog,
   deleteProduct,
+  fetchAdminFixedCatalogPdfData,
+  fetchBrands,
   fetchProducts,
   formatINR,
   toggleProductVisibility,
   updateProduct,
 } from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -49,6 +58,10 @@ type ProductFilter =
   | 'Sold out'
   | 'Amazon'
   | 'Flipkart';
+
+type CatalogFilter = 'All' | 'Normal' | 'Fixed';
+
+const CATALOG_FILTERS: CatalogFilter[] = ['All', 'Normal', 'Fixed'];
 
 const FILTERS: ProductFilter[] = [
   'All',
@@ -84,31 +97,108 @@ function statusLabel(status: ProductStatus): string {
 export function ProductsPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [products, setProducts] = useState<Product[]>([]);
+  const queryClient = useQueryClient();
   const [limit, setLimit] = useState(24);
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('All');
   const [sharingSpecial, setSharingSpecial] = useState(false);
+  const [sharingFixed, setSharingFixed] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ProductFilter>('All');
   const [mobileMenuProduct, setMobileMenuProduct] = useState<Product | null>(
     null,
   );
+  const [mobileAddSheetOpen, setMobileAddSheetOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(
     (location.state as { toast?: string } | null)?.toast ?? null,
   );
 
-  useEffect(() => {
-    let active = true;
-    fetchProducts({ take: limit })
-      .then((list) => {
-        if (active) setProducts(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [limit]);
+  const apiCatalogParam =
+    catalogFilter === 'Normal'
+      ? 'NORMAL'
+      : catalogFilter === 'Fixed'
+        ? 'FIXED'
+        : undefined;
+
+  const { data: products = [], isLoading: productsLoading } = useQuery({
+    queryKey: queryKeys.adminProducts(catalogFilter, limit),
+    queryFn: () =>
+      fetchProducts({
+        take: limit,
+        ...(apiCatalogParam ? { catalogType: apiCatalogParam } : {}),
+      }),
+    staleTime: 10 * 60 * 1000,
+    placeholderData: (prev) => prev,
+  });
+
+  const prefetchFormDependencies = () => {
+    void queryClient.prefetchQuery({
+      queryKey: queryKeys.brands,
+      queryFn: fetchBrands,
+      staleTime: 10 * 60 * 1000,
+    });
+  };
+
+  const handleShareFixedCatalog = async () => {
+    if (sharingFixed) return;
+    setSharingFixed(true);
+    try {
+      const created = await createSharedFixedCatalog({
+        title: 'ShopVault Fixed Catalog',
+      });
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const origin = isLocal
+        ? window.location.origin
+        : 'https://shopvault-two.vercel.app';
+      const url = `${origin}/shared/fixed-catalog/${created.shareId}`;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setToast(`Fixed Catalog link (${created.count} items) copied!`);
+      } else {
+        setToast(`Fixed Catalog link: ${url}`);
+      }
+    } catch (err) {
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to create fixed catalog share link.',
+      );
+    } finally {
+      setSharingFixed(false);
+    }
+  };
+
+  const handleDownloadFixedPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const payload = await fetchAdminFixedCatalogPdfData();
+      if (payload.products.length === 0) {
+        setToast('No visible Fixed Products available to export.');
+        return;
+      }
+      const { downloadFixedCatalogPdf } = await import(
+        '../../lib/fixedCatalogPdf'
+      );
+      const filename = await downloadFixedCatalogPdf({
+        title: payload.title,
+        generatedAt: payload.generatedAt,
+        products: payload.products,
+      });
+      setToast(`Downloaded ${filename} (${payload.products.length} items).`);
+    } catch (err) {
+      setToast(
+        err instanceof Error ? err.message : 'Failed to generate Fixed PDF.',
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handleShareSpecialCatalog = async () => {
     if (sharingSpecial) return;
@@ -159,8 +249,9 @@ export function ProductsPage() {
     const nextVisible = !currentlyVisible;
     try {
       const updated = await toggleProductVisibility(product.id, nextVisible);
-      setProducts((prev) =>
-        prev.map((p) => (p.id === updated.id ? updated : p)),
+      queryClient.setQueryData<Product[]>(
+        queryKeys.adminProducts(catalogFilter, limit),
+        (prev = []) => prev.map((p) => (p.id === updated.id ? updated : p)),
       );
       setToast(
         nextVisible
@@ -186,8 +277,9 @@ export function ProductsPage() {
         ...product,
         status: nextStatus,
       });
-      setProducts((prev) =>
-        prev.map((p) => (p.id === updated.id ? updated : p)),
+      queryClient.setQueryData<Product[]>(
+        queryKeys.adminProducts(catalogFilter, limit),
+        (prev = []) => prev.map((p) => (p.id === updated.id ? updated : p)),
       );
       setToast(
         nextStatus === 'paused'
@@ -204,7 +296,10 @@ export function ProductsPage() {
   const handleDelete = async (id: string) => {
     try {
       await deleteProduct(id);
-      setProducts((prev) => prev.filter((p) => p.id !== id));
+      queryClient.setQueryData<Product[]>(
+        queryKeys.adminProducts(catalogFilter, limit),
+        (prev = []) => prev.filter((p) => p.id !== id),
+      );
       setToast('Product removed from catalog.');
     } catch (err) {
       setToast(
@@ -221,11 +316,23 @@ export function ProductsPage() {
       render: (row) => (
         <div className="flex items-center gap-3 min-w-0">
           <div className="sv-admin-thumb">
-            <img src={row.imageUrl} alt={row.name} />
+            <img
+              src={row.imageUrl}
+              alt={row.name}
+              loading="lazy"
+              decoding="async"
+            />
           </div>
-          <span className="sv-body font-medium text-ink truncate max-w-xs">
-            {row.name}
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="sv-body font-medium text-ink truncate max-w-xs">
+              {row.name}
+            </span>
+            {row.catalogType === 'FIXED' && (
+              <Chip tone="purple" className="shrink-0">
+                Fixed
+              </Chip>
+            )}
+          </div>
         </div>
       ),
     },
@@ -360,14 +467,42 @@ export function ProductsPage() {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="secondary"
+              size="sm"
+              leftIcon={<Layers className="w-4 h-4" />}
+              onClick={() => navigate('/admin/fixed-catalog')}
+            >
+              Fixed Catalog
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={sharingFixed}
+              leftIcon={<Share2 className="w-4 h-4" />}
+              onClick={() => void handleShareFixedCatalog()}
+            >
+              Share Fixed Catalog
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={downloadingPdf}
+              leftIcon={<FileText className="w-4 h-4" />}
+              onClick={() => void handleDownloadFixedPdf()}
+            >
+              Download PDF
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               loading={sharingSpecial}
               leftIcon={<Share2 className="w-4 h-4" />}
               onClick={() => void handleShareSpecialCatalog()}
             >
-              Share Special Catalog
+              Share Special
             </Button>
             <Button
               variant="secondary"
+              size="sm"
               leftIcon={<Tag className="w-4 h-4" />}
               onClick={() => navigate('/admin/brands')}
             >
@@ -375,19 +510,33 @@ export function ProductsPage() {
             </Button>
             <Button
               variant="secondary"
+              size="sm"
               leftIcon={<Download className="w-4 h-4" />}
               onClick={() => setExportOpen(true)}
             >
               Export
             </Button>
-            <div className="hidden md:inline-flex">
-              <Button
+            <div className="hidden md:inline-flex items-center gap-2">
+              <MorphingCTA
+                stateKey="add-normal-product"
+                label="Add Normal Product"
+                icon={<Plus className="w-4 h-4" aria-hidden="true" />}
+                variant="secondary"
+                size="md"
+                fullWidth={false}
+                onMouseEnter={prefetchFormDependencies}
+                onClick={() => navigate('/admin/products/new?type=NORMAL')}
+              />
+              <MorphingCTA
+                stateKey="add-fixed-product"
+                label="Add Fixed Product"
+                icon={<Plus className="w-4 h-4" aria-hidden="true" />}
                 variant="primary"
-                leftIcon={<Plus className="w-4 h-4" />}
-                onClick={() => navigate('/admin/products/new')}
-              >
-                Add product
-              </Button>
+                size="md"
+                fullWidth={false}
+                onMouseEnter={prefetchFormDependencies}
+                onClick={() => navigate('/admin/products/new?type=FIXED')}
+              />
             </div>
           </div>
         </header>
@@ -405,25 +554,59 @@ export function ProductsPage() {
             />
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter products"
-            className="flex flex-wrap items-center gap-2"
-          >
-            {FILTERS.map((f) => (
-              <Chip
-                key={f}
-                interactive
-                active={filter === f}
-                onClick={() => setFilter(f)}
-              >
-                {f}
-              </Chip>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Filter by catalog type"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {CATALOG_FILTERS.map((cf) => (
+                <Chip
+                  key={cf}
+                  interactive
+                  active={catalogFilter === cf}
+                  onClick={() => {
+                    setCatalogFilter(cf);
+                    setLimit(24);
+                  }}
+                >
+                  {cf}
+                </Chip>
+              ))}
+            </div>
+
+            <span className="h-4 w-px bg-line hidden sm:inline-block" aria-hidden="true" />
+
+            <div
+              role="group"
+              aria-label="Filter products"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {FILTERS.map((f) => (
+                <Chip
+                  key={f}
+                  interactive
+                  active={filter === f}
+                  onClick={() => setFilter(f)}
+                >
+                  {f}
+                </Chip>
+              ))}
+            </div>
           </div>
         </div>
 
-        {filtered.length === 0 ? (
+        {productsLoading && products.length === 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
+            {[0, 1, 2, 3].map((idx) => (
+              <Card key={idx} className="p-4 flex flex-col gap-3">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
           <EmptyState
             title="No matching products"
             description="No products match the selected filter or search query."
@@ -449,11 +632,21 @@ export function ProductsPage() {
                 <Card key={row.id} className="flex flex-col gap-3">
                   <div className="flex items-start gap-3">
                     <div className="sv-admin-thumb sv-admin-thumb--lg">
-                      <img src={row.imageUrl} alt={row.name} />
+                      <img
+                        src={row.imageUrl}
+                        alt={row.name}
+                        loading="lazy"
+                        decoding="async"
+                      />
                     </div>
                     <div className="flex-1 min-w-0 flex flex-col gap-1">
                       <div className="flex items-center justify-between gap-2">
-                        <SourceBadge platform={row.sourcePlatform} />
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <SourceBadge platform={row.sourcePlatform} />
+                          {row.catalogType === 'FIXED' && (
+                            <Chip tone="purple">Fixed</Chip>
+                          )}
+                        </div>
                         <button
                           type="button"
                           className="sv-icon-btn shrink-0"
@@ -543,10 +736,41 @@ export function ProductsPage() {
         variant="primary"
         className="sv-fab-mobile rounded-full"
         leftIcon={<Plus className="w-4 h-4" />}
-        onClick={() => navigate('/admin/products/new')}
+        onClick={() => setMobileAddSheetOpen(true)}
       >
         Add product
       </Button>
+
+      <BottomSheet
+        open={mobileAddSheetOpen}
+        onClose={() => setMobileAddSheetOpen(false)}
+        title="Add Product"
+      >
+        <div className="flex flex-col gap-3">
+          <Button
+            variant="secondary"
+            fullWidth
+            leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => {
+              setMobileAddSheetOpen(false);
+              navigate('/admin/products/new?type=NORMAL');
+            }}
+          >
+            Add Normal Product
+          </Button>
+          <Button
+            variant="primary"
+            fullWidth
+            leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => {
+              setMobileAddSheetOpen(false);
+              navigate('/admin/products/new?type=FIXED');
+            }}
+          >
+            Add Fixed Product
+          </Button>
+        </div>
+      </BottomSheet>
 
       <BottomSheet
         open={Boolean(mobileMenuProduct)}

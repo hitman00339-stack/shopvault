@@ -56,6 +56,7 @@ model Product {
   actualPrice        Float    @default(0)
   offerPrice         Float    @default(0)
   pricingMode        String   @default("FIXED")
+  catalogType        String   @default("NORMAL")
   status             String   @default("active")
   isVisible          Boolean  @default(true)
   dealEndsAt         DateTime?
@@ -83,6 +84,7 @@ model Product {
   @@index([category])
   @@index([isVisible])
   @@index([pricingMode])
+  @@index([catalogType])
 }
 
 model Order {
@@ -250,6 +252,16 @@ model SharedSpecialCatalog {
   id         String   @id @default(uuid())
   title      String   @default("Special Catalog")
   productIds Json
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model SharedFixedCatalog {
+  id         String   @id @default(uuid())
+  title      String   @default("Fixed Catalog")
+  productIds Json
+  snapshot   Json
   createdAt  DateTime @default(now())
 
   @@index([createdAt])

@@ -11,6 +11,7 @@ export default defineConfig({
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom'],
           icons: ['lucide-react'],
+          motion: ['framer-motion'],
           charts: ['jspdf', 'jspdf-autotable'],
         },
       },

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
-import { Button, Card, Input, Toast } from '../../components/ui';
+import { Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { PRODUCT_CATEGORIES } from '../../lib/constants';
 import { compressUploadImage } from '../../lib/imageCompression';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
+  type CatalogType,
   type DealCategory,
   type DealModel,
   type PricingMode,
@@ -50,8 +51,13 @@ function toDateTimeLocalValue(iso?: string | null): string {
 
 export function ProductFormPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const initialTypeParam = (searchParams.get('type') ?? '').trim().toUpperCase();
+  const initialCatalogType: CatalogType =
+    initialTypeParam === 'FIXED' ? 'FIXED' : 'NORMAL';
 
   const [brands, setBrands] = useState<Brand[]>([]);
   const [existing, setExisting] = useState<Product | undefined>(undefined);
@@ -65,6 +71,7 @@ export function ProductFormPage() {
   const [sourceUrl, setSourceUrl] = useState('');
   const [brandId, setBrandId] = useState('');
   const [pricingMode, setPricingMode] = useState<PricingMode>('FIXED');
+  const [catalogType, setCatalogType] = useState<CatalogType>(initialCatalogType);
   const [dealType, setDealType] = useState<ProductDealType>('review');
   const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
   const [category, setCategory] = useState<string>('Electronics');
@@ -100,6 +107,7 @@ export function ProductFormPage() {
         setSourceUrl(found.sourceUrl);
         setBrandId(found.brandId);
         setPricingMode(found.pricingMode === 'REQUEST' ? 'REQUEST' : 'FIXED');
+        setCatalogType(found.catalogType === 'FIXED' ? 'FIXED' : 'NORMAL');
         setDealType(found.dealType);
         setDealCategory(
           found.dealCategory === 'EXCHANGE' || found.dealCategory === 'EMPTY_BOX'
@@ -321,6 +329,7 @@ export function ProductFormPage() {
       sourceUrl: sourceUrl.trim(),
       available,
       pricingMode,
+      catalogType,
       actualPrice: isRequestMode ? 0 : mrpNum,
       offerPrice: isRequestMode
         ? 0
@@ -415,6 +424,7 @@ export function ProductFormPage() {
       dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
     dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
     adminEarningType: dealModel,
+    catalogType,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -436,9 +446,15 @@ export function ProductFormPage() {
         </div>
 
         <header className="flex flex-col gap-2">
-          <h1 className="sv-h1 text-ink">
-            {isEdit ? 'Edit Product' : 'Add Product'}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="sv-h1 text-ink">
+              {isEdit ? 'Edit Product' : 'Add Product'}
+            </h1>
+            <Chip tone={catalogType === 'FIXED' ? 'purple' : 'neutral'}>
+              {isEdit ? 'Editing: ' : 'Adding: '}
+              {catalogType === 'FIXED' ? 'Fixed Product' : 'Normal Product'}
+            </Chip>
+          </div>
           <p className="sv-body text-ink-secondary m-0">
             Configure hidden internal brand, deal type, review instructions, and INR offer pricing.
           </p>

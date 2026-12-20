@@ -3,7 +3,7 @@ import { QueryClient } from '@tanstack/react-query';
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000,
+      staleTime: 10 * 60 * 1000,
       gcTime: 15 * 60 * 1000,
       refetchOnWindowFocus: false,
       retry: 1,
@@ -66,6 +66,11 @@ export const queryKeys = {
   mediatorCatalog: (id: string) => ['users', 'mediator-catalog', id] as const,
   sharedMediatorView: (shareId: string) => ['public', 'mediator', shareId] as const,
   specialCatalog: (shareId: string) => ['public', 'special-catalog', shareId] as const,
+  fixedCatalog: (shareId: string) => ['public', 'fixed-catalog', shareId] as const,
+  adminProducts: (catalogFilter?: string, limit?: number) =>
+    ['admin', 'products', catalogFilter ?? 'All', limit ?? 24] as const,
+  adminFixedCatalog: (take?: number, skip?: number) =>
+    ['admin', 'fixed-catalog', take ?? 24, skip ?? 0] as const,
   myPriceRequests: ['requests', 'my'] as const,
   adminPriceRequests: (status?: string) =>
     ['admin', 'requests', status ?? 'ALL'] as const,

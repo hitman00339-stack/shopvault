@@ -11,6 +11,7 @@ export interface MorphingCTAProps {
   disabled?: boolean;
   loading?: boolean;
   onClick?: MouseEventHandler<HTMLButtonElement>;
+  onMouseEnter?: MouseEventHandler<HTMLButtonElement>;
   cursorMode?: 'view' | 'request';
   className?: string;
 }
@@ -28,6 +29,7 @@ export function MorphingCTA({
   disabled = false,
   loading = false,
   onClick,
+  onMouseEnter,
   cursorMode,
   className = '',
 }: MorphingCTAProps) {
@@ -42,6 +44,7 @@ export function MorphingCTA({
       layout={!shouldReduceMotion}
       disabled={disabled || loading}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
       data-cursor={cursorMode}
       whileHover={shouldReduceMotion || disabled || loading ? undefined : { y: -1 }}
       whileTap={shouldReduceMotion || disabled || loading ? undefined : { scale: 0.96 }}

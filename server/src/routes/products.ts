@@ -71,6 +71,7 @@ const PUBLIC_LIST_PRODUCT_SELECT = {
   actualPrice: true,
   offerPrice: true,
   pricingMode: true,
+  catalogType: true,
   status: true,
   isVisible: true,
   dealEndsAt: true,
@@ -120,6 +121,7 @@ type SerializableProduct = {
   actualPrice: number;
   offerPrice: number;
   pricingMode?: string;
+  catalogType?: string;
   status: string;
   isVisible: boolean;
   dealEndsAt: Date | null;
@@ -151,6 +153,8 @@ function serializeProduct(
       ? 'REQUEST'
       : 'FIXED';
   const isRequestOnly = pricingMode === 'REQUEST';
+  const catalogType =
+    (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED' ? 'FIXED' : 'NORMAL';
 
   const base = {
     id: p.id,
@@ -160,6 +164,7 @@ function serializeProduct(
     sourceUrl: p.sourceUrl,
     available: p.available,
     pricingMode,
+    catalogType,
     actualPrice: !isAdmin && isRequestOnly ? null : p.actualPrice,
     offerPrice: !isAdmin && isRequestOnly ? null : p.offerPrice,
     status:
@@ -288,6 +293,10 @@ router.get('/', async (req, res: Response): Promise<void> => {
       typeof req.query.pricingMode === 'string'
         ? req.query.pricingMode.trim().toUpperCase()
         : '';
+    const rawCatalogType =
+      typeof req.query.catalogType === 'string'
+        ? req.query.catalogType.trim().toUpperCase()
+        : '';
     const rawCategory =
       typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
@@ -295,6 +304,9 @@ router.get('/', async (req, res: Response): Promise<void> => {
       ...(isAdmin ? {} : { isVisible: true }),
       ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
         ? { pricingMode: rawPricingMode }
+        : {}),
+      ...(rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED'
+        ? { catalogType: rawCatalogType }
         : {}),
       ...(rawCategory && rawCategory.toLowerCase() !== 'all'
         ? { category: { equals: rawCategory, mode: 'insensitive' } }
@@ -349,6 +361,10 @@ router.get(
         typeof req.query.pricingMode === 'string'
           ? req.query.pricingMode.trim().toUpperCase()
           : '';
+      const rawCatalogType =
+        typeof req.query.catalogType === 'string'
+          ? req.query.catalogType.trim().toUpperCase()
+          : '';
       const rawCategory =
         typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
@@ -356,6 +372,9 @@ router.get(
         isVisible: true,
         ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
           ? { pricingMode: rawPricingMode }
+          : {}),
+        ...(rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED'
+          ? { catalogType: rawCatalogType }
           : {}),
         ...(rawCategory && rawCategory.toLowerCase() !== 'all'
           ? { category: { equals: rawCategory, mode: 'insensitive' } }
@@ -540,6 +559,7 @@ router.post(
         actualPrice?: number;
         offerPrice?: number;
         pricingMode?: string;
+        catalogType?: string;
         status?: string;
         isVisible?: boolean;
         dealEndsAt?: string | null;
@@ -563,6 +583,10 @@ router.post(
         String(body.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
           ? 'REQUEST'
           : 'FIXED';
+      const catalogType =
+        String(body.catalogType ?? 'NORMAL').trim().toUpperCase() === 'FIXED'
+          ? 'FIXED'
+          : 'NORMAL';
       const reviewInstructions =
         (body.reviewInstructions ?? '').trim() ||
         (pricingMode === 'REQUEST'
@@ -644,6 +668,7 @@ router.post(
           actualPrice,
           offerPrice,
           pricingMode,
+          catalogType,
           status,
           isVisible,
           dealEndsAt,
@@ -688,6 +713,7 @@ router.put(
         actualPrice?: number;
         offerPrice?: number;
         pricingMode?: string;
+        catalogType?: string;
         status?: string;
         isVisible?: boolean;
         dealEndsAt?: string | null;
@@ -717,6 +743,12 @@ router.put(
           ? String(body.pricingMode).trim().toUpperCase() === 'REQUEST'
             ? 'REQUEST'
             : 'FIXED'
+          : undefined;
+      const nextCatalogType =
+        body.catalogType !== undefined
+          ? String(body.catalogType).trim().toUpperCase() === 'FIXED'
+            ? 'FIXED'
+            : 'NORMAL'
           : undefined;
 
       const nextDealModel =
@@ -758,6 +790,7 @@ router.put(
           sourceUrl: body.sourceUrl?.trim(),
           available,
           ...(nextPricingMode ? { pricingMode: nextPricingMode } : {}),
+          ...(nextCatalogType ? { catalogType: nextCatalogType } : {}),
           actualPrice:
             body.actualPrice !== undefined
               ? Math.max(0, Number(body.actualPrice) || 0)

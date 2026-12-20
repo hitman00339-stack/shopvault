@@ -1,0 +1,503 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Copy,
+  Edit3,
+  ExternalLink,
+  FileText,
+  Layers,
+  Plus,
+  Share2,
+} from 'lucide-react';
+import { AppShell } from '../../components/layout/AppShell';
+import { MorphingCTA } from '../../components/motion';
+import { SourceBadge } from '../../components/shop/SourceBadge';
+import {
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Skeleton,
+  Table,
+  Toast,
+  type TableColumn,
+} from '../../components/ui';
+import {
+  createSharedFixedCatalog,
+  fetchAdminFixedCatalog,
+  fetchAdminFixedCatalogPdfData,
+  fetchBrands,
+  toggleProductVisibility,
+  type AdminFixedCatalogProduct,
+} from '../../lib/api';
+import { queryKeys } from '../../lib/queryClient';
+import { formatINR } from '../../lib/utils';
+
+export function FixedCatalogPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [limit, setLimit] = useState(24);
+  const [sharing, setSharing] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [lastShareUrl, setLastShareUrl] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+  } = useQuery({
+    queryKey: queryKeys.adminFixedCatalog(limit, 0),
+    queryFn: () => fetchAdminFixedCatalog({ take: limit, skip: 0 }),
+    staleTime: 10 * 60 * 1000,
+    placeholderData: (prev) => prev,
+  });
+
+  const products = data?.products ?? [];
+  const totalCount = data?.totalCount ?? products.length;
+  const hasMore = Boolean(data?.hasMore);
+
+  const prefetchFormDependencies = () => {
+    void queryClient.prefetchQuery({
+      queryKey: queryKeys.brands,
+      queryFn: fetchBrands,
+      staleTime: 10 * 60 * 1000,
+    });
+  };
+
+  const handleShare = async () => {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const created = await createSharedFixedCatalog({
+        title: 'ShopVault Fixed Catalog',
+      });
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const origin = isLocal
+        ? window.location.origin
+        : 'https://shopvault-two.vercel.app';
+      const url = `${origin}${created.url}`;
+      setLastShareUrl(url);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setToastTone('success');
+        setToast(`Fixed Catalog link copied (${created.count} items).`);
+      } else {
+        setToastTone('success');
+        setToast(`Share link created: ${url}`);
+      }
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'No visible Fixed Products available to share.',
+      );
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const handleCopyShareUrl = async () => {
+    if (!lastShareUrl) return;
+    try {
+      await navigator.clipboard.writeText(lastShareUrl);
+      setToastTone('success');
+      setToast('Fixed Catalog link copied to clipboard.');
+    } catch {
+      setToastTone('danger');
+      setToast('Copy failed.');
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const pdfData = await fetchAdminFixedCatalogPdfData();
+      if (pdfData.products.length === 0) {
+        setToastTone('danger');
+        setToast('No visible Fixed Products available for PDF export.');
+        return;
+      }
+      const { downloadFixedCatalogPdf } = await import(
+        '../../lib/fixedCatalogPdf'
+      );
+      const filename = await downloadFixedCatalogPdf({
+        title: pdfData.title,
+        generatedAt: pdfData.generatedAt,
+        products: pdfData.products,
+      });
+      setToastTone('success');
+      setToast(`Downloaded ${filename} (${pdfData.products.length} items).`);
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to generate Fixed Catalog PDF.',
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const handleToggleVisibility = async (product: AdminFixedCatalogProduct) => {
+    const nextVisible = product.isVisible === false;
+    try {
+      await toggleProductVisibility(product.id, nextVisible);
+      setToastTone('success');
+      setToast(
+        nextVisible
+          ? `"${product.name}" is now visible.`
+          : `"${product.name}" hidden from fixed catalog.`,
+      );
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to toggle visibility.',
+      );
+    }
+  };
+
+  const columns: TableColumn<AdminFixedCatalogProduct>[] = [
+    {
+      key: 'product',
+      header: 'Product',
+      align: 'left',
+      render: (row) => (
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="sv-admin-thumb">
+            <img
+              src={row.imageUrl}
+              alt={row.name}
+              loading="lazy"
+              decoding="async"
+            />
+          </div>
+          <div className="flex flex-col min-w-0">
+            <span className="sv-body font-medium text-ink truncate max-w-xs">
+              {row.name}
+            </span>
+            <span className="sv-micro text-ink-secondary truncate max-w-xs">
+              {row.brandName || '—'} · {row.category || 'Electronics'}
+            </span>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'platform',
+      header: 'Source',
+      align: 'left',
+      render: (row) => <SourceBadge platform={row.sourcePlatform} />,
+    },
+    {
+      key: 'mrp',
+      header: 'MRP',
+      align: 'right',
+      render: (row) => (
+        <span className="sv-label text-ink-tertiary line-through tabular-nums">
+          {formatINR(row.actualPrice)}
+        </span>
+      ),
+    },
+    {
+      key: 'offer',
+      header: 'Offer / Deal Fee',
+      align: 'right',
+      render: (row) => (
+        <span className="sv-body font-semibold text-accent tabular-nums">
+          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+            ? `Fee ${formatINR(Math.max(0, row.dealFee || 0))}`
+            : formatINR(Math.max(0, row.offerPrice))}
+        </span>
+      ),
+    },
+    {
+      key: 'available',
+      header: 'Available',
+      align: 'right',
+      render: (row) => (
+        <span className="sv-body text-ink tabular-nums">{row.available}</span>
+      ),
+    },
+    {
+      key: 'visibility',
+      header: 'Visibility',
+      align: 'left',
+      render: (row) => {
+        const visible = row.isVisible !== false;
+        return (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={visible}
+            aria-label={`Toggle visibility for ${row.name}`}
+            onClick={() => void handleToggleVisibility(row)}
+            className="sv-ios-switch-btn"
+          >
+            <span
+              className={`sv-ios-switch-track ${
+                visible ? 'sv-ios-switch-track--on' : ''
+              }`.trim()}
+              aria-hidden="true"
+            >
+              <span className="sv-ios-switch-thumb" />
+            </span>
+            <span
+              className={`sv-label font-medium ${
+                visible ? 'text-success' : 'text-ink-secondary'
+              }`}
+            >
+              {visible ? 'Visible' : 'Hidden'}
+            </span>
+          </button>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: 'Action',
+      align: 'right',
+      render: (row) => (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
+          onClick={() => navigate(`/admin/products/${row.id}/edit`)}
+        >
+          Edit
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <AppShell variant="admin" title="Fixed Catalog">
+      <div className="flex flex-col gap-6 pb-20 md:pb-0">
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <Layers className="w-5 h-5 text-accent" aria-hidden="true" />
+              <h1 className="sv-h1 text-ink m-0">Fixed Catalog</h1>
+              <Chip tone="purple">{totalCount} items</Chip>
+            </div>
+            <p className="sv-body text-ink-secondary m-0">
+              Curated fixed-catalog products with immutable public link sharing and read-only PDF export.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              loading={sharing}
+              leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
+              onClick={() => void handleShare()}
+            >
+              Share Fixed Catalog
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              loading={downloadingPdf}
+              leftIcon={<FileText className="w-4 h-4" aria-hidden="true" />}
+              onClick={() => void handleDownloadPdf()}
+            >
+              Download PDF
+            </Button>
+            <MorphingCTA
+              stateKey="fixed-catalog-add"
+              label="Add Fixed Product"
+              icon={<Plus className="w-4 h-4" aria-hidden="true" />}
+              variant="primary"
+              size="md"
+              fullWidth={false}
+              onMouseEnter={prefetchFormDependencies}
+              onClick={() => navigate('/admin/products/new?type=FIXED')}
+            />
+          </div>
+        </header>
+
+        {lastShareUrl && (
+          <Card className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="sv-micro text-accent">Immutable Fixed Share Link</span>
+              <span className="sv-label text-ink truncate">{lastShareUrl}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                onClick={() => void handleCopyShareUrl()}
+              >
+                Copy Link
+              </Button>
+              <a
+                href={lastShareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sv-btn sv-btn--primary sv-btn--sm no-underline inline-flex items-center gap-1.5"
+              >
+                <span>Open</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+            </div>
+          </Card>
+        )}
+
+        {isLoading && products.length === 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
+            {[0, 1, 2, 3].map((idx) => (
+              <Card key={idx} className="p-4 flex flex-col gap-3">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+                <Skeleton variant="pill" />
+              </Card>
+            ))}
+          </div>
+        ) : isError ? (
+          <Card role="alert" className="p-4 flex items-center justify-between gap-3">
+            <span className="sv-body text-danger">
+              {error instanceof Error
+                ? error.message
+                : 'Failed to load Fixed Catalog products.'}
+            </span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                void queryClient.invalidateQueries({
+                  queryKey: ['admin', 'fixed-catalog'],
+                })
+              }
+            >
+              Retry
+            </Button>
+          </Card>
+        ) : products.length === 0 ? (
+          <EmptyState
+            title="No Fixed Products yet"
+            description="Create a Fixed Product so it appears in your shareable Fixed Catalog and PDF export."
+            action={{
+              label: 'Add Fixed Product',
+              onClick: () => navigate('/admin/products/new?type=FIXED'),
+            }}
+          />
+        ) : (
+          <>
+            <Table
+              ariaLabel="Admin Fixed Catalog products"
+              columns={columns}
+              rows={products}
+              keyExtractor={(row) => row.id}
+            />
+
+            <div className="sv-mobile-cards">
+              {products.map((row) => (
+                <Card key={row.id} className="flex flex-col gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="sv-admin-thumb sv-admin-thumb--lg shrink-0">
+                      <img
+                        src={row.imageUrl}
+                        alt={row.name}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <SourceBadge platform={row.sourcePlatform} />
+                        <Chip tone="purple">Fixed</Chip>
+                      </div>
+                      <h2 className="sv-body font-semibold text-ink m-0">
+                        {row.name}
+                      </h2>
+                      <span className="sv-micro text-ink-secondary">
+                        {row.brandName || '—'} · {row.category || 'Electronics'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="sv-h2 text-accent font-semibold tabular-nums">
+                      {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
+                        ? `Fee ${formatINR(Math.max(0, row.dealFee || 0))}`
+                        : formatINR(Math.max(0, row.offerPrice))}
+                    </span>
+                    <span className="sv-label text-ink-tertiary line-through tabular-nums">
+                      {formatINR(row.actualPrice)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-line">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={row.isVisible !== false}
+                      aria-label={`Toggle visibility for ${row.name}`}
+                      onClick={() => void handleToggleVisibility(row)}
+                      className="sv-ios-switch-btn"
+                    >
+                      <span
+                        className={`sv-ios-switch-track ${
+                          row.isVisible !== false ? 'sv-ios-switch-track--on' : ''
+                        }`.trim()}
+                        aria-hidden="true"
+                      >
+                        <span className="sv-ios-switch-thumb" />
+                      </span>
+                      <span className="sv-label text-ink-secondary">
+                        {row.isVisible !== false ? 'Visible' : 'Hidden'}
+                      </span>
+                    </button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
+                      onClick={() => navigate(`/admin/products/${row.id}/edit`)}
+                    >
+                      Edit
+                    </Button>
+                  </div>
+                </Card>
+              ))}
+            </div>
+
+            {hasMore && (
+              <div className="flex justify-center pt-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setLimit((prev) => Math.min(prev + 24, 200))}
+                >
+                  Load More Fixed Products
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
+    </AppShell>
+  );
+}

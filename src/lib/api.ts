@@ -741,6 +741,10 @@ function normalizeProduct(p: Product): Product {
       (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST'
         ? 'REQUEST'
         : 'FIXED',
+    catalogType:
+      (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED'
+        ? 'FIXED'
+        : 'NORMAL',
     actualPrice: typeof p.actualPrice === 'number' ? p.actualPrice : 0,
     offerPrice: typeof p.offerPrice === 'number' ? p.offerPrice : 0,
     imageUrl: resolveAssetUrl(p.imageUrl),
@@ -762,12 +766,14 @@ function normalizeProduct(p: Product): Product {
 
 export async function fetchProducts(params?: {
   pricingMode?: PricingMode;
+  catalogType?: 'NORMAL' | 'FIXED';
   category?: string;
   take?: number;
   skip?: number;
 }): Promise<Product[]> {
   const qs = new URLSearchParams();
   if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.catalogType) qs.set('catalogType', params.catalogType);
   if (params?.category) qs.set('category', params.category);
   if (typeof params?.take === 'number') qs.set('take', String(params.take));
   if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
@@ -780,6 +786,7 @@ export async function fetchProducts(params?: {
 
 export async function fetchMediatorProducts(params?: {
   pricingMode?: PricingMode;
+  catalogType?: 'NORMAL' | 'FIXED';
   category?: string;
   take?: number;
   skip?: number;
@@ -787,6 +794,7 @@ export async function fetchMediatorProducts(params?: {
   if (!getAuthToken()) return [];
   const qs = new URLSearchParams();
   if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.catalogType) qs.set('catalogType', params.catalogType);
   if (params?.category) qs.set('category', params.category);
   if (typeof params?.take === 'number') qs.set('take', String(params.take));
   if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
@@ -979,6 +987,127 @@ export async function fetchSharedSpecialCatalog(
   };
 }
 
+export interface PublicFixedCatalogItem {
+  id: string;
+  name: string;
+  imageUrl: string;
+  category: string;
+  actualPrice: number;
+  offerPrice: number;
+  dealFee: number;
+  dealModel: 'MARGIN' | 'COMMISSION';
+  dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
+  dealType: 'review' | 'rating' | 'both';
+  sourcePlatform: 'amazon' | 'flipkart';
+  sourceUrl: string;
+  available: number;
+  status: string;
+}
+
+export interface PublicFixedCatalogResponse {
+  shareId: string;
+  title: string;
+  createdAt: string;
+  totalCount: number;
+  products: PublicFixedCatalogItem[];
+}
+
+export interface AdminFixedCatalogProduct extends Product {
+  brandName?: string;
+}
+
+export interface AdminFixedCatalogResponse {
+  totalCount: number;
+  hasMore: boolean;
+  products: AdminFixedCatalogProduct[];
+}
+
+export async function createSharedFixedCatalog(payload?: {
+  title?: string;
+}): Promise<{
+  shareId: string;
+  title: string;
+  url: string;
+  count: number;
+  createdAt: string;
+}> {
+  return apiClient<{
+    shareId: string;
+    title: string;
+    url: string;
+    count: number;
+    createdAt: string;
+  }>('/api/fixed-catalog/share', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function fetchSharedFixedCatalog(
+  shareId: string,
+): Promise<PublicFixedCatalogResponse> {
+  const res = await apiClient<PublicFixedCatalogResponse>(
+    `/api/fixed-catalog/${encodeURIComponent(shareId)}`,
+  );
+  return {
+    ...res,
+    products: res.products.map((p) => ({
+      ...p,
+      imageUrl: resolveAssetUrl(p.imageUrl),
+    })),
+  };
+}
+
+export async function fetchAdminFixedCatalog(params?: {
+  take?: number;
+  skip?: number;
+}): Promise<AdminFixedCatalogResponse> {
+  const qs = new URLSearchParams();
+  if (typeof params?.take === 'number') qs.set('take', String(params.take));
+  if (typeof params?.skip === 'number') qs.set('skip', String(params.skip));
+  const query = qs.toString();
+  const res = await apiClient<AdminFixedCatalogResponse>(
+    query ? `/api/admin/fixed-catalog?${query}` : '/api/admin/fixed-catalog',
+  );
+  return {
+    ...res,
+    products: res.products.map((p) => ({
+      ...normalizeProduct(p),
+      brandName: p.brandName,
+    })),
+  };
+}
+
+export async function fetchAdminFixedCatalogPdfData(params?: {
+  includeHidden?: boolean;
+}): Promise<{
+  title: string;
+  generatedAt: string;
+  totalCount: number;
+  products: PublicFixedCatalogItem[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.includeHidden) qs.set('includeHidden', 'true');
+  const query = qs.toString();
+  const res = await apiClient<{
+    title: string;
+    generatedAt: string;
+    totalCount: number;
+    products: PublicFixedCatalogItem[];
+  }>(
+    query
+      ? `/api/admin/fixed-catalog/pdf-data?${query}`
+      : '/api/admin/fixed-catalog/pdf-data',
+  );
+  return {
+    ...res,
+    products: res.products.map((p) => ({
+      ...p,
+      imageUrl: resolveAssetUrl(p.imageUrl),
+    })),
+  };
+}
+
 export async function toggleProductVisibility(
   id: string,
   isVisible: boolean,
@@ -989,6 +1118,8 @@ export async function toggleProductVisibility(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
   return normalizeProduct(updated);
 }
 
@@ -1017,6 +1148,8 @@ export async function createProduct(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
   return normalizeProduct(created);
 }
 
@@ -1030,6 +1163,8 @@ export async function updateProduct(
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
   return normalizeProduct(updated);
 }
 
@@ -1039,6 +1174,8 @@ export async function deleteProduct(id: string): Promise<void> {
   });
   void queryClient.invalidateQueries({ queryKey: queryKeys.products });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+  void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
 }
 
 export interface AbandonedCartRecord {

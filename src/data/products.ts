@@ -5,6 +5,7 @@ export type DealCategory = 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
 export type DealModel = 'MARGIN' | 'COMMISSION';
 export type AdminEarningType = DealModel;
 export type PricingMode = 'FIXED' | 'REQUEST';
+export type CatalogType = 'NORMAL' | 'FIXED';
 export type PriceRequestStatus = 'PENDING' | 'QUOTED' | 'ACCEPTED' | 'REJECTED';
 
 export interface PriceRequest {
@@ -60,6 +61,7 @@ export interface Product {
   actualPrice: number;
   offerPrice: number;
   pricingMode?: PricingMode;
+  catalogType?: CatalogType;
   myRequest?: PriceRequest | null;
   status: ProductStatus;
   isVisible?: boolean;

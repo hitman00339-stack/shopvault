@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { queryClient } from './lib/queryClient';
@@ -13,6 +14,17 @@ import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { SharedLedgerPage } from './pages/public/SharedLedgerPage';
 import { SharedMediatorPage } from './pages/public/SharedMediatorPage';
 import { SharedSpecialCatalogPage } from './pages/public/SharedSpecialCatalogPage';
+
+const SharedFixedCatalogPage = lazy(() =>
+  import('./pages/public/SharedFixedCatalogPage').then((m) => ({
+    default: m.SharedFixedCatalogPage,
+  })),
+);
+const FixedCatalogPage = lazy(() =>
+  import('./pages/admin/FixedCatalogPage').then((m) => ({
+    default: m.FixedCatalogPage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -59,6 +71,20 @@ export function App() {
           <Route
             path="/shared/special/:shareId"
             element={<SharedSpecialCatalogPage />}
+          />
+          <Route
+            path="/shared/fixed-catalog/:shareId"
+            element={
+              <Suspense
+                fallback={
+                  <div className="min-h-dvh bg-canvas flex items-center justify-center">
+                    <span className="sv-spinner" aria-label="Loading catalog" />
+                  </div>
+                }
+              >
+                <SharedFixedCatalogPage />
+              </Suspense>
+            }
           />
 
           {/* User Portal (Protected for Member role) */}
@@ -307,6 +333,24 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <ProductsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/fixed-catalog"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense
+                    fallback={
+                      <div className="min-h-dvh bg-canvas flex items-center justify-center">
+                        <span className="sv-spinner" aria-label="Loading fixed catalog" />
+                      </div>
+                    }
+                  >
+                    <FixedCatalogPage />
+                  </Suspense>
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />
