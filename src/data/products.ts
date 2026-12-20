@@ -67,7 +67,7 @@ export interface Product {
   isVisible?: boolean;
   dealEndsAt?: string | null;
   commissionAmount?: number;
-  brandId: string;
+  brandId?: string | null;
   dealType: ProductDealType;
   dealCategory?: DealCategory;
   category?: string;

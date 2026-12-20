@@ -290,14 +290,14 @@ export function resolveOrderDisplayProduct(
     product?: {
       name?: string;
       imageUrl?: string;
-      brandId?: string;
+      brandId?: string | null;
       brand?: { id?: string; name?: string } | null;
     } | null;
   },
   catalogProduct?: {
     name?: string;
     imageUrl?: string;
-    brandId?: string;
+    brandId?: string | null;
   } | null,
   catalogBrand?: { name?: string } | null,
 ): OrderProductDisplay {

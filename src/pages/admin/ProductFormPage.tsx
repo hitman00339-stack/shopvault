@@ -70,7 +70,9 @@ export function ProductFormPage() {
   const [platform, setPlatform] = useState<SourcePlatform>('amazon');
   const [sourceUrl, setSourceUrl] = useState('');
   const [brandId, setBrandId] = useState('');
-  const [pricingMode, setPricingMode] = useState<PricingMode>('FIXED');
+  const [pricingMode, setPricingMode] = useState<PricingMode>(
+    initialCatalogType === 'FIXED' ? 'REQUEST' : 'FIXED',
+  );
   const [catalogType, setCatalogType] = useState<CatalogType>(initialCatalogType);
   const [dealType, setDealType] = useState<ProductDealType>('review');
   const [dealCategory, setDealCategory] = useState<DealCategory>('STANDARD');
@@ -105,9 +107,15 @@ export function ProductFormPage() {
         setImageUrl(found.imageUrl);
         setPlatform(found.sourcePlatform);
         setSourceUrl(found.sourceUrl);
-        setBrandId(found.brandId);
-        setPricingMode(found.pricingMode === 'REQUEST' ? 'REQUEST' : 'FIXED');
-        setCatalogType(found.catalogType === 'FIXED' ? 'FIXED' : 'NORMAL');
+        setBrandId(found.brandId ?? '');
+        const resolvedCatalogType: CatalogType =
+          found.catalogType === 'FIXED' ? 'FIXED' : 'NORMAL';
+        setCatalogType(resolvedCatalogType);
+        setPricingMode(
+          resolvedCatalogType === 'FIXED' || found.pricingMode === 'REQUEST'
+            ? 'REQUEST'
+            : 'FIXED',
+        );
         setDealType(found.dealType);
         setDealCategory(
           found.dealCategory === 'EXCHANGE' || found.dealCategory === 'EMPTY_BOX'
@@ -181,10 +189,13 @@ export function ProductFormPage() {
       ? 'URL must be a valid Amazon or Flipkart link (e.g., amazon.in, amzn.in, flipkart.com)'
       : undefined;
 
-  const isRequestMode = pricingMode === 'REQUEST';
+  const isFixedCatalog = catalogType === 'FIXED';
+  const isRequestMode = isFixedCatalog || pricingMode === 'REQUEST';
 
   const brandError =
-    submitted && !brandId ? 'Please select an internal brand.' : undefined;
+    !isRequestMode && submitted && !brandId
+      ? 'Please select an internal brand.'
+      : undefined;
 
   const instructionsError =
     !isRequestMode && submitted && reviewInstructions.trim().length === 0
@@ -293,7 +304,7 @@ export function ProductFormPage() {
             Number.isFinite(offerNum) &&
             offerNum >= 0 &&
             offerNum < mrpNum)));
-    const hasBrand = Boolean(brandId);
+    const hasBrand = isRequestMode || Boolean(brandId);
     const hasInstructions =
       isRequestMode || reviewInstructions.trim().length > 0;
     const hasModelFinance =
@@ -328,7 +339,7 @@ export function ProductFormPage() {
       sourcePlatform: platform,
       sourceUrl: sourceUrl.trim(),
       available,
-      pricingMode,
+      pricingMode: isFixedCatalog ? ('REQUEST' as const) : pricingMode,
       catalogType,
       actualPrice: isRequestMode ? 0 : mrpNum,
       offerPrice: isRequestMode
@@ -339,14 +350,14 @@ export function ProductFormPage() {
       status: resolvedStatus,
       isVisible,
       dealEndsAt: dealEndsAt ? new Date(dealEndsAt).toISOString() : null,
-      brandId,
+      brandId: isFixedCatalog ? null : brandId || null,
       dealType,
       dealCategory,
       category: category.trim() || 'Electronics',
       reviewInstructions:
         reviewInstructions.trim() ||
-        'Follow private quote instructions provided after request approval.',
-      dealModel,
+        'Submit a 5-star review or rating as instructed.',
+      dealModel: isFixedCatalog ? ('COMMISSION' as const) : dealModel,
       sellerCommission:
         !isRequestMode && dealModel === 'COMMISSION'
           ? Math.max(0, sellerCommissionNum)
@@ -364,7 +375,7 @@ export function ProductFormPage() {
         : dealModel === 'COMMISSION'
           ? Math.max(0, sellerCommissionNum) + Math.max(0, dealFeeNum)
           : Math.max(0, sellerDealAmountNum) - Math.max(0, offerNum),
-      adminEarningType: dealModel,
+      adminEarningType: isFixedCatalog ? ('COMMISSION' as const) : dealModel,
     };
 
     setSaving(true);
@@ -422,8 +433,9 @@ export function ProductFormPage() {
       dealModel === 'COMMISSION' ? Math.max(0, sellerCommissionNum) : 0,
     sellerDealAmount:
       dealModel === 'MARGIN' ? Math.max(0, sellerDealAmountNum) : 0,
-    dealFee: dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
-    adminEarningType: dealModel,
+    dealFee: !isRequestMode && dealModel === 'COMMISSION' ? Math.max(0, dealFeeNum) : 0,
+    adminEarningType: isFixedCatalog ? 'COMMISSION' : dealModel,
+    pricingMode: isFixedCatalog ? 'REQUEST' : pricingMode,
     catalogType,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -456,7 +468,9 @@ export function ProductFormPage() {
             </Chip>
           </div>
           <p className="sv-body text-ink-secondary m-0">
-            Configure hidden internal brand, deal type, review instructions, and INR offer pricing.
+            {isFixedCatalog
+              ? 'Price-on-Request catalog item. Admin sets private quotes per request.'
+              : 'Configure hidden internal brand, deal type, review instructions, and INR offer pricing.'}
           </p>
         </header>
 
@@ -539,31 +553,33 @@ export function ProductFormPage() {
               required
             />
 
-            {/* Internal Brand Select (Hidden on User Cards) */}
-            <div className="sv-input-wrap">
-              <label htmlFor="sv-product-brand" className="sv-label text-ink">
-                Brand (internal only — hidden from user cards)
-              </label>
-              <select
-                id="sv-product-brand"
-                value={brandId}
-                onChange={(e) => setBrandId(e.target.value)}
-                className={`sv-select ${brandError ? 'sv-select--error' : ''}`.trim()}
-                required
-              >
-                <option value="">Select brand</option>
-                {brands.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-              {brandError && (
-                <span className="sv-label text-danger" role="alert">
-                  {brandError}
-                </span>
-              )}
-            </div>
+            {/* Internal Brand Select (Hidden on Fixed Products and User Cards) */}
+            {!isFixedCatalog && (
+              <div className="sv-input-wrap">
+                <label htmlFor="sv-product-brand" className="sv-label text-ink">
+                  Brand (internal only — hidden from user cards)
+                </label>
+                <select
+                  id="sv-product-brand"
+                  value={brandId}
+                  onChange={(e) => setBrandId(e.target.value)}
+                  className={`sv-select ${brandError ? 'sv-select--error' : ''}`.trim()}
+                  required={!isRequestMode}
+                >
+                  <option value="">Select brand</option>
+                  {brands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                {brandError && (
+                  <span className="sv-label text-danger" role="alert">
+                    {brandError}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Product Category Input + Suggestions */}
             <div className="flex flex-col gap-2">
@@ -723,7 +739,7 @@ export function ProductFormPage() {
                 className={`sv-textarea ${
                   instructionsError ? 'sv-select--error' : ''
                 }`.trim()}
-                required
+                required={!isRequestMode}
               />
               {instructionsError && (
                 <span className="sv-label text-danger" role="alert">
@@ -832,58 +848,69 @@ export function ProductFormPage() {
               </div>
             </div>
 
-            {/* Pricing Mode Toggle (Fixed Price vs Price on Request) */}
-            <div className="flex flex-col gap-2">
-              <span className="sv-label text-ink">Pricing Mode</span>
-              <div
-                role="group"
-                aria-label="Pricing mode"
-                className="sv-segmented-control"
-              >
-                <span
-                  aria-hidden="true"
-                  className="sv-segmented-slider"
-                  style={{
-                    width: 'calc((100% - var(--space-8)) / 2)',
-                    transform: `translateX(${pricingMode === 'REQUEST' ? 100 : 0}%)`,
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setPricingMode('FIXED')}
-                  aria-pressed={pricingMode === 'FIXED'}
-                  className={`sv-segmented-option ${
-                    pricingMode === 'FIXED'
-                      ? 'sv-segmented-option--active'
-                      : ''
-                  }`.trim()}
+            {/* Pricing Mode Toggle (Normal Products only; Fixed Products are always Price on Request) */}
+            {!isFixedCatalog ? (
+              <div className="flex flex-col gap-2">
+                <span className="sv-label text-ink">Pricing Mode</span>
+                <div
+                  role="group"
+                  aria-label="Pricing mode"
+                  className="sv-segmented-control"
                 >
-                  Fixed Price
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPricingMode('REQUEST')}
-                  aria-pressed={pricingMode === 'REQUEST'}
-                  className={`sv-segmented-option ${
-                    pricingMode === 'REQUEST'
-                      ? 'sv-segmented-option--active'
-                      : ''
-                  }`.trim()}
-                >
-                  Price on Request
-                </button>
-              </div>
-              {isRequestMode && (
-                <div className="sv-private-quote-box" role="note">
-                  <span className="sv-label font-medium text-ink">
-                    Price will be quoted privately per request.
-                  </span>
-                  <span className="sv-micro text-ink-secondary">
-                    Users and Mediators will click &ldquo;Request This&rdquo; and receive a private quote from Admin.
-                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="sv-segmented-slider"
+                    style={{
+                      width: 'calc((100% - var(--space-8)) / 2)',
+                      transform: `translateX(${pricingMode === 'REQUEST' ? 100 : 0}%)`,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPricingMode('FIXED')}
+                    aria-pressed={pricingMode === 'FIXED'}
+                    className={`sv-segmented-option ${
+                      pricingMode === 'FIXED'
+                        ? 'sv-segmented-option--active'
+                        : ''
+                    }`.trim()}
+                  >
+                    Fixed Price
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPricingMode('REQUEST')}
+                    aria-pressed={pricingMode === 'REQUEST'}
+                    className={`sv-segmented-option ${
+                      pricingMode === 'REQUEST'
+                        ? 'sv-segmented-option--active'
+                        : ''
+                    }`.trim()}
+                  >
+                    Price on Request
+                  </button>
                 </div>
-              )}
-            </div>
+                {isRequestMode && (
+                  <div className="sv-private-quote-box" role="note">
+                    <span className="sv-label font-medium text-ink">
+                      Price will be quoted privately per request.
+                    </span>
+                    <span className="sv-micro text-ink-secondary">
+                      Users and Mediators will click &ldquo;Request This&rdquo; and receive a private quote from Admin.
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="sv-private-quote-box" role="note">
+                <span className="sv-label font-semibold text-accent">
+                  Fixed Product · Price on Request
+                </span>
+                <span className="sv-micro text-ink-secondary">
+                  No brand or upfront price required. Shoppers click &ldquo;Request This&rdquo; and Admin quotes private pricing per request.
+                </span>
+              </div>
+            )}
 
             {!isRequestMode && (
               <>

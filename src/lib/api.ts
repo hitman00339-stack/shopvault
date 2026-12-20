@@ -992,10 +992,8 @@ export interface PublicFixedCatalogItem {
   name: string;
   imageUrl: string;
   category: string;
-  actualPrice: number;
-  offerPrice: number;
-  dealFee: number;
-  dealModel: 'MARGIN' | 'COMMISSION';
+  pricingMode: 'REQUEST';
+  badge: string;
   dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
   dealType: 'review' | 'rating' | 'both';
   sourcePlatform: 'amazon' | 'flipkart';
@@ -1140,7 +1138,9 @@ export async function fetchProductCheckoutFee(
 }
 
 export async function createProduct(
-  product: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
+  product: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'brandId'> & {
+    brandId?: string | null;
+  },
 ): Promise<Product> {
   const created = await apiClient<Product>('/api/products', {
     method: 'POST',

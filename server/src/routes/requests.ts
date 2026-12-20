@@ -200,6 +200,7 @@ requestsRouter.post(
           imageUrl: true,
           category: true,
           pricingMode: true,
+          catalogType: true,
           isVisible: true,
           status: true,
           available: true,
@@ -216,7 +217,7 @@ requestsRouter.post(
         return;
       }
 
-      if (product.pricingMode !== 'REQUEST') {
+      if (product.pricingMode !== 'REQUEST' && product.catalogType !== 'FIXED') {
         res.status(400).json({
           error: 'Price requests are only supported for Price-on-Request products.',
         });

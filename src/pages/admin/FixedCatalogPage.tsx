@@ -32,7 +32,6 @@ import {
   type AdminFixedCatalogProduct,
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
-import { formatINR } from '../../lib/utils';
 
 export function FixedCatalogPage() {
   const navigate = useNavigate();
@@ -186,7 +185,7 @@ export function FixedCatalogPage() {
               {row.name}
             </span>
             <span className="sv-micro text-ink-secondary truncate max-w-xs">
-              {row.brandName || '—'} · {row.category || 'Electronics'}
+              {row.category || 'Electronics'} · {row.dealCategory} · {row.dealType}
             </span>
           </div>
         </div>
@@ -199,26 +198,10 @@ export function FixedCatalogPage() {
       render: (row) => <SourceBadge platform={row.sourcePlatform} />,
     },
     {
-      key: 'mrp',
-      header: 'MRP',
-      align: 'right',
-      render: (row) => (
-        <span className="sv-label text-ink-tertiary line-through tabular-nums">
-          {formatINR(row.actualPrice)}
-        </span>
-      ),
-    },
-    {
-      key: 'offer',
-      header: 'Offer / Deal Fee',
-      align: 'right',
-      render: (row) => (
-        <span className="sv-body font-semibold text-accent tabular-nums">
-          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-            ? `Fee ${formatINR(Math.max(0, row.dealFee || 0))}`
-            : formatINR(Math.max(0, row.offerPrice))}
-        </span>
-      ),
+      key: 'pricing',
+      header: 'Pricing',
+      align: 'left',
+      render: () => <Chip tone="info">Price on Request</Chip>,
     },
     {
       key: 'available',
@@ -427,19 +410,15 @@ export function FixedCatalogPage() {
                         {row.name}
                       </h2>
                       <span className="sv-micro text-ink-secondary">
-                        {row.brandName || '—'} · {row.category || 'Electronics'}
+                        {row.category || 'Electronics'} · {row.dealCategory} · {row.dealType}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="sv-h2 text-accent font-semibold tabular-nums">
-                      {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-                        ? `Fee ${formatINR(Math.max(0, row.dealFee || 0))}`
-                        : formatINR(Math.max(0, row.offerPrice))}
-                    </span>
-                    <span className="sv-label text-ink-tertiary line-through tabular-nums">
-                      {formatINR(row.actualPrice)}
+                  <div className="flex items-center justify-between gap-2">
+                    <Chip tone="info">Price on Request</Chip>
+                    <span className="sv-label text-ink-secondary tabular-nums">
+                      {row.available} units
                     </span>
                   </div>
 

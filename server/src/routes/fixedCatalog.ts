@@ -13,10 +13,8 @@ export interface PublicFixedCatalogItem {
   name: string;
   imageUrl: string;
   category: string;
-  actualPrice: number;
-  offerPrice: number;
-  dealFee: number;
-  dealModel: 'MARGIN' | 'COMMISSION';
+  pricingMode: 'REQUEST';
+  badge: string;
   dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX';
   dealType: 'review' | 'rating' | 'both';
   sourcePlatform: 'amazon' | 'flipkart';
@@ -30,10 +28,6 @@ const FIXED_PUBLIC_PRODUCT_SELECT = {
   name: true,
   imageUrl: true,
   category: true,
-  actualPrice: true,
-  offerPrice: true,
-  dealFee: true,
-  dealModel: true,
   dealCategory: true,
   dealType: true,
   sourcePlatform: true,
@@ -48,10 +42,6 @@ function sanitizeFixedSnapshotItem(raw: {
   name: string;
   imageUrl?: string | null;
   category?: string | null;
-  actualPrice?: number | null;
-  offerPrice?: number | null;
-  dealFee?: number | null;
-  dealModel?: string | null;
   dealCategory?: string | null;
   dealType?: string | null;
   sourcePlatform?: string | null;
@@ -60,10 +50,6 @@ function sanitizeFixedSnapshotItem(raw: {
   status?: string | null;
   updatedAt?: Date | string | null;
 }): PublicFixedCatalogItem {
-  const dealModel =
-    String(raw.dealModel ?? '').toUpperCase() === 'COMMISSION'
-      ? 'COMMISSION'
-      : 'MARGIN';
   const dealCategoryRaw = String(raw.dealCategory ?? '').toUpperCase();
   const dealCategory: 'STANDARD' | 'EXCHANGE' | 'EMPTY_BOX' =
     dealCategoryRaw === 'EXCHANGE' || dealCategoryRaw === 'EMPTY_BOX'
@@ -81,13 +67,8 @@ function sanitizeFixedSnapshotItem(raw: {
     name: raw.name,
     imageUrl: resolveProductImageUrl(raw.id, raw.imageUrl, raw.updatedAt),
     category: (raw.category ?? '').trim() || 'Electronics',
-    actualPrice: Math.max(0, Number(raw.actualPrice ?? 0) || 0),
-    offerPrice: Math.max(0, Number(raw.offerPrice ?? 0) || 0),
-    dealFee:
-      dealModel === 'COMMISSION'
-        ? Math.max(0, Number(raw.dealFee ?? 0) || 0)
-        : 0,
-    dealModel,
+    pricingMode: 'REQUEST',
+    badge: 'Price on Request',
     dealCategory,
     dealType,
     sourcePlatform:
@@ -106,7 +87,7 @@ export const fixedCatalogAdminRouter = Router();
 /**
  * POST /api/fixed-catalog/share (Admin only)
  * Snapshots all visible FIXED products into an immutable SharedFixedCatalog record.
- * Strict privacy: omits brand, sellerCommission, adminProfit, and mediator fields.
+ * Strict privacy: emits NO brand, NO prices, NO seller/mediator/admin financial fields.
  */
 fixedCatalogRouter.post(
   '/share',
@@ -169,7 +150,7 @@ fixedCatalogRouter.post(
 
 /**
  * GET /api/fixed-catalog/:shareId (Public, no auth)
- * Returns the immutable snapshot from SharedFixedCatalog.
+ * Returns the immutable snapshot from SharedFixedCatalog (price-masked: Price on Request).
  */
 fixedCatalogRouter.get('/:shareId', async (req, res: Response): Promise<void> => {
   try {
@@ -211,11 +192,6 @@ fixedCatalogRouter.get('/:shareId', async (req, res: Response): Promise<void> =>
             typeof item.imageUrl === 'string' ? item.imageUrl : undefined,
           category:
             typeof item.category === 'string' ? item.category : undefined,
-          actualPrice: Number(item.actualPrice ?? 0),
-          offerPrice: Number(item.offerPrice ?? 0),
-          dealFee: Number(item.dealFee ?? 0),
-          dealModel:
-            typeof item.dealModel === 'string' ? item.dealModel : undefined,
           dealCategory:
             typeof item.dealCategory === 'string'
               ? item.dealCategory
@@ -311,9 +287,9 @@ fixedCatalogAdminRouter.get(
           sourcePlatform: p.sourcePlatform,
           sourceUrl: p.sourceUrl,
           available: p.available,
-          actualPrice: p.actualPrice,
-          offerPrice: p.offerPrice,
-          pricingMode: p.pricingMode === 'REQUEST' ? 'REQUEST' : 'FIXED',
+          actualPrice: 0,
+          offerPrice: 0,
+          pricingMode: 'REQUEST',
           catalogType: 'FIXED',
           status:
             p.status.toLowerCase() === 'sold_out' || p.available <= 0
@@ -321,17 +297,17 @@ fixedCatalogAdminRouter.get(
               : p.status,
           isVisible: Boolean(p.isVisible),
           dealEndsAt: p.dealEndsAt ? p.dealEndsAt.toISOString() : null,
-          brandId: p.brandId,
+          brandId: p.brandId ?? '',
           brandName: p.brand?.name ?? '—',
           dealType: p.dealType,
           dealCategory: p.dealCategory,
           category: (p.category ?? '').trim() || 'Electronics',
           reviewInstructions: p.reviewInstructions,
           dealModel: p.dealModel,
-          sellerCommission: p.sellerCommission,
-          sellerDealAmount: p.sellerDealAmount,
-          dealFee: p.dealModel === 'COMMISSION' ? Math.max(0, p.dealFee ?? 0) : 0,
-          adminProfit: p.adminProfit,
+          sellerCommission: 0,
+          sellerDealAmount: 0,
+          dealFee: 0,
+          adminProfit: 0,
           adminEarningType: p.adminEarningType,
           createdAt: p.createdAt.toISOString(),
           updatedAt: p.updatedAt.toISOString(),
@@ -346,7 +322,7 @@ fixedCatalogAdminRouter.get(
 
 /**
  * GET /api/admin/fixed-catalog/pdf-data (Admin only)
- * Returns privacy-safe lightweight data for PDF generation (zero brand/commission/profit).
+ * Returns privacy-safe lightweight data for PDF generation (zero brand, zero public prices).
  */
 fixedCatalogAdminRouter.get(
   '/fixed-catalog/pdf-data',

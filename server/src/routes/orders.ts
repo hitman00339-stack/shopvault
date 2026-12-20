@@ -602,6 +602,7 @@ router.post(
         select: {
           name: true,
           pricingMode: true,
+          catalogType: true,
           dealModel: true,
           dealFee: true,
           dealCategory: true,
@@ -625,7 +626,11 @@ router.post(
         quotedSellerCommission: number | null;
       } | null = null;
 
-      if (productMeta.pricingMode === 'REQUEST' || requestedPriceRequestId) {
+      if (
+        productMeta.pricingMode === 'REQUEST' ||
+        productMeta.catalogType === 'FIXED' ||
+        requestedPriceRequestId
+      ) {
         activeQuoteRequest = requestedPriceRequestId
           ? await prisma.priceRequest.findUnique({
               where: { id: requestedPriceRequestId },

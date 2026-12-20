@@ -355,8 +355,8 @@ export function ProductsPage() {
       header: 'MRP',
       align: 'right',
       render: (row) =>
-        row.pricingMode === 'REQUEST' ? (
-          <Chip tone="info">Private Quote</Chip>
+        row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
+          <Chip tone="info">Price on Request</Chip>
         ) : (
           <span className="sv-label text-ink-tertiary line-through">
             {formatINR(row.actualPrice)}
@@ -368,8 +368,8 @@ export function ProductsPage() {
       header: 'Offer / Deal Fee',
       align: 'right',
       render: (row) =>
-        row.pricingMode === 'REQUEST' ? (
-          <Chip tone="neutral">Price on Request</Chip>
+        row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
+          <Chip tone="neutral">Quote Per Request</Chip>
         ) : (
           <span className="sv-body font-semibold text-accent tabular-nums">
             {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
@@ -663,7 +663,7 @@ export function ProductsPage() {
                   </div>
 
                   <div className="flex items-baseline gap-2">
-                    {row.pricingMode === 'REQUEST' ? (
+                    {row.catalogType === 'FIXED' || row.pricingMode === 'REQUEST' ? (
                       <Chip tone="info">Price on Request</Chip>
                     ) : (
                       <>

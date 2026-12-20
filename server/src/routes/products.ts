@@ -125,7 +125,7 @@ type SerializableProduct = {
   status: string;
   isVisible: boolean;
   dealEndsAt: Date | null;
-  brandId?: string;
+  brandId?: string | null;
   dealType: string;
   dealCategory: string;
   category?: string;
@@ -148,13 +148,14 @@ function serializeProduct(
     myRequest?: ReturnType<typeof serializePriceRequestForCaller> | null;
   },
 ) {
-  const pricingMode =
+  const catalogType =
+    (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED' ? 'FIXED' : 'NORMAL';
+  const rawPricingMode =
     (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST'
       ? 'REQUEST'
       : 'FIXED';
-  const isRequestOnly = pricingMode === 'REQUEST';
-  const catalogType =
-    (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED' ? 'FIXED' : 'NORMAL';
+  const isRequestOnly = rawPricingMode === 'REQUEST' || catalogType === 'FIXED';
+  const pricingMode = isRequestOnly ? 'REQUEST' : 'FIXED';
 
   const base = {
     id: p.id,
@@ -300,18 +301,23 @@ router.get('/', async (req, res: Response): Promise<void> => {
     const rawCategory =
       typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
-    const where: Record<string, unknown> = {
-      ...(isAdmin ? {} : { isVisible: true }),
-      ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
-        ? { pricingMode: rawPricingMode }
-        : {}),
-      ...(rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED'
-        ? { catalogType: rawCatalogType }
-        : {}),
-      ...(rawCategory && rawCategory.toLowerCase() !== 'all'
-        ? { category: { equals: rawCategory, mode: 'insensitive' } }
-        : {}),
-    };
+    const andClauses: Record<string, unknown>[] = [];
+    if (!isAdmin) andClauses.push({ isVisible: true });
+    if (rawPricingMode === 'REQUEST') {
+      andClauses.push({
+        OR: [{ pricingMode: 'REQUEST' }, { catalogType: 'FIXED' }],
+      });
+    } else if (rawPricingMode === 'FIXED') {
+      andClauses.push({ pricingMode: 'FIXED', catalogType: { not: 'FIXED' } });
+    }
+    if (rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED') {
+      andClauses.push({ catalogType: rawCatalogType });
+    }
+    if (rawCategory && rawCategory.toLowerCase() !== 'all') {
+      andClauses.push({ category: { equals: rawCategory, mode: 'insensitive' } });
+    }
+    const where: Record<string, unknown> =
+      andClauses.length > 0 ? { AND: andClauses } : {};
 
     const products = await prisma.product.findMany({
       where,
@@ -322,7 +328,9 @@ router.get('/', async (req, res: Response): Promise<void> => {
     });
 
     const requestIds = !isAdmin
-      ? products.filter((p) => p.pricingMode === 'REQUEST').map((p) => p.id)
+      ? products
+          .filter((p) => p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
+          .map((p) => p.id)
       : [];
     const reqMap = await loadCallerRequestsMap(caller, requestIds);
 
@@ -330,7 +338,8 @@ router.get('/', async (req, res: Response): Promise<void> => {
       products.map((p) =>
         serializeProduct(p, isAdmin, {
           myRequest:
-            !isAdmin && p.pricingMode === 'REQUEST'
+            !isAdmin &&
+            (p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
               ? reqMap.get(p.id) ?? null
               : undefined,
         }),
@@ -368,24 +377,36 @@ router.get(
       const rawCategory =
         typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
-      const where: Record<string, unknown> = {
-        isVisible: true,
-        ...(rawPricingMode === 'FIXED' || rawPricingMode === 'REQUEST'
-          ? { pricingMode: rawPricingMode }
-          : {}),
-        ...(rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED'
-          ? { catalogType: rawCatalogType }
-          : {}),
-        ...(rawCategory && rawCategory.toLowerCase() !== 'all'
-          ? { category: { equals: rawCategory, mode: 'insensitive' } }
-          : {}),
-        mediatorCommissions: {
-          none: {
-            mediatorId: req.user.userId,
-            isVisible: false,
+      const medAndClauses: Record<string, unknown>[] = [
+        { isVisible: true },
+        {
+          mediatorCommissions: {
+            none: {
+              mediatorId: req.user.userId,
+              isVisible: false,
+            },
           },
         },
-      };
+      ];
+      if (rawPricingMode === 'REQUEST') {
+        medAndClauses.push({
+          OR: [{ pricingMode: 'REQUEST' }, { catalogType: 'FIXED' }],
+        });
+      } else if (rawPricingMode === 'FIXED') {
+        medAndClauses.push({
+          pricingMode: 'FIXED',
+          catalogType: { not: 'FIXED' },
+        });
+      }
+      if (rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED') {
+        medAndClauses.push({ catalogType: rawCatalogType });
+      }
+      if (rawCategory && rawCategory.toLowerCase() !== 'all') {
+        medAndClauses.push({
+          category: { equals: rawCategory, mode: 'insensitive' },
+        });
+      }
+      const where: Record<string, unknown> = { AND: medAndClauses };
 
       const products = await prisma.product.findMany({
         where,
@@ -405,13 +426,14 @@ router.get(
         (p) => p.mediatorCommissions[0]?.isVisible !== false,
       );
       const requestIds = visibleProducts
-        .filter((p) => p.pricingMode === 'REQUEST')
+        .filter((p) => p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
         .map((p) => p.id);
       const reqMap = await loadCallerRequestsMap(req.user, requestIds);
 
       res.json(
         visibleProducts.map((p) => {
-          const isRequestOnly = p.pricingMode === 'REQUEST';
+          const isRequestOnly =
+            p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED';
           const myReq = isRequestOnly ? reqMap.get(p.id) ?? null : undefined;
           const quotedComm =
             myReq &&
@@ -479,13 +501,21 @@ router.get(
       const id = String(req.params.id);
       const product = await prisma.product.findUnique({
         where: { id },
-        select: { pricingMode: true, dealModel: true, dealFee: true },
+        select: {
+          pricingMode: true,
+          catalogType: true,
+          dealModel: true,
+          dealFee: true,
+        },
       });
       if (!product) {
         res.status(404).json({ error: 'Product not found.' });
         return;
       }
-      if (product.pricingMode === 'REQUEST' && req.user) {
+      if (
+        (product.pricingMode === 'REQUEST' || product.catalogType === 'FIXED') &&
+        req.user
+      ) {
         const pr = await prisma.priceRequest.findUnique({
           where: {
             productId_requesterId: {
@@ -525,16 +555,15 @@ router.get('/:id', async (req, res: Response): Promise<void> => {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    const reqMap =
-      !isAdmin && product.pricingMode === 'REQUEST'
-        ? await loadCallerRequestsMap(caller, [product.id])
-        : null;
+    const isRequestTarget =
+      !isAdmin &&
+      (product.pricingMode === 'REQUEST' || product.catalogType === 'FIXED');
+    const reqMap = isRequestTarget
+      ? await loadCallerRequestsMap(caller, [product.id])
+      : null;
     res.json(
       serializeProduct(product, isAdmin, {
-        myRequest:
-          !isAdmin && product.pricingMode === 'REQUEST'
-            ? reqMap?.get(product.id) ?? null
-            : undefined,
+        myRequest: isRequestTarget ? reqMap?.get(product.id) ?? null : undefined,
       }),
     );
   } catch (err) {
@@ -578,22 +607,35 @@ router.post(
 
       const name = (body.name ?? '').trim();
       const sourceUrl = (body.sourceUrl ?? '').trim();
-      const brandId = (body.brandId ?? '').trim();
-      const pricingMode =
-        String(body.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
-          ? 'REQUEST'
-          : 'FIXED';
+      const rawBrandId = (body.brandId ?? '').trim();
       const catalogType =
         String(body.catalogType ?? 'NORMAL').trim().toUpperCase() === 'FIXED'
           ? 'FIXED'
           : 'NORMAL';
+      const isFixedCatalog = catalogType === 'FIXED';
+      const pricingMode = isFixedCatalog
+        ? 'REQUEST'
+        : String(body.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
+          ? 'REQUEST'
+          : 'FIXED';
+      const isRequestOnly = pricingMode === 'REQUEST' || isFixedCatalog;
+      const brandId: string | null = isFixedCatalog
+        ? rawBrandId || null
+        : isRequestOnly
+          ? rawBrandId || null
+          : rawBrandId || null;
       const reviewInstructions =
         (body.reviewInstructions ?? '').trim() ||
-        (pricingMode === 'REQUEST'
-          ? 'Follow private quote instructions provided after request approval.'
+        (isRequestOnly
+          ? 'Submit a 5-star review or rating as instructed.'
           : '');
 
-      if (!name || !sourceUrl || !brandId || !reviewInstructions) {
+      if (!name || !sourceUrl) {
+        res.status(400).json({ error: 'Product name and source URL are required.' });
+        return;
+      }
+
+      if (!isRequestOnly && (!brandId || !reviewInstructions)) {
         res.status(400).json({ error: 'Missing required product fields.' });
         return;
       }
@@ -606,17 +648,19 @@ router.post(
         return;
       }
 
-      const available = Number(body.available ?? 0);
-      const actualPrice =
-        pricingMode === 'REQUEST'
-          ? Math.max(0, Number(body.actualPrice ?? 0) || 0)
-          : Number(body.actualPrice ?? 0);
-      const offerPrice =
-        pricingMode === 'REQUEST'
-          ? Math.max(0, Number(body.offerPrice ?? 0) || 0)
-          : Number(body.offerPrice ?? 0);
-      const dealModel =
-        body.dealModel === 'COMMISSION' || body.adminEarningType === 'COMMISSION'
+      const available =
+        body.available !== undefined && Number.isFinite(Number(body.available))
+          ? Math.max(0, Number(body.available))
+          : 10;
+      const actualPrice = isRequestOnly
+        ? 0
+        : Number(body.actualPrice ?? 0);
+      const offerPrice = isRequestOnly
+        ? 0
+        : Number(body.offerPrice ?? 0);
+      const dealModel = isFixedCatalog
+        ? 'COMMISSION'
+        : body.dealModel === 'COMMISSION' || body.adminEarningType === 'COMMISSION'
           ? 'COMMISSION'
           : 'MARGIN';
       const dealCategory =
@@ -627,24 +671,20 @@ router.post(
         typeof body.category === 'string' && body.category.trim().length > 0
           ? body.category.trim()
           : 'Electronics';
-      const sellerCommission =
-        pricingMode === 'REQUEST'
-          ? 0
-          : Math.max(0, Number(body.sellerCommission ?? 0) || 0);
-      const sellerDealAmount =
-        pricingMode === 'REQUEST'
-          ? 0
-          : Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
-      const dealFee =
-        pricingMode === 'REQUEST'
-          ? 0
-          : dealModel === 'COMMISSION'
-            ? Math.max(0, Number(body.dealFee ?? 0) || 0)
-            : 0;
-      const adminProfit =
-        pricingMode === 'REQUEST'
-          ? 0
-          : Math.max(0, Number(body.adminProfit ?? 0) || 0);
+      const sellerCommission = isRequestOnly
+        ? 0
+        : Math.max(0, Number(body.sellerCommission ?? 0) || 0);
+      const sellerDealAmount = isRequestOnly
+        ? 0
+        : Math.max(0, Number(body.sellerDealAmount ?? 0) || 0);
+      const dealFee = isRequestOnly
+        ? 0
+        : dealModel === 'COMMISSION'
+          ? Math.max(0, Number(body.dealFee ?? 0) || 0)
+          : 0;
+      const adminProfit = isRequestOnly
+        ? 0
+        : Math.max(0, Number(body.adminProfit ?? 0) || 0);
       const adminEarningType = dealModel;
       const status =
         available <= 0
@@ -730,6 +770,19 @@ router.put(
         adminEarningType?: string;
       };
 
+      const existingProd = await prisma.product.findUnique({
+        where: { id },
+        select: {
+          catalogType: true,
+          pricingMode: true,
+          reviewInstructions: true,
+        },
+      });
+      if (!existingProd) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
       const available = Number(body.available ?? 0);
       const status =
         available <= 0
@@ -738,21 +791,30 @@ router.put(
             ? 'paused'
             : 'active';
 
-      const nextPricingMode =
-        body.pricingMode !== undefined
-          ? String(body.pricingMode).trim().toUpperCase() === 'REQUEST'
-            ? 'REQUEST'
-            : 'FIXED'
-          : undefined;
       const nextCatalogType =
         body.catalogType !== undefined
           ? String(body.catalogType).trim().toUpperCase() === 'FIXED'
             ? 'FIXED'
             : 'NORMAL'
-          : undefined;
+          : existingProd.catalogType === 'FIXED'
+            ? 'FIXED'
+            : 'NORMAL';
+      const isFixedCatalog = nextCatalogType === 'FIXED';
 
-      const nextDealModel =
-        body.dealModel === 'COMMISSION' || body.dealModel === 'MARGIN'
+      const nextPricingMode = isFixedCatalog
+        ? 'REQUEST'
+        : body.pricingMode !== undefined
+          ? String(body.pricingMode).trim().toUpperCase() === 'REQUEST'
+            ? 'REQUEST'
+            : 'FIXED'
+          : existingProd.pricingMode === 'REQUEST'
+            ? 'REQUEST'
+            : 'FIXED';
+      const isRequestOnly = nextPricingMode === 'REQUEST' || isFixedCatalog;
+
+      const nextDealModel = isFixedCatalog
+        ? 'COMMISSION'
+        : body.dealModel === 'COMMISSION' || body.dealModel === 'MARGIN'
           ? body.dealModel
           : body.adminEarningType === 'COMMISSION' ||
               body.adminEarningType === 'MARGIN'
@@ -789,20 +851,18 @@ router.put(
           sourcePlatform: body.sourcePlatform,
           sourceUrl: body.sourceUrl?.trim(),
           available,
-          ...(nextPricingMode ? { pricingMode: nextPricingMode } : {}),
-          ...(nextCatalogType ? { catalogType: nextCatalogType } : {}),
-          actualPrice:
-            body.actualPrice !== undefined
+          pricingMode: nextPricingMode,
+          catalogType: nextCatalogType,
+          actualPrice: isRequestOnly
+            ? 0
+            : body.actualPrice !== undefined
               ? Math.max(0, Number(body.actualPrice) || 0)
-              : nextPricingMode === 'REQUEST'
-                ? 0
-                : undefined,
-          offerPrice:
-            body.offerPrice !== undefined
+              : undefined,
+          offerPrice: isRequestOnly
+            ? 0
+            : body.offerPrice !== undefined
               ? Math.max(0, Number(body.offerPrice) || 0)
-              : nextPricingMode === 'REQUEST'
-                ? 0
-                : undefined,
+              : undefined,
           status,
           ...(typeof body.isVisible === 'boolean'
             ? { isVisible: body.isVisible }
@@ -810,30 +870,48 @@ router.put(
           ...(body.dealEndsAt !== undefined
             ? { dealEndsAt: parseDealEndsAt(body.dealEndsAt) }
             : {}),
-          brandId: body.brandId,
+          ...(isFixedCatalog
+            ? { brandId: body.brandId?.trim() || null }
+            : body.brandId !== undefined
+              ? { brandId: body.brandId?.trim() || null }
+              : {}),
           dealType: body.dealType,
           ...(nextDealCategory ? { dealCategory: nextDealCategory } : {}),
           ...(typeof body.category === 'string' && body.category.trim().length > 0
             ? { category: body.category.trim() }
             : {}),
-          reviewInstructions: body.reviewInstructions?.trim(),
+          reviewInstructions:
+            body.reviewInstructions !== undefined
+              ? body.reviewInstructions.trim() ||
+                existingProd.reviewInstructions ||
+                'Submit a 5-star review or rating as instructed.'
+              : undefined,
           ...(nextDealModel
             ? { dealModel: nextDealModel, adminEarningType: nextDealModel }
             : {}),
-          ...(body.sellerCommission !== undefined
-            ? { sellerCommission: Math.max(0, Number(body.sellerCommission) || 0) }
-            : {}),
-          ...(body.sellerDealAmount !== undefined
-            ? { sellerDealAmount: Math.max(0, Number(body.sellerDealAmount) || 0) }
-            : {}),
-          ...(nextDealModel === 'MARGIN' || nextPricingMode === 'REQUEST'
-            ? { dealFee: 0 }
-            : body.dealFee !== undefined
-              ? { dealFee: Math.max(0, Number(body.dealFee) || 0) }
-              : {}),
-          ...(body.adminProfit !== undefined
-            ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
-            : {}),
+          ...(isRequestOnly
+            ? {
+                sellerCommission: 0,
+                sellerDealAmount: 0,
+                dealFee: 0,
+                adminProfit: 0,
+              }
+            : {
+                ...(body.sellerCommission !== undefined
+                  ? { sellerCommission: Math.max(0, Number(body.sellerCommission) || 0) }
+                  : {}),
+                ...(body.sellerDealAmount !== undefined
+                  ? { sellerDealAmount: Math.max(0, Number(body.sellerDealAmount) || 0) }
+                  : {}),
+                ...(nextDealModel === 'MARGIN'
+                  ? { dealFee: 0 }
+                  : body.dealFee !== undefined
+                    ? { dealFee: Math.max(0, Number(body.dealFee) || 0) }
+                    : {}),
+                ...(body.adminProfit !== undefined
+                  ? { adminProfit: Math.max(0, Number(body.adminProfit) || 0) }
+                  : {}),
+              }),
         },
       });
 

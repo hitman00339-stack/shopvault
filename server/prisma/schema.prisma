@@ -60,8 +60,8 @@ model Product {
   status             String   @default("active")
   isVisible          Boolean  @default(true)
   dealEndsAt         DateTime?
-  brandId            String
-  brand              Brand    @relation(fields: [brandId], references: [id])
+  brandId            String?
+  brand              Brand?   @relation(fields: [brandId], references: [id], onDelete: SetNull)
   dealType            String   @default("review")
   dealCategory        String   @default("STANDARD")
   category            String   @default("Electronics")
