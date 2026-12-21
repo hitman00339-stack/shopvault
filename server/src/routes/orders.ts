@@ -12,7 +12,10 @@ import {
   sendOverdueReviewReminderEmail,
 } from '../utils/mailer';
 import { uploadImageToSupabase } from '../utils/supabaseStorage';
-import { resolveProductImageUrl } from '../utils/productImage';
+import {
+  resolveAbsoluteAssetUrl,
+  resolveProductImageUrl,
+} from '../utils/productImage';
 import {
   isWithinEveningCallWindowIST,
   notifyAdminForExchangeOrder,
@@ -287,14 +290,21 @@ function sanitizeProductRelation(
   return sanitized;
 }
 
-function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
+function serializeOrder(
+  o: OrderRecordWithUser,
+  includeAdminFields = false,
+  req?: Pick<Request, 'headers' | 'protocol' | 'get'>,
+) {
   const rawProduct = o.product as SerializableProductRecord | null | undefined;
   const resolvedProductImage =
     rawProduct?.id
-      ? resolveProductImageUrl(
-          rawProduct.id,
-          rawProduct.imageUrl,
-          rawProduct.updatedAt,
+      ? resolveAbsoluteAssetUrl(
+          resolveProductImageUrl(
+            rawProduct.id,
+            rawProduct.imageUrl,
+            rawProduct.updatedAt,
+          ),
+          req,
         )
       : null;
   const sanitizedProduct = sanitizeProductRelation(
@@ -373,7 +383,7 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
         ? (o.submittedDealType as 'REVIEW' | 'RATING')
         : undefined,
     mediatorName: o.mediatorName,
-    screenshotUrl: o.screenshotUrl,
+    screenshotUrl: resolveAbsoluteAssetUrl(o.screenshotUrl, req),
     status: o.status as 'pending' | 'approved' | 'rejected',
     mediatorVerification: {
       status: o.verificationStatus as 'pending' | 'verified' | 'rejected',
@@ -406,7 +416,9 @@ function serializeOrder(o: OrderRecordWithUser, includeAdminFields = false) {
       | 'REJECTED',
     amountReceived: o.amountReceived,
     reviewLink: o.reviewLink ?? undefined,
-    finalReviewScreenshotUrl: o.finalReviewScreenshotUrl ?? undefined,
+    finalReviewScreenshotUrl: o.finalReviewScreenshotUrl
+      ? resolveAbsoluteAssetUrl(o.finalReviewScreenshotUrl, req)
+      : undefined,
     reviewSubmittedAt: o.reviewSubmittedAt
       ? o.reviewSubmittedAt.toISOString()
       : undefined,
@@ -1094,7 +1106,7 @@ interface PublicSharedLedgerRow {
   quantity?: number;
   unitPrice?: number;
   dealType: string;
-  submittedDealType?: string;
+  submittedDealType: 'REVIEW' | 'RATING' | null;
   productId: string;
   productName: string;
   productImageUrl: string;
@@ -1102,11 +1114,13 @@ interface PublicSharedLedgerRow {
   brandName: string;
   customerName: string;
   reviewerName: string;
+  reviewerProfileName: string;
   createdByRole: string;
   mediatorName: string;
   screenshotUrl: string;
-  finalReviewScreenshotUrl?: string;
-  reviewLink?: string;
+  finalReviewScreenshotUrl: string | null;
+  reviewLink: string | null;
+  reviewSubmittedAt: string | null;
   status: string;
   verificationStatus: string;
   verifiedAt?: string;
@@ -1114,6 +1128,14 @@ interface PublicSharedLedgerRow {
   reviewApprovalStatus: string;
   payoutStatus: string;
   refundStatus: string;
+}
+
+function normalizeSubmittedDealType(raw: unknown): 'REVIEW' | 'RATING' | null {
+  if (typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'REVIEW') return 'REVIEW';
+  if (upper === 'RATING') return 'RATING';
+  return null;
 }
 
 function derivePublicDealStatus(order: {
@@ -1140,7 +1162,10 @@ function derivePublicDealStatus(order: {
   return 'Pending';
 }
 
-function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
+function sanitizeSnapshotOrderRow(
+  raw: unknown,
+  req?: Pick<Request, 'headers' | 'protocol' | 'get'>,
+): PublicSharedLedgerRow | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const id = typeof r.id === 'string' ? r.id : '';
@@ -1156,6 +1181,27 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
         : 'Product Unavailable';
   const rawBrandName =
     typeof r.brandName === 'string' ? r.brandName.trim() : '';
+  const resolvedReviewer =
+    typeof r.reviewerProfileName === 'string' && r.reviewerProfileName.trim()
+      ? r.reviewerProfileName.trim()
+      : typeof r.reviewerName === 'string' && r.reviewerName.trim()
+        ? r.reviewerName.trim()
+        : typeof r.customerName === 'string' && r.customerName.trim()
+          ? r.customerName.trim()
+          : 'Member';
+  const resolvedReviewShot =
+    typeof r.finalReviewScreenshotUrl === 'string' &&
+    r.finalReviewScreenshotUrl.trim()
+      ? resolveAbsoluteAssetUrl(r.finalReviewScreenshotUrl, req)
+      : null;
+  const resolvedReviewLink =
+    typeof r.reviewLink === 'string' && r.reviewLink.trim()
+      ? r.reviewLink.trim()
+      : null;
+  const resolvedReviewSubmittedAt =
+    typeof r.reviewSubmittedAt === 'string' && r.reviewSubmittedAt.trim()
+      ? r.reviewSubmittedAt.trim()
+      : null;
 
   return {
     id,
@@ -1168,34 +1214,31 @@ function sanitizeSnapshotOrderRow(raw: unknown): PublicSharedLedgerRow | null {
     ...(typeof r.quantity === 'number' ? { quantity: r.quantity } : {}),
     ...(typeof r.unitPrice === 'number' ? { unitPrice: r.unitPrice } : {}),
     dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
-    ...(r.submittedDealType === 'REVIEW' || r.submittedDealType === 'RATING'
-      ? { submittedDealType: r.submittedDealType }
-      : {}),
+    submittedDealType: normalizeSubmittedDealType(r.submittedDealType),
     productId: rawProductId,
     productName: safeProductName,
-    productImageUrl:
+    productImageUrl: resolveAbsoluteAssetUrl(
       typeof r.productImageUrl === 'string' ? r.productImageUrl : '',
+      req,
+    ),
     sourcePlatform:
       typeof r.sourcePlatform === 'string' ? r.sourcePlatform : 'amazon',
     brandName: rawBrandName || '—',
     customerName:
       typeof r.customerName === 'string' ? r.customerName : 'Member',
-    reviewerName:
-      typeof r.reviewerName === 'string'
-        ? r.reviewerName
-        : typeof r.customerName === 'string'
-          ? r.customerName
-          : 'Member',
+    reviewerName: resolvedReviewer,
+    reviewerProfileName: resolvedReviewer,
     createdByRole:
       typeof r.createdByRole === 'string' ? r.createdByRole : 'user',
     mediatorName:
       typeof r.mediatorName === 'string' ? r.mediatorName : 'Direct',
-    screenshotUrl:
+    screenshotUrl: resolveAbsoluteAssetUrl(
       typeof r.screenshotUrl === 'string' ? r.screenshotUrl : '',
-    ...(typeof r.finalReviewScreenshotUrl === 'string'
-      ? { finalReviewScreenshotUrl: r.finalReviewScreenshotUrl }
-      : {}),
-    ...(typeof r.reviewLink === 'string' ? { reviewLink: r.reviewLink } : {}),
+      req,
+    ),
+    finalReviewScreenshotUrl: resolvedReviewShot,
+    reviewLink: resolvedReviewLink,
+    reviewSubmittedAt: resolvedReviewSubmittedAt,
     status: typeof r.status === 'string' ? r.status : 'pending',
     verificationStatus:
       typeof r.verificationStatus === 'string'
@@ -1278,7 +1321,10 @@ async function resolveSharedFilterMeta(rawFilters: SharedLedgerFilters) {
   };
 }
 
-async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
+async function buildSharedLedgerSnapshot(
+  rawFilters: SharedLedgerFilters,
+  req?: Pick<Request, 'headers' | 'protocol' | 'get'>,
+) {
   const meta = await resolveSharedFilterMeta(rawFilters);
   const gte = parseSubmittedBoundaryDate(meta.submittedStartDate, 'start');
   const lte = parseSubmittedBoundaryDate(meta.submittedEndDate, 'end');
@@ -1379,53 +1425,63 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
     return true;
   });
 
-  const rows: PublicSharedLedgerRow[] = filtered.map((o) => ({
-    id: o.id,
-    orderId: o.orderId || o.id.slice(-6),
-    orderDate: o.orderDate,
-    orderAmount: o.orderAmount,
-    submittedAt: o.submittedAt.toISOString(),
-    createdAt: o.createdAt.toISOString(),
-    dealType: o.dealType,
-    ...(o.submittedDealType ? { submittedDealType: o.submittedDealType } : {}),
-    productId: o.productId,
-    productName:
-      o.product?.name?.trim() ||
-      (o.productId
-        ? `Product Unavailable (#${o.productId})`
-        : 'Product Unavailable'),
-    productImageUrl: resolveProductImageUrl(
-      o.product?.id ?? o.productId,
-      o.product?.imageUrl,
-      o.product?.updatedAt,
-    ),
-    sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
-    brandName: o.product?.brand?.name?.trim() || '—',
-    customerName:
-      o.forUserName ||
-      o.reviewerProfileName ||
-      o.user?.name ||
-      'Member',
-    reviewerName:
+  const rows: PublicSharedLedgerRow[] = filtered.map((o) => {
+    const reviewerLabel =
       o.reviewerProfileName ||
       o.forUserName ||
       o.user?.name ||
-      'Member',
-    createdByRole: o.createdByRole || 'user',
-    mediatorName: o.mediatorName || 'Direct',
-    screenshotUrl: o.screenshotUrl,
-    ...(o.finalReviewScreenshotUrl
-      ? { finalReviewScreenshotUrl: o.finalReviewScreenshotUrl }
-      : {}),
-    ...(o.reviewLink ? { reviewLink: o.reviewLink } : {}),
-    status: o.status,
-    verificationStatus: o.verificationStatus,
-    ...(o.verifiedAt ? { verifiedAt: o.verifiedAt.toISOString() } : {}),
-    adminVerificationStatus: o.adminVerificationStatus,
-    reviewApprovalStatus: o.reviewApprovalStatus,
-    payoutStatus: o.payoutStatus,
-    refundStatus: o.refundStatus,
-  }));
+      'Member';
+    return {
+      id: o.id,
+      orderId: o.orderId || o.id.slice(-6),
+      orderDate: o.orderDate,
+      orderAmount: o.orderAmount,
+      submittedAt: o.submittedAt.toISOString(),
+      createdAt: o.createdAt.toISOString(),
+      dealType: o.dealType,
+      submittedDealType: normalizeSubmittedDealType(o.submittedDealType),
+      productId: o.productId,
+      productName:
+        o.product?.name?.trim() ||
+        (o.productId
+          ? `Product Unavailable (#${o.productId})`
+          : 'Product Unavailable'),
+      productImageUrl: resolveAbsoluteAssetUrl(
+        resolveProductImageUrl(
+          o.product?.id ?? o.productId,
+          o.product?.imageUrl,
+          o.product?.updatedAt,
+        ),
+        req,
+      ),
+      sourcePlatform: o.product?.sourcePlatform ?? 'amazon',
+      brandName: o.product?.brand?.name?.trim() || '—',
+      customerName:
+        o.forUserName ||
+        o.reviewerProfileName ||
+        o.user?.name ||
+        'Member',
+      reviewerName: reviewerLabel,
+      reviewerProfileName: reviewerLabel,
+      createdByRole: o.createdByRole || 'user',
+      mediatorName: o.mediatorName || 'Direct',
+      screenshotUrl: resolveAbsoluteAssetUrl(o.screenshotUrl, req),
+      finalReviewScreenshotUrl: o.finalReviewScreenshotUrl
+        ? resolveAbsoluteAssetUrl(o.finalReviewScreenshotUrl, req)
+        : null,
+      reviewLink: o.reviewLink?.trim() || null,
+      reviewSubmittedAt: o.reviewSubmittedAt
+        ? o.reviewSubmittedAt.toISOString()
+        : null,
+      status: o.status,
+      verificationStatus: o.verificationStatus,
+      ...(o.verifiedAt ? { verifiedAt: o.verifiedAt.toISOString() } : {}),
+      adminVerificationStatus: o.adminVerificationStatus,
+      reviewApprovalStatus: o.reviewApprovalStatus,
+      payoutStatus: o.payoutStatus,
+      refundStatus: o.refundStatus,
+    };
+  });
 
   if (meta.includeDirectOrders && !meta.brandId && !meta.completedOnly) {
     const directCandidates = await prisma.directOrder.findMany({
@@ -1486,23 +1542,31 @@ async function buildSharedLedgerSnapshot(rawFilters: SharedLedgerFilters) {
         quantity: d.quantity,
         unitPrice: d.unitPrice,
         dealType: 'direct',
+        submittedDealType: null,
         productId: d.productId,
         productName: d.product?.name ?? 'Fixed Catalog Product',
-        productImageUrl: resolveProductImageUrl(
-          d.product?.id ?? d.productId,
-          d.product?.imageUrl,
-          d.product?.updatedAt,
+        productImageUrl: resolveAbsoluteAssetUrl(
+          resolveProductImageUrl(
+            d.product?.id ?? d.productId,
+            d.product?.imageUrl,
+            d.product?.updatedAt,
+          ),
+          req,
         ),
         sourcePlatform: '',
         brandName: '—',
         customerName: d.customerName,
         reviewerName: d.customerName,
+        reviewerProfileName: d.customerName,
         createdByRole: d.orderedByRole || 'guest',
         mediatorName:
           d.orderedByRole === 'mediator' && d.user?.name
             ? d.user.name
             : 'Direct Store',
         screenshotUrl: '',
+        finalReviewScreenshotUrl: null,
+        reviewLink: null,
+        reviewSubmittedAt: null,
         status: d.status,
         verificationStatus: 'verified',
         adminVerificationStatus: 'VERIFIED',
@@ -1539,7 +1603,7 @@ router.post(
         query: String(body.query ?? '').trim(),
       };
 
-      const { meta, rows } = await buildSharedLedgerSnapshot(filters);
+      const { meta, rows } = await buildSharedLedgerSnapshot(filters, req);
       const storedFilters: SharedLedgerFilters = {
         ...filters,
         mediatorName: meta.resolvedMediatorName || filters.mediatorName,
@@ -1639,14 +1703,14 @@ export async function handleGetSharedLedger(
     if (Array.isArray(shared.snapshotData)) {
       const meta = await resolveSharedFilterMeta(rawFilters);
       const snapshotOrders = shared.snapshotData
-        .map(sanitizeSnapshotOrderRow)
+        .map((row) => sanitizeSnapshotOrderRow(row, req))
         .filter((row): row is PublicSharedLedgerRow => Boolean(row));
 
       res.json(buildSharedLedgerPayload(shared, meta, snapshotOrders, true));
       return;
     }
 
-    const { meta, rows } = await buildSharedLedgerSnapshot(rawFilters);
+    const { meta, rows } = await buildSharedLedgerSnapshot(rawFilters, req);
     res.json(buildSharedLedgerPayload(shared, meta, rows, false));
   } catch (err) {
     console.error('Get shared ledger error:', err);
@@ -2312,7 +2376,7 @@ async function handleGetAdminOrders(
       return true;
     });
 
-    res.json(filtered.map((o) => serializeOrder(o, true)));
+    res.json(filtered.map((o) => serializeOrder(o, true, req)));
   } catch (err) {
     console.error('Get all orders error:', err);
     res.status(500).json({ error: 'Failed to fetch orders.' });

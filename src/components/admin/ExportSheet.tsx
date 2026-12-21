@@ -12,6 +12,7 @@ import {
   fetchMediators,
   fetchProducts,
 } from '../../lib/api';
+import { resolveAssetUrl } from '../../lib/apiClient';
 import {
   calculateOrderFinances,
   resolveOrderDisplayProduct,
@@ -28,6 +29,23 @@ type PayoutFilter = 'All' | 'PAID' | 'UNPAID';
 function escapeCsvCell(value: string): string {
   const escaped = value.replace(/"/g, '""');
   return `"${escaped}"`;
+}
+
+function toAbsoluteCsvUrl(raw?: string | null): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  const resolved = resolveAssetUrl(trimmed);
+  if (/^https?:\/\//i.test(resolved)) return resolved;
+  if (resolved.startsWith('/') && typeof window !== 'undefined') {
+    return `${window.location.origin}${resolved}`;
+  }
+  return resolved;
+}
+
+function getSubmittedTypeLabel(order: OrderSubmission): string {
+  if (order.submittedDealType === 'RATING') return 'Rating';
+  if (order.submittedDealType === 'REVIEW') return 'Review';
+  return order.dealType === 'rating' ? 'Rating' : 'Review';
 }
 
 export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
@@ -208,7 +226,10 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       'Product Name',
       'Reviewer Name',
       'Commission',
+      'Submitted Type',
       'Review Link',
+      'Review Screenshot URL',
+      'Order Screenshot URL',
       'Seller Payment Status',
     ];
     const lines = [
@@ -221,7 +242,10 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
           productName,
           order.forUserName || order.reviewerProfileName || 'Shopper',
           String(adminCommission),
+          getSubmittedTypeLabel(order),
           order.reviewLink || '',
+          toAbsoluteCsvUrl(order.finalReviewScreenshotUrl),
+          toAbsoluteCsvUrl(order.screenshotUrl),
           sellerStatus,
         ]
           .map(escapeCsvCell)
@@ -235,7 +259,10 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
           `${d.productName} (Qty ${d.quantity})`,
           d.customerName,
           '0',
+          'Direct',
           'Direct Store Order',
+          '',
+          '',
           d.status,
         ]
           .map(escapeCsvCell)

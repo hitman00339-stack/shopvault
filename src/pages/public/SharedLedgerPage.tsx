@@ -18,20 +18,47 @@ import {
 import { useTheme } from '../../lib/theme';
 import { formatINR, formatSubmittedAt } from '../../lib/utils';
 
+function isSafeHttpUrl(raw?: string | null): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/.+/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function getSubmittedTypeLabel(
+  row: Pick<SharedLedgerOrderRow, 'submittedDealType' | 'dealType'>,
+): 'Review' | 'Rating' | null {
+  if (row.submittedDealType === 'RATING') return 'Rating';
+  if (row.submittedDealType === 'REVIEW') return 'Review';
+  if (row.dealType === 'rating') return 'Rating';
+  if (row.dealType === 'review') return 'Review';
+  return null;
+}
+
 function toEscrowInput(row: SharedLedgerOrderRow): OrderSubmission {
   return {
     id: row.id,
     productId: row.productId,
     userId: '',
     submittedAt: row.submittedAt,
+    createdAt: row.createdAt || row.submittedAt,
     deadline: row.submittedAt,
     orderId: row.orderId,
     userEmail: '',
-    reviewerProfileName: row.reviewerName || row.customerName,
+    reviewerProfileName: row.reviewerProfileName || row.reviewerName || row.customerName,
     whatsappNumber: '',
     orderDate: row.orderDate,
     orderAmount: row.orderAmount,
     dealType: row.dealType === 'rating' ? 'rating' : 'review',
+    submittedDealType:
+      row.submittedDealType === 'REVIEW' || row.submittedDealType === 'RATING'
+        ? row.submittedDealType
+        : undefined,
     mediatorName: row.mediatorName,
     screenshotUrl: row.screenshotUrl,
     status:
@@ -65,8 +92,9 @@ function toEscrowInput(row: SharedLedgerOrderRow): OrderSubmission {
         ? row.refundStatus
         : 'NONE',
     amountReceived: false,
-    reviewLink: row.reviewLink,
-    finalReviewScreenshotUrl: row.finalReviewScreenshotUrl,
+    reviewLink: row.reviewLink ?? undefined,
+    finalReviewScreenshotUrl: row.finalReviewScreenshotUrl ?? undefined,
+    reviewSubmittedAt: row.reviewSubmittedAt ?? undefined,
     reviewApprovalStatus:
       row.reviewApprovalStatus === 'PENDING' ||
       row.reviewApprovalStatus === 'APPROVED' ||
@@ -254,6 +282,15 @@ export function SharedLedgerPage() {
                       Status
                     </th>
                     <th scope="col" className="text-left whitespace-nowrap">
+                      Submitted Type
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Review Link
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
+                      Review Screenshot
+                    </th>
+                    <th scope="col" className="text-left whitespace-nowrap">
                       Order Proof
                     </th>
                   </tr>
@@ -280,7 +317,24 @@ export function SharedLedgerPage() {
                           : row.status === 'CANCELLED'
                             ? 'Direct · Cancelled'
                             : 'Direct · Placed';
-                    const reviewerName = row.reviewerName || row.customerName;
+                    const reviewerName =
+                      row.reviewerProfileName ||
+                      row.reviewerName ||
+                      row.customerName;
+                    const submittedTypeLabel = isDirect
+                      ? null
+                      : getSubmittedTypeLabel(row);
+                    const safeReviewLink = isSafeHttpUrl(row.reviewLink)
+                      ? row.reviewLink.trim()
+                      : null;
+                    const safeReviewScreenshot = isSafeHttpUrl(
+                      row.finalReviewScreenshotUrl,
+                    )
+                      ? row.finalReviewScreenshotUrl.trim()
+                      : null;
+                    const safeOrderScreenshot = isSafeHttpUrl(row.screenshotUrl)
+                      ? row.screenshotUrl.trim()
+                      : null;
                     const roleLabel =
                       row.createdByRole === 'mediator'
                         ? 'Mediator'
@@ -374,17 +428,81 @@ export function SharedLedgerPage() {
 
                         <td className="text-left whitespace-nowrap">
                           {isDirect ? (
-                            <Chip tone="purple">Direct Store</Chip>
-                          ) : row.screenshotUrl ? (
+                            <span className="sv-micro text-ink-tertiary">—</span>
+                          ) : submittedTypeLabel ? (
+                            <Chip
+                              tone={
+                                submittedTypeLabel === 'Rating'
+                                  ? 'blue'
+                                  : 'purple'
+                              }
+                            >
+                              {submittedTypeLabel}
+                            </Chip>
+                          ) : (
+                            <span className="sv-micro text-ink-tertiary">—</span>
+                          )}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap text-xs sm:text-sm">
+                          {!isDirect && safeReviewLink ? (
                             <a
-                              href={row.screenshotUrl}
+                              href={safeReviewLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sv-label font-medium text-accent inline-flex items-center gap-1 whitespace-nowrap"
+                              aria-label={`Open review link for #${row.orderId}`}
+                            >
+                              <span>Open Link</span>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            </a>
+                          ) : (
+                            <span className="sv-micro text-ink-tertiary">—</span>
+                          )}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap">
+                          {!isDirect && safeReviewScreenshot ? (
+                            <a
+                              href={safeReviewScreenshot}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sv-proof-thumb-link whitespace-nowrap"
+                              aria-label={`View review screenshot for #${row.orderId}`}
+                            >
+                              <img
+                                src={safeReviewScreenshot}
+                                alt={`Order #${row.orderId} review screenshot`}
+                                loading="lazy"
+                                decoding="async"
+                              />
+                              <span>View</span>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            </a>
+                          ) : (
+                            <span className="sv-micro text-ink-tertiary">—</span>
+                          )}
+                        </td>
+
+                        <td className="text-left whitespace-nowrap">
+                          {isDirect ? (
+                            <Chip tone="purple">Direct Store</Chip>
+                          ) : safeOrderScreenshot ? (
+                            <a
+                              href={safeOrderScreenshot}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="sv-proof-thumb-link whitespace-nowrap"
                               aria-label={`View order proof for #${row.orderId}`}
                             >
                               <img
-                                src={row.screenshotUrl}
+                                src={safeOrderScreenshot}
                                 alt={`Order #${row.orderId} proof`}
                                 loading="lazy"
                                 decoding="async"
@@ -396,7 +514,7 @@ export function SharedLedgerPage() {
                               />
                             </a>
                           ) : (
-                            <Chip tone="neutral">No proof</Chip>
+                            <span className="sv-micro text-ink-tertiary">—</span>
                           )}
                         </td>
                       </tr>

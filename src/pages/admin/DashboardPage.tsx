@@ -75,6 +75,7 @@ import {
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
+import { resolveAssetUrl } from '../../lib/apiClient';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -826,6 +827,17 @@ export function DashboardPage() {
     },
   });
 
+  const toAbsoluteExportUrl = (raw?: string | null): string => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed) return '';
+    const resolved = resolveAssetUrl(trimmed);
+    if (/^https?:\/\//i.test(resolved)) return resolved;
+    if (resolved.startsWith('/') && typeof window !== 'undefined') {
+      return `${window.location.origin}${resolved}`;
+    }
+    return resolved;
+  };
+
   const handleExportAllDoneCsv = () => {
     if (allDoneOrders.length === 0) {
       setToastTone('danger');
@@ -833,15 +845,17 @@ export function DashboardPage() {
       return;
     }
     const headers = [
-      'Product',
-      'Brand',
-      'Order No',
       'Order Date',
       'Submitted At',
+      'Order Number',
+      'Product Name',
+      'Brand',
       'Reviewer Name',
-      'Submitted Type',
+      'Submitted Type (Review/Rating)',
       'Review Link',
-      'Amount',
+      'Review Screenshot URL',
+      'Order Screenshot URL',
+      'Order Amount',
       'Mediator',
       'Status',
     ];
@@ -854,17 +868,27 @@ export function DashboardPage() {
         prod,
         brandObj,
       );
+      const typeLabel = getSubmittedDealTypeLabel(order);
+      const reviewLink = isSafeHttpUrl(order.reviewLink)
+        ? order.reviewLink.trim()
+        : '';
+      const reviewScreenshotUrl = toAbsoluteExportUrl(
+        order.finalReviewScreenshotUrl,
+      );
+      const orderScreenshotUrl = toAbsoluteExportUrl(order.screenshotUrl);
       return [
-        escapeCsvCell(productName),
-        escapeCsvCell(brandName),
-        escapeCsvCell(order.orderId || order.id.slice(-6)),
         escapeCsvCell(order.orderDate || '—'),
         escapeCsvCell(formatSubmittedAt(order.createdAt || order.submittedAt)),
+        escapeCsvCell(order.orderId || order.id.slice(-6)),
+        escapeCsvCell(productName),
+        escapeCsvCell(brandName),
         escapeCsvCell(
           order.reviewerProfileName || order.forUserName || 'Member',
         ),
-        escapeCsvCell(getSubmittedDealTypeLabel(order)),
-        escapeCsvCell(order.reviewLink || '—'),
+        escapeCsvCell(typeLabel),
+        escapeCsvCell(reviewLink),
+        escapeCsvCell(reviewScreenshotUrl),
+        escapeCsvCell(orderScreenshotUrl),
         escapeCsvCell(order.orderAmount),
         escapeCsvCell(order.mediatorName || 'Direct'),
         escapeCsvCell('All Done'),
