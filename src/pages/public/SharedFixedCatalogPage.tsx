@@ -8,6 +8,7 @@ import {
   Layers,
   Lock,
   Moon,
+  Send,
   Share2,
   Sun,
 } from 'lucide-react';
@@ -33,11 +34,17 @@ import {
 import type { DirectOrder, PriceRequest } from '../../data/products';
 import {
   createPriceRequest,
+  fetchFixedCatalogSettings,
   fetchMyPriceRequests,
   fetchSharedFixedCatalog,
   loadSession,
   type PublicFixedCatalogItem,
 } from '../../lib/api';
+import {
+  DEFAULT_TELEGRAM_CHANNEL_URL,
+  loadCachedTelegramUrl,
+  sanitizeExternalUrl,
+} from '../../lib/constants';
 import { getAuthToken } from '../../lib/apiClient';
 import { useCategories } from '../../hooks/useCategories';
 import { queryKeys } from '../../lib/queryClient';
@@ -97,6 +104,19 @@ export function SharedFixedCatalogPage() {
     queryFn: () => fetchMyPriceRequests({ take: 100 }),
     enabled: isLoggedIn,
   });
+
+  const { data: catalogSettings } = useQuery({
+    queryKey: queryKeys.fixedCatalogSettings,
+    queryFn: fetchFixedCatalogSettings,
+    staleTime: 10 * 60 * 1000,
+    enabled: !catalog?.telegramChannelUrl,
+  });
+
+  const telegramChannelUrl =
+    sanitizeExternalUrl(catalog?.telegramChannelUrl) ??
+    sanitizeExternalUrl(catalogSettings?.telegramChannelUrl) ??
+    loadCachedTelegramUrl() ??
+    DEFAULT_TELEGRAM_CHANNEL_URL;
 
   const requestByProductId = useMemo(
     () => new Map(myRequests.map((r) => [r.productId, r])),
@@ -188,17 +208,28 @@ export function SharedFixedCatalogPage() {
     if (downloadingPdf || !catalog || catalog.products.length === 0) return;
     setDownloadingPdf(true);
     try {
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1');
+      const liveSharedUrl = isLocal
+        ? window.location.href
+        : `https://shopvault-two.vercel.app/shared/fixed-catalog/${encodeURIComponent(shareId)}`;
       const { downloadFixedCatalogPdf } = await import(
         '../../lib/fixedCatalogPdf'
       );
-      const filename = await downloadFixedCatalogPdf({
+      const result = await downloadFixedCatalogPdf({
         title: catalog.title,
         generatedAt: catalog.createdAt,
         products: catalog.products,
         isShared: true,
+        telegramUrl: telegramChannelUrl,
+        sharedCatalogUrl: liveSharedUrl,
       });
       setToastTone('success');
-      setToast(`Downloaded ${filename}.`);
+      setToast(
+        `Downloaded ${result.filename} (${result.pageCount} pages, ${result.linkCount} links).`,
+      );
     } catch (err) {
       setToastTone('danger');
       setToast(
@@ -244,6 +275,16 @@ export function SharedFixedCatalogPage() {
                 <Moon className="w-5 h-5" aria-hidden="true" />
               )}
             </button>
+
+            <a
+              href={telegramChannelUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sv-btn sv-btn--secondary sv-btn--sm no-underline hidden sm:inline-flex items-center gap-1.5"
+            >
+              <Send className="w-4 h-4 text-info" aria-hidden="true" />
+              <span>Telegram</span>
+            </a>
 
             <Button
               type="button"
@@ -302,6 +343,17 @@ export function SharedFixedCatalogPage() {
           <p className="sv-body text-ink-secondary m-0">
             Order directly on ShopVault with transparent prices and instant checkout. Tap any product for details.
           </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <a
+              href={telegramChannelUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-2"
+            >
+              <Send className="w-4 h-4 text-info" aria-hidden="true" />
+              <span>Join Telegram Channel</span>
+            </a>
+          </div>
         </section>
 
         {categories.length > 1 && (
@@ -436,10 +488,19 @@ export function SharedFixedCatalogPage() {
       </main>
 
       <footer className="relative z-10 border-t border-line py-4 px-4 sm:px-6 md:px-10">
-        <div className="max-w-7xl mx-auto">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <p className="sv-micro text-ink-secondary m-0">
             ShopVault Fixed Catalog — direct website checkout with transparent pricing and live availability.
           </p>
+          <a
+            href={telegramChannelUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="sv-micro font-semibold text-accent inline-flex items-center gap-1.5 no-underline shrink-0"
+          >
+            <Send className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Join Telegram Channel</span>
+          </a>
         </div>
       </footer>
 

@@ -24,6 +24,12 @@ import {
 } from './apiClient';
 
 import { formatINR } from './utils';
+import {
+  DEFAULT_TELEGRAM_CHANNEL_URL,
+  loadCachedTelegramUrl,
+  sanitizeExternalUrl,
+  saveCachedTelegramUrl,
+} from './constants';
 import { queryClient, queryKeys } from './queryClient';
 export { formatINR };
 
@@ -1067,14 +1073,57 @@ export interface PublicFixedCatalogItem {
   offerPrice: number | null;
   available: number;
   status: string;
+  sourceUrl?: string;
 }
 
 export interface PublicFixedCatalogResponse {
   shareId: string;
   title: string;
   createdAt: string;
+  telegramChannelUrl?: string;
   totalCount: number;
   products: PublicFixedCatalogItem[];
+}
+
+export interface FixedCatalogSettings {
+  telegramChannelUrl: string;
+  updatedAt?: string;
+}
+
+export async function fetchFixedCatalogSettings(): Promise<FixedCatalogSettings> {
+  try {
+    const res = await apiClient<FixedCatalogSettings>(
+      '/api/fixed-catalog/settings',
+    );
+    const safeUrl =
+      sanitizeExternalUrl(res?.telegramChannelUrl) ??
+      DEFAULT_TELEGRAM_CHANNEL_URL;
+    saveCachedTelegramUrl(safeUrl);
+    return { telegramChannelUrl: safeUrl, updatedAt: res?.updatedAt };
+  } catch {
+    return { telegramChannelUrl: loadCachedTelegramUrl() };
+  }
+}
+
+export async function updateFixedCatalogSettings(payload: {
+  telegramChannelUrl: string;
+}): Promise<FixedCatalogSettings> {
+  const res = await apiClient<FixedCatalogSettings>(
+    '/api/admin/fixed-catalog/settings',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+  const safeUrl =
+    sanitizeExternalUrl(res?.telegramChannelUrl) ??
+    DEFAULT_TELEGRAM_CHANNEL_URL;
+  saveCachedTelegramUrl(safeUrl);
+  void queryClient.invalidateQueries({
+    queryKey: queryKeys.fixedCatalogSettings,
+  });
+  void queryClient.invalidateQueries({ queryKey: ['public', 'fixed-catalog'] });
+  return { telegramChannelUrl: safeUrl, updatedAt: res?.updatedAt };
 }
 
 export interface AdminFixedCatalogProduct extends Product {
@@ -1160,6 +1209,7 @@ export async function fetchAdminFixedCatalogPdfData(params?: {
 }): Promise<{
   title: string;
   generatedAt: string;
+  telegramChannelUrl?: string;
   totalCount: number;
   products: PublicFixedCatalogItem[];
 }> {
@@ -1169,6 +1219,7 @@ export async function fetchAdminFixedCatalogPdfData(params?: {
   const res = await apiClient<{
     title: string;
     generatedAt: string;
+    telegramChannelUrl?: string;
     totalCount: number;
     products: PublicFixedCatalogItem[];
   }>(

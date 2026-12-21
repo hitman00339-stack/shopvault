@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ExternalLink, Save, Send, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   Button,
@@ -7,11 +8,23 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  Input,
+  Toast,
 } from '../../components/ui';
 import {
   INITIAL_MEDIATOR_PERMISSIONS,
   type RolePermission,
 } from '../../data/admin';
+import {
+  fetchFixedCatalogSettings,
+  updateFixedCatalogSettings,
+} from '../../lib/api';
+import {
+  DEFAULT_TELEGRAM_CHANNEL_URL,
+  loadCachedTelegramUrl,
+  sanitizeExternalUrl,
+} from '../../lib/constants';
+import { queryKeys } from '../../lib/queryClient';
 
 type DestructiveKind = 'delete-role' | 'revoke-access';
 
@@ -23,6 +36,57 @@ export function SettingsPage() {
   const [destructiveAction, setDestructiveAction] =
     useState<DestructiveKind | null>(null);
   const [auditNote, setAuditNote] = useState<string | null>(null);
+  const [telegramDraft, setTelegramDraft] = useState<string>(() =>
+    loadCachedTelegramUrl(),
+  );
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+  const [savingTelegram, setSavingTelegram] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  const { data: catalogSettings } = useQuery({
+    queryKey: queryKeys.fixedCatalogSettings,
+    queryFn: fetchFixedCatalogSettings,
+    staleTime: 10 * 60 * 1000,
+  });
+
+  useEffect(() => {
+    if (catalogSettings?.telegramChannelUrl) {
+      setTelegramDraft(catalogSettings.telegramChannelUrl);
+    }
+  }, [catalogSettings?.telegramChannelUrl]);
+
+  const activeTelegramUrl =
+    sanitizeExternalUrl(catalogSettings?.telegramChannelUrl) ??
+    loadCachedTelegramUrl() ??
+    DEFAULT_TELEGRAM_CHANNEL_URL;
+
+  const handleSaveTelegram = async () => {
+    if (savingTelegram) return;
+    const candidate = telegramDraft.trim() || DEFAULT_TELEGRAM_CHANNEL_URL;
+    if (!sanitizeExternalUrl(candidate)) {
+      setTelegramError('Enter a valid URL starting with https:// or http://.');
+      return;
+    }
+    setTelegramError(null);
+    setSavingTelegram(true);
+    try {
+      const saved = await updateFixedCatalogSettings({
+        telegramChannelUrl: candidate,
+      });
+      setTelegramDraft(saved.telegramChannelUrl);
+      setToastTone('success');
+      setToast('Telegram channel URL updated.');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to save Telegram URL.';
+      setTelegramError(msg);
+      setToastTone('danger');
+      setToast(msg);
+    } finally {
+      setSavingTelegram(false);
+    }
+  };
 
   const togglePermission = (id: string) => {
     setPermissions((prev) =>
@@ -80,6 +144,54 @@ export function SettingsPage() {
                 <Chip tone="danger">Recorded</Chip>
               </Card>
             )}
+
+            <Card className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Send className="w-5 h-5 text-info" aria-hidden="true" />
+                  <h2 className="sv-h2 text-ink">Telegram Channel Link</h2>
+                </div>
+                <Chip tone="info">Global Catalog CTA</Chip>
+              </div>
+              <p className="sv-body text-ink-secondary m-0">
+                Displayed on Fixed Catalog pages and embedded as a clickable CTA on every exported PDF cover, header, and footer.
+              </p>
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1 min-w-0">
+                  <Input
+                    label="Telegram Channel URL"
+                    value={telegramDraft}
+                    onChange={(e) => {
+                      setTelegramDraft(e.target.value);
+                      if (telegramError) setTelegramError(null);
+                    }}
+                    placeholder="https://t.me/shopvault"
+                    type="url"
+                    error={telegramError ?? undefined}
+                  />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    loading={savingTelegram}
+                    leftIcon={<Save className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleSaveTelegram()}
+                  >
+                    Save Link
+                  </Button>
+                  <a
+                    href={activeTelegramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="sv-btn sv-btn--secondary no-underline inline-flex items-center gap-1.5"
+                  >
+                    <span>Open</span>
+                    <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                  </a>
+                </div>
+              </div>
+            </Card>
 
             <Card className="flex flex-col gap-4">
               <div className="flex items-center justify-between gap-2">
@@ -174,6 +286,11 @@ export function SettingsPage() {
               : 'Session revocation logged to governance audit trail.',
           );
         }}
+      />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
       />
     </AppShell>
   );

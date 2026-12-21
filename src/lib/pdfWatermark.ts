@@ -17,7 +17,7 @@ export function drawPdfDiagonalWatermark(
 ): void {
   const text = options?.text ?? 'ShopVault';
   const subtitle = options?.subtitle;
-  const opacity = options?.opacity ?? 0.075;
+  const opacity = options?.opacity ?? 0.06;
   const angle = options?.angle ?? -35;
 
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -44,14 +44,34 @@ export function drawPdfDiagonalWatermark(
     doc.setTextColor(...WATERMARK_FALLBACK_GRAY);
   }
 
+  const fontSize = Math.round(Math.min(pageWidth, pageHeight) * 0.11);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(Math.round(Math.min(pageWidth, pageHeight) * 0.11));
-  doc.text(text, cx, cy, { align: 'center', angle });
+  doc.setFontSize(fontSize);
+
+  // Convert jsPDF CCW angle to screen-space (Y-down) CW radians for exact centering
+  const rad = (-angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const mainW = doc.getTextWidth(text);
+  // Shift main text center slightly up-left perpendicular to baseline when subtitle exists
+  const mainShift = subtitle ? -6 : 12;
+  const mainCx = cx - sin * mainShift;
+  const mainCy = cy + cos * mainShift;
+  doc.text(text, mainCx - (mainW / 2) * cos, mainCy - (mainW / 2) * sin, {
+    angle,
+  });
 
   if (subtitle) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(15);
-    doc.text(subtitle, cx, cy + 28, { align: 'center', angle });
+    doc.setFontSize(14);
+    const subW = doc.getTextWidth(subtitle);
+    const subShift = 22;
+    const subCx = cx - sin * subShift;
+    const subCy = cy + cos * subShift;
+    doc.text(subtitle, subCx - (subW / 2) * cos, subCy - (subW / 2) * sin, {
+      angle,
+    });
   }
 
   try {

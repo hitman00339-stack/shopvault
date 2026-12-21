@@ -18,6 +18,7 @@
   --color-warning-soft: var(--warning-soft);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
+  --color-info: var(--info);
   --color-info-soft: var(--info-soft);
 
   --font-sans: var(--font-sans);

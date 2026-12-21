@@ -306,3 +306,9 @@ model Category {
 
   @@index([isActive, sortOrder])
 }
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
