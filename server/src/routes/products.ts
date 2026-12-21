@@ -148,6 +148,7 @@ function serializeProduct(
   options?: {
     mediatorCommission?: number;
     myRequest?: ReturnType<typeof serializePriceRequestForCaller> | null;
+    hidePrices?: boolean;
   },
 ) {
   const catalogType =
@@ -158,6 +159,7 @@ function serializeProduct(
       : 'FIXED';
   const isFixedCatalog = catalogType === 'FIXED';
   const isRequestOnly = rawPricingMode === 'REQUEST';
+  const maskPrices = !isAdmin && (isRequestOnly || Boolean(options?.hidePrices));
   const pricingMode = isRequestOnly ? 'REQUEST' : 'FIXED';
 
   const base = {
@@ -170,8 +172,8 @@ function serializeProduct(
     available: p.available,
     pricingMode,
     catalogType,
-    actualPrice: !isAdmin && isRequestOnly ? null : p.actualPrice,
-    offerPrice: !isAdmin && isRequestOnly ? null : p.offerPrice,
+    actualPrice: maskPrices ? null : p.actualPrice,
+    offerPrice: maskPrices ? null : p.offerPrice,
     status:
       p.status.toLowerCase() === 'sold_out' || p.available <= 0
         ? 'sold_out'
@@ -186,14 +188,13 @@ function serializeProduct(
       ? { reviewInstructions: p.reviewInstructions }
       : {}),
     dealModel: p.dealModel,
-    dealFee:
-      !isAdmin && isRequestOnly
-        ? null
-        : isFixedCatalog
-          ? 0
-          : p.dealModel === 'COMMISSION'
-            ? Math.max(0, p.dealFee ?? 0)
-            : 0,
+    dealFee: maskPrices
+      ? null
+      : isFixedCatalog
+        ? 0
+        : p.dealModel === 'COMMISSION'
+          ? Math.max(0, p.dealFee ?? 0)
+          : 0,
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
@@ -332,46 +333,63 @@ router.get('/', async (req, res: Response): Promise<void> => {
 
     const andClauses: Record<string, unknown>[] = [];
     if (!isAdmin) andClauses.push({ isVisible: true });
-    if (rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED') {
-      andClauses.push({ catalogType: rawCatalogType });
-    }
-    if (rawPricingMode === 'REQUEST') {
+
+    if (rawCatalogType === 'FIXED') {
+      if (rawPricingMode === 'REQUEST') {
+        andClauses.push({ pricingMode: 'REQUEST' });
+      } else if (rawPricingMode === 'FIXED') {
+        andClauses.push({ catalogType: 'FIXED', pricingMode: 'FIXED' });
+      } else {
+        andClauses.push({
+          OR: [{ catalogType: 'FIXED' }, { pricingMode: 'REQUEST' }],
+        });
+      }
+    } else if (rawPricingMode === 'REQUEST') {
       andClauses.push({ pricingMode: 'REQUEST' });
+    } else if (rawCatalogType === 'NORMAL') {
+      andClauses.push({ catalogType: 'NORMAL' });
+      if (!isAdmin) {
+        andClauses.push({ pricingMode: { not: 'REQUEST' } });
+      } else if (rawPricingMode === 'FIXED') {
+        andClauses.push({ pricingMode: 'FIXED' });
+      }
+    } else if (!isAdmin) {
+      // Non-admin default feed strictly serves NORMAL direct-buy deals only
+      andClauses.push({ catalogType: 'NORMAL' });
+      andClauses.push({ pricingMode: { not: 'REQUEST' } });
     } else if (rawPricingMode === 'FIXED') {
       andClauses.push({ pricingMode: 'FIXED' });
-      if (!rawCatalogType) {
-        // Default direct-buy filter without explicit catalogType stays scoped to NORMAL deals
-        andClauses.push({ catalogType: { not: 'FIXED' } });
-      }
     }
+
     if (rawCategory && rawCategory.toLowerCase() !== 'all') {
       andClauses.push({ category: { equals: rawCategory, mode: 'insensitive' } });
     }
     const where: Record<string, unknown> =
       andClauses.length > 0 ? { AND: andClauses } : {};
 
-    const [total, products] = await Promise.all([
-      prisma.product.count({ where }),
-      prisma.product.findMany({
-        where,
-        select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
-        orderBy: { createdAt: 'desc' },
-        take,
-        skip,
-      }),
-    ]);
+    const total = await prisma.product.count({ where });
+    const products = await prisma.product.findMany({
+      where,
+      select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
+      orderBy: { createdAt: 'desc' },
+      take,
+      skip,
+    });
 
     const requestIds = !isAdmin
       ? products
-          .filter((p) => p.pricingMode === 'REQUEST')
+          .filter((p) => p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
           .map((p) => p.id)
       : [];
     const reqMap = await loadCallerRequestsMap(caller, requestIds);
 
+    const maskUnquotedFixed =
+      !isAdmin && rawCatalogType === 'FIXED' && rawPricingMode !== 'FIXED';
     const serialized = products.map((p) =>
       serializeProduct(p, isAdmin, {
+        hidePrices: maskUnquotedFixed,
         myRequest:
-          !isAdmin && p.pricingMode === 'REQUEST'
+          !isAdmin && (p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
             ? reqMap.get(p.id) ?? null
             : undefined,
       }),
@@ -450,16 +468,22 @@ router.get(
           },
         },
       ];
-      if (rawCatalogType === 'NORMAL' || rawCatalogType === 'FIXED') {
-        medAndClauses.push({ catalogType: rawCatalogType });
-      }
-      if (rawPricingMode === 'REQUEST') {
-        medAndClauses.push({ pricingMode: 'REQUEST' });
-      } else if (rawPricingMode === 'FIXED') {
-        medAndClauses.push({ pricingMode: 'FIXED' });
-        if (!rawCatalogType) {
-          medAndClauses.push({ catalogType: { not: 'FIXED' } });
+      if (rawCatalogType === 'FIXED') {
+        if (rawPricingMode === 'REQUEST') {
+          medAndClauses.push({ pricingMode: 'REQUEST' });
+        } else if (rawPricingMode === 'FIXED') {
+          medAndClauses.push({ catalogType: 'FIXED', pricingMode: 'FIXED' });
+        } else {
+          medAndClauses.push({
+            OR: [{ catalogType: 'FIXED' }, { pricingMode: 'REQUEST' }],
+          });
         }
+      } else if (rawPricingMode === 'REQUEST') {
+        medAndClauses.push({ pricingMode: 'REQUEST' });
+      } else {
+        // Mediator default shop strictly serves NORMAL direct-buy deals only
+        medAndClauses.push({ catalogType: 'NORMAL' });
+        medAndClauses.push({ pricingMode: { not: 'REQUEST' } });
       }
       if (rawCategory && rawCategory.toLowerCase() !== 'all') {
         medAndClauses.push({
@@ -468,34 +492,35 @@ router.get(
       }
       const where: Record<string, unknown> = { AND: medAndClauses };
 
-      const [total, products] = await Promise.all([
-        prisma.product.count({ where }),
-        prisma.product.findMany({
-          where,
-          select: {
-            ...PUBLIC_LIST_PRODUCT_SELECT,
-            mediatorCommissions: {
-              where: { mediatorId: req.user.userId },
-              select: { commissionAmount: true, isVisible: true },
-            },
+      const total = await prisma.product.count({ where });
+      const products = await prisma.product.findMany({
+        where,
+        select: {
+          ...PUBLIC_LIST_PRODUCT_SELECT,
+          mediatorCommissions: {
+            where: { mediatorId: req.user.userId },
+            select: { commissionAmount: true, isVisible: true },
           },
-          orderBy: { createdAt: 'desc' },
-          take,
-          skip,
-        }),
-      ]);
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+        skip,
+      });
 
       const visibleProducts = products.filter(
         (p) => p.mediatorCommissions[0]?.isVisible !== false,
       );
       const requestIds = visibleProducts
-        .filter((p) => p.pricingMode === 'REQUEST')
+        .filter((p) => p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED')
         .map((p) => p.id);
       const reqMap = await loadCallerRequestsMap(req.user, requestIds);
 
+      const maskMedUnquotedFixed =
+        rawCatalogType === 'FIXED' && rawPricingMode !== 'FIXED';
       const serialized = visibleProducts.map((p) => {
-        const isRequestOnly = p.pricingMode === 'REQUEST';
-        const myReq = isRequestOnly ? reqMap.get(p.id) ?? null : undefined;
+        const isRequestOrFixed =
+          p.pricingMode === 'REQUEST' || p.catalogType === 'FIXED';
+        const myReq = isRequestOrFixed ? reqMap.get(p.id) ?? null : undefined;
         const quotedComm =
           myReq &&
           (myReq.status === 'QUOTED' || myReq.status === 'ACCEPTED') &&
@@ -503,11 +528,13 @@ router.get(
             ? myReq.quotedMediatorCommission
             : 0;
         return serializeProduct(p, false, {
-          mediatorCommission: isRequestOnly
-            ? quotedComm
-            : p.catalogType === 'FIXED'
-              ? undefined
-              : p.mediatorCommissions[0]?.commissionAmount ?? 0,
+          hidePrices: maskMedUnquotedFixed,
+          mediatorCommission:
+            p.pricingMode === 'REQUEST'
+              ? quotedComm
+              : p.catalogType === 'FIXED'
+                ? undefined
+                : p.mediatorCommissions[0]?.commissionAmount ?? 0,
           myRequest: myReq,
         });
       });

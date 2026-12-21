@@ -1,45 +1,23 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ChevronRight, Layers, Lock, Moon, Sparkles, Sun } from 'lucide-react';
-import { FixedProductCard } from '../components/shop/FixedProductCard';
-import { FixedProductDetailModal } from '../components/shop/FixedProductDetailModal';
+import { ArrowRight, ChevronRight, Lock, Moon, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import { BuyNowSheet } from '../components/shop/BuyNowSheet';
-import { RequestPriceCard } from '../components/shop/RequestPriceCard';
 import {
   AuroraMeshBackground,
-  BentoStagger,
-  BentoTile,
-  HorizontalLookbook,
   MagneticCursor,
   SplitTextReveal,
 } from '../components/motion';
 import { Button, Card, Chip, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
-import type { DealCategory, DirectOrder, PriceRequest, Product } from '../data/products';
-import {
-  matchesProductCategory,
-} from '../data/categories';
+import type { DealCategory, Product } from '../data/products';
+import { matchesProductCategory } from '../data/categories';
 import { useCategories } from '../hooks/useCategories';
-import {
-  createPriceRequest,
-  fetchMyPriceRequests,
-  fetchProductCheckoutFee,
-  fetchProducts,
-  fetchProductsPaginated,
-  formatINR,
-  loadSession,
-} from '../lib/api';
+import { fetchProductsPaginated } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
 import { useTheme } from '../lib/theme';
-
-const DirectCheckoutSheet = lazy(() =>
-  import('../components/shop/DirectCheckoutSheet').then((m) => ({
-    default: m.DirectCheckoutSheet,
-  })),
-);
 
 const LOCKED_PREVIEW_SLOTS = [
   { id: 'slot-1', tag: 'AMZ', label: 'Audio & ANC Drop' },
@@ -58,29 +36,15 @@ const CATEGORY_PILLS: Array<{ id: CategoryTab; label: string }> = [
 ];
 
 export function LandingPage() {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>('ALL');
   const [selectedProductCategory, setSelectedProductCategory] =
     useState<string>('All');
-  const [catalogSegment, setCatalogSegment] = useState<
-    'ALL' | 'NORMAL' | 'FIXED' | 'REQUEST'
-  >('ALL');
   const [limit, setLimit] = useState(24);
   const { categoryPills: productCategories } = useCategories();
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [buySheetOpen, setBuySheetOpen] = useState(false);
-  const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
-    null,
-  );
-  const [directBuyTarget, setDirectBuyTarget] = useState<{
-    product: Product;
-    quote?: PriceRequest | null;
-  } | null>(null);
-  const [requestingId, setRequestingId] = useState<string | null>(null);
-  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
   const openingToastTimerRef = useRef<number | null>(null);
@@ -114,25 +78,18 @@ export function LandingPage() {
   };
 
   const isLoggedIn = Boolean(getAuthToken());
-  const session = loadSession();
-  const viewerRole = session?.role === 'mediator' ? 'mediator' : ('user' as const);
 
+  // Main landing feed strictly serves NORMAL direct-buy deals only
   const {
-    data: products = [],
-    isLoading: loading,
+    data: normalPage,
+    isLoading,
     isError,
     error,
     refetch,
   } = useQuery({
-    queryKey: [...queryKeys.products, 'landing', limit],
-    queryFn: () => fetchProducts({ catalogType: 'NORMAL', take: limit }),
-  });
-
-  const { data: unifiedPage, isLoading: unifiedLoading } = useQuery({
     queryKey: [
       ...queryKeys.products,
-      'landing-unified',
-      catalogSegment,
+      'landing-normal',
       selectedProductCategory,
       limit,
     ],
@@ -140,101 +97,36 @@ export function LandingPage() {
       fetchProductsPaginated({
         page: 1,
         limit,
+        catalogType: 'NORMAL',
         category:
           selectedProductCategory === 'All'
             ? undefined
             : selectedProductCategory,
-        catalogType:
-          catalogSegment === 'FIXED'
-            ? 'FIXED'
-            : catalogSegment === 'NORMAL'
-              ? 'NORMAL'
-              : undefined,
-        pricingMode:
-          catalogSegment === 'REQUEST'
-            ? 'REQUEST'
-            : catalogSegment === 'NORMAL'
-              ? 'FIXED'
-              : undefined,
       }),
     placeholderData: (prev) => prev,
   });
 
-  const { data: fixedCatalogRaw = [] } = useQuery({
-    queryKey: [...queryKeys.products, 'landing-fixed-catalog'],
-    queryFn: () => fetchProducts({ catalogType: 'FIXED', take: 48 }),
-  });
-
-  const { data: myRequests = [] } = useQuery({
-    queryKey: queryKeys.myPriceRequests,
-    queryFn: () => fetchMyPriceRequests({ take: 50 }),
-    enabled: isLoggedIn,
-  });
-
-  const requestMap = useMemo(
-    () => new Map(myRequests.map((r) => [r.productId, r])),
-    [myRequests],
-  );
-
+  const products = normalPage?.items ?? [];
+  const loading = isLoading && products.length === 0;
   const errorMessage =
     error instanceof Error && error.message
       ? error.message
       : 'Unable to reach the server. Please try again.';
 
+  // Defense in depth: guarantee Fixed/Request items never enter the main feed
   const liveOffers = useMemo(
-    () => products.filter((p) => p.status !== 'paused'),
+    () =>
+      products.filter(
+        (p) =>
+          p.status !== 'paused' &&
+          p.catalogType !== 'FIXED' &&
+          p.pricingMode !== 'REQUEST',
+      ),
     [products],
   );
 
-  const liveFixedCatalog = useMemo(
-    () => fixedCatalogRaw.filter((p) => p.status !== 'paused'),
-    [fixedCatalogRaw],
-  );
-
-  const requestOffers = useMemo(
-    () => [
-      ...liveOffers.filter((p) => p.pricingMode === 'REQUEST'),
-      ...liveFixedCatalog.filter((p) => p.pricingMode === 'REQUEST'),
-    ],
-    [liveOffers, liveFixedCatalog],
-  );
-
-  const directFixedOffers = useMemo(
-    () =>
-      liveFixedCatalog.filter(
-        (p) =>
-          p.pricingMode !== 'REQUEST' &&
-          matchesProductCategory(p, selectedProductCategory),
-      ),
-    [liveFixedCatalog, selectedProductCategory],
-  );
-
-  const fixedLiveOffers = useMemo(
-    () =>
-      liveOffers.filter(
-        (p) => p.catalogType !== 'FIXED' && p.pricingMode !== 'REQUEST',
-      ),
-    [liveOffers],
-  );
-
-  const mixedFeedItems = useMemo(
-    () =>
-      (unifiedPage?.items ?? []).filter((p) => {
-        if (p.status === 'paused') return false;
-        if (
-          catalogSegment === 'NORMAL' &&
-          selectedCategory !== 'ALL' &&
-          (p.dealCategory ?? 'STANDARD') !== selectedCategory
-        ) {
-          return false;
-        }
-        return matchesProductCategory(p, selectedProductCategory);
-      }),
-    [unifiedPage, catalogSegment, selectedCategory, selectedProductCategory],
-  );
-
   const filteredOffers = useMemo(() => {
-    return fixedLiveOffers.filter((p) => {
+    return liveOffers.filter((p) => {
       if (
         selectedCategory !== 'ALL' &&
         (p.dealCategory ?? 'STANDARD') !== selectedCategory
@@ -243,35 +135,7 @@ export function LandingPage() {
       }
       return matchesProductCategory(p, selectedProductCategory);
     });
-  }, [fixedLiveOffers, selectedCategory, selectedProductCategory]);
-
-  const handleRequestPrice = async (productId: string) => {
-    if (!isLoggedIn) {
-      navigate('/login');
-      return;
-    }
-    if (requestingId) return;
-    setRequestingId(productId);
-    setRequestErrors((prev) => {
-      const next = { ...prev };
-      delete next[productId];
-      return next;
-    });
-    try {
-      await createPriceRequest(productId);
-      setToastTone('success');
-      setToast('Private price request sent to Admin.');
-      void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Failed to request private price.';
-      setRequestErrors((prev) => ({ ...prev, [productId]: msg }));
-      setToastTone('danger');
-      setToast(msg);
-    } finally {
-      setRequestingId(null);
-    }
-  };
+  }, [liveOffers, selectedCategory, selectedProductCategory]);
 
   return (
     <AuroraMeshBackground className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
@@ -341,6 +205,36 @@ export function LandingPage() {
           </Chip>
         </section>
 
+        {/* Separate Clickable Entry to Fixed Store (Price on Request) */}
+        <Link
+          to="/fixed-store"
+          className="no-underline block"
+          aria-label="Open Fixed Store — Price on Request"
+        >
+          <Card className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 border-line hover:bg-canvas transition-colors">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="sv-task-icon sv-task-icon--deals shrink-0">
+                <Lock className="w-4 h-4 text-accent" aria-hidden="true" />
+              </span>
+              <div className="flex flex-col min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="sv-body font-semibold text-ink">
+                    Fixed Store • Price on Request
+                  </span>
+                  <Chip tone="info">Request Price</Chip>
+                </div>
+                <span className="sv-micro text-ink-secondary">
+                  Browse our separate private-quote catalog
+                </span>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 sv-label font-semibold text-accent shrink-0">
+              <span>Explore</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </span>
+          </Card>
+        </Link>
+
         <section id="live-offers" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
@@ -383,33 +277,6 @@ export function LandingPage() {
             </div>
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter catalog type"
-            className="sv-filter-strip"
-          >
-            {(
-              [
-                { id: 'ALL', label: 'All' },
-                { id: 'NORMAL', label: 'Direct Buy (Normal)' },
-                { id: 'FIXED', label: 'Fixed Store' },
-                { id: 'REQUEST', label: 'Request Price' },
-              ] as const
-            ).map((seg) => (
-              <Chip
-                key={seg.id}
-                interactive
-                active={catalogSegment === seg.id}
-                onClick={() => {
-                  setCatalogSegment(seg.id);
-                  setLimit(24);
-                }}
-              >
-                {seg.label}
-              </Chip>
-            ))}
-          </div>
-
           {productCategories.length > 1 && (
             <div
               role="group"
@@ -422,7 +289,10 @@ export function LandingPage() {
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedProductCategory(cat)}
+                    onClick={() => {
+                      setSelectedProductCategory(cat);
+                      setLimit(24);
+                    }}
                     aria-pressed={active}
                     className={`sv-category-pill ${
                       active ? 'sv-category-pill--active' : ''
@@ -458,7 +328,7 @@ export function LandingPage() {
                 onClick: () => void refetch(),
               }}
             />
-          ) : liveOffers.length === 0 ? (
+          ) : liveOffers.length === 0 && selectedProductCategory === 'All' ? (
             <div
               className="sv-product-grid"
               aria-label="Upcoming locked deals preview"
@@ -511,165 +381,6 @@ export function LandingPage() {
                 </Card>
               ))}
             </div>
-          ) : catalogSegment === 'ALL' ? (
-            mixedFeedItems.length === 0 && !unifiedLoading ? (
-              <EmptyState
-                title="No matching products"
-                description="Try another category or reset your filters to view active listings."
-                action={{
-                  label: 'Show all',
-                  onClick: () => {
-                    setCatalogSegment('ALL');
-                    setSelectedCategory('ALL');
-                    setSelectedProductCategory('All');
-                  },
-                }}
-              />
-            ) : (
-              <motion.div layout={!shouldReduceMotion} className="sv-product-grid">
-                {mixedFeedItems.map((product) => {
-                  if (
-                    product.catalogType === 'FIXED' &&
-                    product.pricingMode !== 'REQUEST'
-                  ) {
-                    return (
-                      <FixedProductCard
-                        key={product.id}
-                        product={product}
-                        onInspect={(prod) => setFixedInspectProduct(prod)}
-                        onBuyNow={(prod) =>
-                          setDirectBuyTarget({ product: prod })
-                        }
-                        className="w-full"
-                      />
-                    );
-                  }
-                  if (product.pricingMode === 'REQUEST') {
-                    const req = isLoggedIn
-                      ? requestMap.get(product.id) ?? product.myRequest ?? null
-                      : null;
-                    return (
-                      <RequestPriceCard
-                        key={product.id}
-                        product={{
-                          id: product.id,
-                          name: product.name,
-                          imageUrl: product.imageUrl,
-                          category: product.category,
-                          available: product.available,
-                          status: product.status,
-                          myRequest: req,
-                        }}
-                        myRequest={req}
-                        viewerRole={viewerRole}
-                        requesting={requestingId === product.id}
-                        requestError={requestErrors[product.id] ?? null}
-                        onRequestPrice={(pid) => void handleRequestPrice(pid)}
-                        onRetry={(pid) => void handleRequestPrice(pid)}
-                        onAcceptAndBuy={(_prod, quote) => {
-                          if (product.catalogType === 'FIXED') {
-                            setDirectBuyTarget({ product, quote });
-                          } else {
-                            openBuySheet({ ...product, myRequest: quote });
-                          }
-                        }}
-                        className="w-full"
-                      />
-                    );
-                  }
-                  return (
-                    <PublicProductCard
-                      key={product.id}
-                      product={product}
-                      onBuyNow={(p) => openBuySheet(p)}
-                      className="w-full"
-                    />
-                  );
-                })}
-              </motion.div>
-            )
-          ) : catalogSegment === 'FIXED' ? (
-            directFixedOffers.length === 0 ? (
-              <EmptyState
-                title="No Fixed Store items"
-                description="No direct-order fixed catalog items match this category."
-                action={{
-                  label: 'Show all',
-                  onClick: () => {
-                    setCatalogSegment('ALL');
-                    setSelectedProductCategory('All');
-                  },
-                }}
-              />
-            ) : (
-              <BentoStagger className="sv-product-grid">
-                {directFixedOffers.map((product) => (
-                  <BentoTile key={product.id} className="flex">
-                    <FixedProductCard
-                      product={product}
-                      onInspect={(prod) => setFixedInspectProduct(prod)}
-                      onBuyNow={(prod) => setDirectBuyTarget({ product: prod })}
-                      className="w-full"
-                    />
-                  </BentoTile>
-                ))}
-              </BentoStagger>
-            )
-          ) : catalogSegment === 'REQUEST' ? (
-            requestOffers.length === 0 ? (
-              <EmptyState
-                title="No Request-Price products"
-                description="No Price-on-Request products match this category."
-                action={{
-                  label: 'Show all',
-                  onClick: () => {
-                    setCatalogSegment('ALL');
-                    setSelectedProductCategory('All');
-                  },
-                }}
-              />
-            ) : (
-              <BentoStagger className="sv-product-grid">
-                {requestOffers
-                  .filter((p) =>
-                    matchesProductCategory(p, selectedProductCategory),
-                  )
-                  .map((product) => {
-                    const req = isLoggedIn
-                      ? requestMap.get(product.id) ?? product.myRequest ?? null
-                      : null;
-                    return (
-                      <BentoTile key={product.id} className="flex">
-                        <RequestPriceCard
-                          product={{
-                            id: product.id,
-                            name: product.name,
-                            imageUrl: product.imageUrl,
-                            category: product.category,
-                            available: product.available,
-                            status: product.status,
-                            myRequest: req,
-                          }}
-                          myRequest={req}
-                          viewerRole={viewerRole}
-                          requesting={requestingId === product.id}
-                          requestError={requestErrors[product.id] ?? null}
-                          onRequestPrice={(pid) => void handleRequestPrice(pid)}
-                          onRetry={(pid) => void handleRequestPrice(pid)}
-                          onAcceptAndBuy={(_prod, quote) => {
-                            if (product.catalogType === 'FIXED') {
-                              setDirectBuyTarget({ product, quote });
-                            } else {
-                              openBuySheet({ ...product, myRequest: quote });
-                            }
-                          }}
-                          className="w-full"
-                        />
-                      </BentoTile>
-                    );
-                  })}
-              </BentoStagger>
-            )
           ) : filteredOffers.length === 0 ? (
             <EmptyState
               title={
@@ -681,11 +392,7 @@ export function LandingPage() {
                       ? 'No standard deals'
                       : 'No matching live offers'
               }
-              description={
-                selectedCategory === 'EXCHANGE'
-                  ? 'No exchange deals available right now. Check back later.'
-                  : 'Try another deal category to see available drops.'
-              }
+              description="Try another deal category to see available drops."
               action={{
                 label: 'Show all offers',
                 onClick: () => {
@@ -713,11 +420,11 @@ export function LandingPage() {
                         : { opacity: 0, scale: 0.96 }
                     }
                     transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
-                    className="flex"
+                    className="flex min-w-0"
                   >
                     <PublicProductCard
                       product={product}
-                      onBuyNow={(p) => openBuySheet(p)}
+                      onBuyNow={openBuySheet}
                       className="w-full"
                     />
                   </motion.div>
@@ -726,174 +433,24 @@ export function LandingPage() {
             </motion.div>
           )}
 
-          {!loading && catalogSegment === 'NORMAL' && directFixedOffers.length > 0 && (
-            <section
-              aria-label="Direct Store Fixed Catalog"
-              className="flex flex-col gap-3 pt-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-accent" aria-hidden="true" />
-                    <SplitTextReveal
-                      as="h2"
-                      text="Direct Store • Fixed Catalog"
-                      className="sv-h2 text-ink m-0"
-                    />
-                  </div>
-                  <span className="sv-label text-ink-secondary">
-                    Buy directly on ShopVault — instant order placement, no review form required.
-                  </span>
-                </div>
-                <Chip tone="purple">{directFixedOffers.length} items</Chip>
-              </div>
-
-              <BentoStagger className="sv-product-grid">
-                {directFixedOffers.map((product) => (
-                  <BentoTile key={product.id} className="flex">
-                    <FixedProductCard
-                      product={product}
-                      onInspect={(prod) => setFixedInspectProduct(prod)}
-                      onBuyNow={(prod) =>
-                        setDirectBuyTarget({ product: prod })
-                      }
-                      className="w-full"
-                    />
-                  </BentoTile>
-                ))}
-              </BentoStagger>
-            </section>
+          {!loading && normalPage?.hasMore && limit < 100 && (
+            <div className="flex justify-center pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
+              >
+                Load More Deals
+              </Button>
+            </div>
           )}
-
-          {!loading && catalogSegment === 'NORMAL' && requestOffers.length > 0 && (
-            <section
-              aria-label="Special Deals — Request Price"
-              className="flex flex-col gap-3 pt-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-accent" aria-hidden="true" />
-                    <SplitTextReveal
-                      as="h2"
-                      text="Special Deals • Request Price"
-                      className="sv-h2 text-ink m-0"
-                    />
-                  </div>
-                  <span className="sv-label text-ink-secondary">
-                    Request a private custom quote directly from Admin.
-                  </span>
-                </div>
-                <Chip tone="neutral">{requestOffers.length} drops</Chip>
-              </div>
-
-              <HorizontalLookbook
-                title="Featured Request Picks"
-                items={requestOffers.slice(0, 5).map((product) => {
-                  const req = isLoggedIn
-                    ? requestMap.get(product.id) ?? product.myRequest ?? null
-                    : null;
-                  const isQuoted = req?.status === 'QUOTED';
-                  return {
-                    id: product.id,
-                    title: product.name,
-                    imageUrl: product.imageUrl,
-                    category: product.category,
-                    badgeText: isQuoted
-                      ? `Your Private Offer: ${formatINR(req.quotedOfferPrice ?? 0)}`
-                      : 'Price on Request',
-                    actionLabel: isQuoted
-                      ? 'Accept & Buy'
-                      : req?.status === 'PENDING'
-                        ? 'Requested ✓'
-                        : isLoggedIn
-                          ? 'Request This'
-                          : 'Login to Request',
-                    onAction: () => {
-                      if (isQuoted) {
-                        if (product.catalogType === 'FIXED') {
-                          setDirectBuyTarget({ product, quote: req });
-                        } else {
-                          openBuySheet({ ...product, myRequest: req });
-                        }
-                      } else if (!req || req.status === 'REJECTED') {
-                        void handleRequestPrice(product.id);
-                      }
-                    },
-                  };
-                })}
-              />
-
-              <BentoStagger className="sv-product-grid">
-                {requestOffers.map((product) => {
-                  const req = isLoggedIn
-                    ? requestMap.get(product.id) ?? product.myRequest ?? null
-                    : null;
-                  return (
-                    <BentoTile key={product.id} className="flex">
-                      <RequestPriceCard
-                        product={{
-                          id: product.id,
-                          name: product.name,
-                          imageUrl: product.imageUrl,
-                          category: product.category,
-                          available: product.available,
-                          status: product.status,
-                          myRequest: req,
-                        }}
-                        myRequest={req}
-                        viewerRole={viewerRole}
-                        requesting={requestingId === product.id}
-                        requestError={requestErrors[product.id] ?? null}
-                        onRequestPrice={(pid) => void handleRequestPrice(pid)}
-                        onRetry={(pid) => void handleRequestPrice(pid)}
-                        onPreload={() => {
-                          if (!isLoggedIn) return;
-                          void queryClient.prefetchQuery({
-                            queryKey: ['product-checkout-fee', product.id],
-                            queryFn: () => fetchProductCheckoutFee(product.id),
-                            staleTime: 60 * 1000,
-                          });
-                        }}
-                        onAcceptAndBuy={(_prod, quote) => {
-                          if (product.catalogType === 'FIXED') {
-                            setDirectBuyTarget({ product, quote });
-                          } else {
-                            openBuySheet({
-                              ...product,
-                              myRequest: quote,
-                            });
-                          }
-                        }}
-                        className="w-full"
-                      />
-                    </BentoTile>
-                  );
-                })}
-              </BentoStagger>
-            </section>
-          )}
-
-          {!loading &&
-            (unifiedPage?.hasMore || (products.length >= limit && limit < 100)) && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
-                >
-                  Load More Products
-                </Button>
-              </div>
-            )}
         </section>
       </main>
 
       <BuyNowSheet
         open={buySheetOpen}
         product={buyProduct}
-        priceRequest={buyProduct?.myRequest ?? null}
         onOpened={clearOpeningTimer}
         onClose={() => {
           clearOpeningTimer();
@@ -905,39 +462,6 @@ export function LandingPage() {
           setToast(message);
         }}
       />
-
-      <FixedProductDetailModal
-        open={Boolean(fixedInspectProduct)}
-        product={fixedInspectProduct}
-        onClose={() => setFixedInspectProduct(null)}
-        onBuyNow={(prod) => {
-          setFixedInspectProduct(null);
-          setDirectBuyTarget({ product: prod });
-        }}
-      />
-
-      {directBuyTarget && (
-        <Suspense fallback={null}>
-          <DirectCheckoutSheet
-            open={Boolean(directBuyTarget)}
-            product={directBuyTarget.product}
-            priceRequest={directBuyTarget.quote ?? null}
-            onClose={() => setDirectBuyTarget(null)}
-            onOrderPlaced={(order: DirectOrder) => {
-              setDirectBuyTarget(null);
-              setToast(
-                `Order #${order.orderNumber} placed for ${order.productName}.`,
-              );
-              void queryClient.invalidateQueries({
-                queryKey: [...queryKeys.products, 'landing-fixed-catalog'],
-              });
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.myPriceRequests,
-              });
-            }}
-          />
-        </Suspense>
-      )}
 
       <Toast
         message={toast}

@@ -57,6 +57,11 @@ const CategoriesPage = lazy(() =>
     default: m.CategoriesPage,
   })),
 );
+const FixedStorePage = lazy(() =>
+  import('./pages/shared/FixedStorePage').then((m) => ({
+    default: m.FixedStorePage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -120,6 +125,14 @@ export function App() {
               </Suspense>
             }
           />
+          <Route
+            path="/fixed-store"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <FixedStorePage mode="public" />
+              </Suspense>
+            }
+          />
 
           {/* User Portal (Protected for Member role) */}
           <Route
@@ -143,6 +156,16 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['user']}>
                 <DiscoverPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/user/fixed-store"
+            element={
+              <ProtectedRoute allowedRoles={['user']}>
+                <Suspense fallback={<RouteSkeletonFallback />}>
+                  <FixedStorePage mode="user" />
+                </Suspense>
               </ProtectedRoute>
             }
           />
@@ -266,6 +289,18 @@ export function App() {
               <ProtectedRoute allowedRoles={['mediator']}>
                 <RequireMediator>
                   <MediatorShopPage />
+                </RequireMediator>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/mediator/fixed-store"
+            element={
+              <ProtectedRoute allowedRoles={['mediator']}>
+                <RequireMediator>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <FixedStorePage mode="mediator" />
+                  </Suspense>
                 </RequireMediator>
               </ProtectedRoute>
             }

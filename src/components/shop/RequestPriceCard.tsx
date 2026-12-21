@@ -140,7 +140,7 @@ export function RequestPriceCard({
         className="h-full"
       >
         <Card
-          className="sv-product-card h-full"
+          className="sv-product-card h-full min-w-0"
           media={
             <div
               className="sv-product-media"
@@ -151,28 +151,18 @@ export function RequestPriceCard({
                 src={product.imageUrl}
                 alt={product.name}
               />
-
-              <div className="sv-stock-float">
-                <Chip tone="neutral" className="sv-glass font-semibold">
-                  <Lock className="w-3 h-3" aria-hidden="true" />
-                  <span>Price on Request</span>
-                </Chip>
-              </div>
-
-              {isSoldOut && (
-                <div className="sv-product-scrim">
-                  <Chip tone="danger">Sold out</Chip>
-                </div>
-              )}
             </div>
           }
         >
-          <div className="flex flex-col gap-2 flex-1">
-            {categoryLabel && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Chip tone="neutral">{categoryLabel}</Chip>
-              </div>
-            )}
+          <div className="flex flex-col gap-2 flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <Chip tone="neutral">
+                <Lock className="w-3 h-3" aria-hidden="true" />
+                <span>Price on Request</span>
+              </Chip>
+              {categoryLabel && <Chip tone="info">{categoryLabel}</Chip>}
+              {isSoldOut && <Chip tone="danger">Sold out</Chip>}
+            </div>
 
             <h3 className="sv-product-title text-ink">{product.name}</h3>
 

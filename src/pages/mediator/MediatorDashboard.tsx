@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Clock,
   IndianRupee,
+  Lock,
   Plus,
   Scale,
   Wallet,
@@ -71,6 +72,14 @@ export function MediatorDashboard() {
   const [orderSheetOpen, setOrderSheetOpen] = useState(false);
   const [inspectOrder, setInspectOrder] = useState<OrderSubmission | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const normalDeals = useMemo(
+    () =>
+      products.filter(
+        (p) => p.catalogType !== 'FIXED' && p.pricingMode !== 'REQUEST',
+      ),
+    [products],
+  );
 
   const productById = useMemo(
     () =>
@@ -264,7 +273,7 @@ export function MediatorDashboard() {
           className="flex flex-col gap-2"
         >
           <h2 className="sv-h2 text-ink">Quick Actions</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <Button
               type="button"
               variant="primary"
@@ -283,12 +292,25 @@ export function MediatorDashboard() {
               variant="secondary"
               size="lg"
               fullWidth
+              leftIcon={<Lock className="w-5 h-5 text-accent" aria-hidden="true" />}
+              rightIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
+              onClick={() => navigate('/mediator/fixed-store')}
+              className="justify-between sv-btn-lift"
+            >
+              Fixed Store
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
               leftIcon={<Scale className="w-5 h-5 text-accent" aria-hidden="true" />}
               rightIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}
               onClick={() => navigate('/mediator/queue')}
               className="justify-between sv-btn-lift"
             >
-              Go to Verify Queue ({stats.pendingQueueCount})
+              Verify Queue ({stats.pendingQueueCount})
             </Button>
 
             <Button
@@ -406,7 +428,7 @@ export function MediatorDashboard() {
           <BuyNowSheet
             open={orderSheetOpen}
             product={null}
-            products={products}
+            products={normalDeals}
             onClose={() => setOrderSheetOpen(false)}
             onSubmitted={(created, msg) => {
               queryClient.setQueryData<OrderSubmission[]>(

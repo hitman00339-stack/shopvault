@@ -152,7 +152,14 @@ export function DashboardPage() {
   }, [products]);
 
   const activeDeals = useMemo(
-    () => products.filter((p) => p.status === 'active' && p.available > 0),
+    () =>
+      products.filter(
+        (p) =>
+          p.status === 'active' &&
+          p.available > 0 &&
+          p.catalogType !== 'FIXED' &&
+          p.pricingMode !== 'REQUEST',
+      ),
     [products],
   );
 
@@ -428,6 +435,15 @@ export function DashboardPage() {
               className="rounded-full sv-btn-lift"
             >
               View Deals · {activeDeals.length} Active
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => navigate('/user/fixed-store')}
+              leftIcon={<Gift className="w-4 h-4 text-accent" aria-hidden="true" />}
+              className="rounded-full"
+            >
+              Fixed Store · Request Price
             </Button>
           </div>
         </header>

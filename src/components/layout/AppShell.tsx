@@ -63,6 +63,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
+      to: '/user/fixed-store',
+      label: 'Fixed Store',
+      shortLabel: 'Fixed',
+      icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/user/orders',
       label: 'Order History',
       shortLabel: 'Orders',
@@ -136,6 +142,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Shop Deals',
       shortLabel: 'Deals',
       icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/mediator/fixed-store',
+      label: 'Fixed Store',
+      shortLabel: 'Fixed',
+      icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/mediator/profile',
