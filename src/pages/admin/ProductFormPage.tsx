@@ -13,7 +13,7 @@ import { ProductCard } from '../../components/shop/ProductCard';
 import { FixedProductCard } from '../../components/shop/FixedProductCard';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Chip, Input, Toast } from '../../components/ui';
-import { PRODUCT_CATEGORIES } from '../../lib/constants';
+import { useCategories } from '../../hooks/useCategories';
 import { compressUploadImage } from '../../lib/imageCompression';
 import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
@@ -68,6 +68,7 @@ export function ProductFormPage() {
   const initialCatalogType: CatalogType =
     initialTypeParam === 'FIXED' ? 'FIXED' : 'NORMAL';
 
+  const { categories: dynamicCategories } = useCategories();
   const [brands, setBrands] = useState<Brand[]>([]);
   const [existing, setExisting] = useState<Product | undefined>(undefined);
   const isEdit = Boolean(id);
@@ -774,16 +775,16 @@ export function ProductFormPage() {
                 required
               />
               <datalist id="sv-product-categories-datalist">
-                {PRODUCT_CATEGORIES.map((cat) => (
+                {dynamicCategories.map((cat) => (
                   <option key={cat} value={cat} />
                 ))}
               </datalist>
               <div
                 role="group"
                 aria-label="Category suggestions"
-                className="sv-category-strip"
+                className="sv-filter-strip"
               >
-                {PRODUCT_CATEGORIES.map((cat) => {
+                {dynamicCategories.map((cat) => {
                   const active =
                     category.trim().toLowerCase() === cat.toLowerCase();
                   return (

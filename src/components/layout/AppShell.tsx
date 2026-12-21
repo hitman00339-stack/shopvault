@@ -202,6 +202,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
+      to: '/admin/categories',
+      label: 'Categories',
+      shortLabel: 'Categories',
+      icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/admin/users',
       label: 'Users & Mediators',
       shortLabel: 'Users',

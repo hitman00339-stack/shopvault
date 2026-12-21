@@ -21,6 +21,7 @@ import {
   fixedCatalogRouter,
 } from './routes/fixedCatalog';
 import directOrdersRouter from './routes/directOrders';
+import categoriesRouter, { ensureDefaultCategories } from './routes/categories';
 import { ensureAdminExists } from './seed';
 import { startReminderScheduler } from './jobs/reminders';
 
@@ -73,6 +74,7 @@ app.use('/api/cron', cronRouter);
 app.use('/api/public', publicRouter);
 app.use('/api/requests', requestsRouter);
 app.use('/api/direct-orders', directOrdersRouter);
+app.use('/api/categories', categoriesRouter);
 app.use('/api/fixed-catalog', fixedCatalogRouter);
 app.use('/api/admin', fixedCatalogAdminRouter);
 app.use('/api/admin', adminRouter);
@@ -121,5 +123,8 @@ app.listen(PORT, () => {
   startReminderScheduler();
   ensureAdminExists().catch((err) => {
     console.error('Startup admin check error:', err);
+  });
+  ensureDefaultCategories().catch((err) => {
+    console.error('Startup categories check error:', err);
   });
 });

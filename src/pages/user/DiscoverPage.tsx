@@ -42,9 +42,9 @@ import {
   type TableColumn,
 } from '../../components/ui';
 import {
-  extractProductCategoryPills,
   matchesProductCategory,
 } from '../../data/categories';
+import { useCategories } from '../../hooks/useCategories';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
 import type {
   DirectOrder,
@@ -57,6 +57,7 @@ import {
   fetchMyPriceRequests,
   fetchProductCheckoutFee,
   fetchProducts,
+  fetchProductsPaginated,
   fetchUserOrders,
   formatINR,
   loadRecentProductIds,
@@ -118,6 +119,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
 
   const [fixedLimit, setFixedLimit] = useState(24);
   const [requestLimit, setRequestLimit] = useState(24);
+  const [feedLimit, setFeedLimit] = useState(24);
+  const [catalogSegment, setCatalogSegment] = useState<
+    'ALL' | 'NORMAL' | 'FIXED' | 'REQUEST'
+  >('ALL');
+  const { categoryPills: productCategories } = useCategories();
 
   const {
     data: products = [],
@@ -140,6 +146,41 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     queryFn: () => fetchProducts({ catalogType: 'FIXED', take: 48 }),
   });
 
+  const [selectedProductCategory, setSelectedProductCategory] =
+    useState<string>('All');
+
+  const { data: unifiedPage, isLoading: unifiedLoading } = useQuery({
+    queryKey: [
+      ...queryKeys.products,
+      'discover-unified',
+      catalogSegment,
+      selectedProductCategory,
+      feedLimit,
+    ],
+    queryFn: () =>
+      fetchProductsPaginated({
+        page: 1,
+        limit: feedLimit,
+        category:
+          selectedProductCategory === 'All'
+            ? undefined
+            : selectedProductCategory,
+        catalogType:
+          catalogSegment === 'FIXED'
+            ? 'FIXED'
+            : catalogSegment === 'NORMAL'
+              ? 'NORMAL'
+              : undefined,
+        pricingMode:
+          catalogSegment === 'REQUEST'
+            ? 'REQUEST'
+            : catalogSegment === 'NORMAL'
+              ? 'FIXED'
+              : undefined,
+      }),
+    placeholderData: (prev) => prev,
+  });
+
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
     queryFn: () => fetchMyPriceRequests({ take: 50 }),
@@ -159,8 +200,6 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const debouncedQuery = useDebounce(query, 300);
   const [selectedCategory, setSelectedCategory] =
     useState<DealCategoryFilter>('ALL');
-  const [selectedProductCategory, setSelectedProductCategory] =
-    useState<string>('All');
   const [activeFilter, setActiveFilter] = useState<ShopFilter>('All');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [location, setLocation] = useState(DISCOVER_LOCATIONS[0]);
@@ -247,15 +286,37 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     [myRequests],
   );
 
-  const allLoadedProducts = useMemo(
-    () => [...visibleCatalog, ...requestProducts, ...fixedCatalogProducts],
-    [visibleCatalog, requestProducts, fixedCatalogProducts],
-  );
-
-  const productCategories = useMemo(
-    () => extractProductCategoryPills(allLoadedProducts),
-    [allLoadedProducts],
-  );
+  const mixedFeedItems = useMemo(() => {
+    const q = debouncedQuery.trim().toLowerCase();
+    return (unifiedPage?.items ?? []).filter((p) => {
+      if (p.status === 'paused') return false;
+      if (
+        catalogSegment === 'NORMAL' &&
+        selectedCategory !== 'ALL' &&
+        (p.dealCategory ?? 'STANDARD') !== selectedCategory
+      ) {
+        return false;
+      }
+      if (!matchesProductCategory(p, selectedProductCategory)) return false;
+      if (activeFilter === 'Amazon' && p.sourcePlatform !== 'amazon')
+        return false;
+      if (activeFilter === 'Flipkart' && p.sourcePlatform !== 'flipkart')
+        return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sourcePlatform.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    unifiedPage,
+    catalogSegment,
+    selectedCategory,
+    selectedProductCategory,
+    activeFilter,
+    debouncedQuery,
+  ]);
 
   const filteredProducts = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
@@ -673,11 +734,51 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         ) : (
           <div className="sv-content-crossfade flex flex-col gap-4 sm:gap-6">
             <section aria-label="Shop catalog" className="flex flex-col gap-2 sm:gap-3">
+              {/* Catalog Segment Pills */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Filter catalog type"
+                  className="sv-filter-strip"
+                >
+                  {(
+                    [
+                      { id: 'ALL', label: 'All' },
+                      { id: 'NORMAL', label: 'Direct Buy (Normal)' },
+                      { id: 'FIXED', label: 'Fixed Store' },
+                      { id: 'REQUEST', label: 'Request Price' },
+                    ] as const
+                  ).map((seg) => (
+                    <Chip
+                      key={seg.id}
+                      interactive
+                      active={catalogSegment === seg.id}
+                      onClick={() => {
+                        setCatalogSegment(seg.id);
+                        setFeedLimit(24);
+                      }}
+                    >
+                      {seg.label}
+                    </Chip>
+                  ))}
+                </div>
+                {myRequests.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setQuotesDrawerOpen(true)}
+                  >
+                    My Quotes ({myRequests.length})
+                  </Button>
+                )}
+              </div>
+
               {/* Dynamic Product Category Pills */}
               <div
                 role="group"
                 aria-label="Filter deals by product category"
-                className="sv-category-strip"
+                className="sv-filter-strip"
               >
                 {productCategories.map((cat) => {
                   const active = selectedProductCategory === cat;
@@ -723,7 +824,193 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                 </div>
               )}
 
-              {filteredProducts.length === 0 ? (
+              {catalogSegment === 'ALL' && viewMode === 'grid' ? (
+                mixedFeedItems.length === 0 && !unifiedLoading ? (
+                  <EmptyState
+                    title="No matching products"
+                    description="No deals or Fixed Store items match your current category, search, or filter."
+                    action={{
+                      label: 'Reset filters',
+                      onClick: () => {
+                        setCatalogSegment('ALL');
+                        setActiveFilter('All');
+                        setSelectedCategory('ALL');
+                        setSelectedProductCategory('All');
+                        setQuery('');
+                      },
+                    }}
+                  />
+                ) : (
+                  <>
+                    <motion.div
+                      layout={!shouldReduceMotion}
+                      className="sv-product-grid"
+                    >
+                      {mixedFeedItems.map((item) => {
+                        if (
+                          item.catalogType === 'FIXED' &&
+                          item.pricingMode !== 'REQUEST'
+                        ) {
+                          return (
+                            <FixedProductCard
+                              key={item.id}
+                              product={item}
+                              onInspect={(prod) => setFixedInspectProduct(prod)}
+                              onBuyNow={(prod) =>
+                                setDirectBuyTarget({ product: prod })
+                              }
+                              className="w-full"
+                            />
+                          );
+                        }
+                        if (item.pricingMode === 'REQUEST') {
+                          const req =
+                            myRequestByProductId.get(item.id) ??
+                            item.myRequest ??
+                            null;
+                          return (
+                            <RequestPriceCard
+                              key={item.id}
+                              product={{
+                                id: item.id,
+                                name: item.name,
+                                imageUrl: item.imageUrl,
+                                category: item.category,
+                                available: item.available,
+                                status: item.status,
+                                myRequest: req,
+                              }}
+                              myRequest={req}
+                              viewerRole="user"
+                              requesting={requestingId === item.id}
+                              requestError={requestErrors[item.id] ?? null}
+                              onRequestPrice={(pid) =>
+                                void handleRequestPrice(pid)
+                              }
+                              onRetry={(pid) => void handleRequestPrice(pid)}
+                              onPreload={() => preloadProduct(item)}
+                              onAcceptAndBuy={(_prod, quote) =>
+                                handleBuyNow(item, quote)
+                              }
+                              onInspect={() => handleInspect(item)}
+                              className="w-full"
+                            />
+                          );
+                        }
+                        return (
+                          <ProductCard
+                            key={item.id}
+                            product={item}
+                            saved={savedIds.includes(item.id)}
+                            isOpening={openingProductId === item.id}
+                            onToggleSave={handleToggleSave}
+                            onPreload={preloadProduct}
+                            onBuyNow={(p) => handleBuyNow(p)}
+                            onInspect={handleInspect}
+                            className="w-full"
+                          />
+                        );
+                      })}
+                    </motion.div>
+
+                    {unifiedPage?.hasMore && feedLimit < 100 && (
+                      <div className="flex justify-center pt-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            setFeedLimit((prev) => Math.min(prev + 24, 100))
+                          }
+                        >
+                          Load More Products
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )
+              ) : catalogSegment === 'FIXED' ? (
+                visibleDirectFixedCatalog.length === 0 ? (
+                  <EmptyState
+                    title="No Fixed Store products"
+                    description="No direct-order fixed catalog items match your current filter."
+                    action={{
+                      label: 'Show all',
+                      onClick: () => {
+                        setCatalogSegment('ALL');
+                        setSelectedProductCategory('All');
+                      },
+                    }}
+                  />
+                ) : (
+                  <BentoStagger className="sv-product-grid">
+                    {visibleDirectFixedCatalog.map((item) => (
+                      <BentoTile key={item.id} className="flex">
+                        <FixedProductCard
+                          product={item}
+                          onInspect={(prod) => setFixedInspectProduct(prod)}
+                          onBuyNow={(prod) =>
+                            setDirectBuyTarget({ product: prod })
+                          }
+                          className="w-full"
+                        />
+                      </BentoTile>
+                    ))}
+                  </BentoStagger>
+                )
+              ) : catalogSegment === 'REQUEST' ? (
+                visibleSpecialCatalog.length === 0 ? (
+                  <EmptyState
+                    title="No Request-Price products"
+                    description="No Price-on-Request products match your current filter."
+                    action={{
+                      label: 'Show all',
+                      onClick: () => {
+                        setCatalogSegment('ALL');
+                        setSelectedProductCategory('All');
+                      },
+                    }}
+                  />
+                ) : (
+                  <BentoStagger className="sv-product-grid">
+                    {visibleSpecialCatalog.map((item) => {
+                      const req =
+                        myRequestByProductId.get(item.id) ??
+                        item.myRequest ??
+                        null;
+                      return (
+                        <BentoTile key={item.id} className="flex">
+                          <RequestPriceCard
+                            product={{
+                              id: item.id,
+                              name: item.name,
+                              imageUrl: item.imageUrl,
+                              category: item.category,
+                              available: item.available,
+                              status: item.status,
+                              myRequest: req,
+                            }}
+                            myRequest={req}
+                            viewerRole="user"
+                            requesting={requestingId === item.id}
+                            requestError={requestErrors[item.id] ?? null}
+                            onRequestPrice={(pid) =>
+                              void handleRequestPrice(pid)
+                            }
+                            onRetry={(pid) => void handleRequestPrice(pid)}
+                            onPreload={() => preloadProduct(item)}
+                            onAcceptAndBuy={(_prod, quote) =>
+                              handleBuyNow(item, quote)
+                            }
+                            onInspect={() => handleInspect(item)}
+                            className="w-full"
+                          />
+                        </BentoTile>
+                      );
+                    })}
+                  </BentoStagger>
+                )
+              ) : filteredProducts.length === 0 ? (
                 visibleDirectFixedCatalog.length === 0 &&
                 visibleSpecialCatalog.length === 0 ? (
                   <EmptyState
@@ -928,7 +1215,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             </section>
 
             {/* Direct Store • Fixed Catalog Section */}
-            {visibleDirectFixedCatalog.length > 0 && (
+            {catalogSegment === 'NORMAL' && visibleDirectFixedCatalog.length > 0 && (
               <section
                 aria-label="Direct Store Fixed Catalog"
                 className="flex flex-col gap-3 pt-2"
@@ -968,7 +1255,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             )}
 
             {/* Special Deals • Request Price Section */}
-            {visibleSpecialCatalog.length > 0 && (
+            {catalogSegment === 'NORMAL' && visibleSpecialCatalog.length > 0 && (
               <section
                 aria-label="Special Deals Request Price"
                 className="flex flex-col gap-3 pt-2"

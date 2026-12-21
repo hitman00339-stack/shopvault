@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, FileText } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { drawPdfDiagonalWatermark, formatPdfCurrency } from '../../lib/pdfWatermark';
 import { BottomSheet, Button, Card, Chip, Input } from '../ui';
 import type { Brand, DirectOrder, OrderSubmission, Product } from '../../data/products';
 import {
@@ -13,7 +14,6 @@ import {
 } from '../../lib/api';
 import {
   calculateOrderFinances,
-  formatINR,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
 
@@ -284,10 +284,10 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
         ({ order, productName, adminCommission, sellerStatus }) => [
           order.orderDate,
           order.orderId || order.id.slice(-6),
-          formatINR(order.orderAmount),
+          formatPdfCurrency(order.orderAmount),
           productName,
           order.forUserName || order.reviewerProfileName || 'Shopper',
-          formatINR(adminCommission),
+          formatPdfCurrency(adminCommission),
           order.reviewLink || '-',
           sellerStatus,
         ],
@@ -295,7 +295,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       ...filteredDirectOrders.map((d) => [
         d.createdAt.slice(0, 10),
         d.orderNumber,
-        formatINR(d.totalAmount),
+        formatPdfCurrency(d.totalAmount),
         `${d.productName} (Qty ${d.quantity})`,
         d.customerName,
         'Rs. 0',
@@ -306,6 +306,7 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
 
     autoTable(doc, {
       startY: 76,
+      margin: { top: 76, left: 40, right: 40, bottom: 44 },
       head: [
         [
           'Order Date',
@@ -322,6 +323,30 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       styles: { fontSize: 8.5, cellPadding: 5, overflow: 'linebreak' },
       headStyles: { fillColor: [26, 127, 75], textColor: 255 },
     });
+
+    const totalPages = doc.getNumberOfPages();
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    for (let p = 1; p <= totalPages; p += 1) {
+      doc.setPage(p);
+      drawPdfDiagonalWatermark(doc, {
+        text: 'ShopVault',
+        subtitle: 'Financial & Order Export',
+        opacity: 0.065,
+        angle: -35,
+      });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(110, 110, 115);
+      doc.text(
+        `ShopVault — Generated ${new Date().toISOString().slice(0, 10)}`,
+        40,
+        pageH - 20,
+      );
+      doc.text(`Page ${p} of ${totalPages}`, pageW - 40, pageH - 20, {
+        align: 'right',
+      });
+    }
 
     doc.save('shopvault-orders-export.pdf');
     onExported?.(`Downloaded PDF (${totalExportCount} orders).`);

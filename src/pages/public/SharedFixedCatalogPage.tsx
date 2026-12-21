@@ -39,6 +39,7 @@ import {
   type PublicFixedCatalogItem,
 } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
+import { useCategories } from '../../hooks/useCategories';
 import { queryKeys } from '../../lib/queryClient';
 import { useTheme } from '../../lib/theme';
 
@@ -102,10 +103,19 @@ export function SharedFixedCatalogPage() {
     [myRequests],
   );
 
+  const { categoryPills: apiCategoryPills } = useCategories();
+
   const categories = useMemo(() => {
     const items = catalog?.products ?? [];
-    const seen = new Set<string>();
+    const seen = new Set<string>(['all']);
     const list: string[] = ['All'];
+    for (const pill of apiCategoryPills) {
+      const k = pill.trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        list.push(pill);
+      }
+    }
     for (const p of items) {
       const clean = (p.category ?? '').trim();
       if (clean && !seen.has(clean.toLowerCase())) {
@@ -114,7 +124,7 @@ export function SharedFixedCatalogPage() {
       }
     }
     return list;
-  }, [catalog]);
+  }, [apiCategoryPills, catalog]);
 
   const filteredProducts = useMemo(() => {
     const items = catalog?.products ?? [];
@@ -185,6 +195,7 @@ export function SharedFixedCatalogPage() {
         title: catalog.title,
         generatedAt: catalog.createdAt,
         products: catalog.products,
+        isShared: true,
       });
       setToastTone('success');
       setToast(`Downloaded ${filename}.`);

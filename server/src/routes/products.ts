@@ -292,11 +292,33 @@ router.get('/', async (req, res: Response): Promise<void> => {
   try {
     const caller = getOptionalAuthPayload(req);
     const isAdmin = caller?.role === 'admin';
-    const { take, skip } = parsePaginationParams(
+    const rawPage =
+      req.query.page !== undefined ? Number(req.query.page) : undefined;
+    const rawLimit =
+      req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+    const useEnvelope =
+      req.query.page !== undefined ||
+      String(req.query.envelope ?? '') === '1' ||
+      String(req.query.paginated ?? '').toLowerCase() === 'true';
+
+    const page =
+      rawPage !== undefined && Number.isFinite(rawPage) && rawPage >= 1
+        ? Math.floor(rawPage)
+        : 1;
+    const { take: defaultTake, skip: defaultSkip } = parsePaginationParams(
       req.query as Record<string, unknown>,
       24,
       100,
     );
+    const take =
+      rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(100, Math.floor(rawLimit))
+        : defaultTake;
+    const skip =
+      rawPage !== undefined && Number.isFinite(rawPage) && rawPage >= 1
+        ? (page - 1) * take
+        : defaultSkip;
+
     const rawPricingMode =
       typeof req.query.pricingMode === 'string'
         ? req.query.pricingMode.trim().toUpperCase()
@@ -328,13 +350,16 @@ router.get('/', async (req, res: Response): Promise<void> => {
     const where: Record<string, unknown> =
       andClauses.length > 0 ? { AND: andClauses } : {};
 
-    const products = await prisma.product.findMany({
-      where,
-      select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
-      orderBy: { createdAt: 'desc' },
-      take,
-      skip,
-    });
+    const [total, products] = await Promise.all([
+      prisma.product.count({ where }),
+      prisma.product.findMany({
+        where,
+        select: isAdmin ? ADMIN_LIST_PRODUCT_SELECT : PUBLIC_LIST_PRODUCT_SELECT,
+        orderBy: { createdAt: 'desc' },
+        take,
+        skip,
+      }),
+    ]);
 
     const requestIds = !isAdmin
       ? products
@@ -343,16 +368,24 @@ router.get('/', async (req, res: Response): Promise<void> => {
       : [];
     const reqMap = await loadCallerRequestsMap(caller, requestIds);
 
-    res.json(
-      products.map((p) =>
-        serializeProduct(p, isAdmin, {
-          myRequest:
-            !isAdmin && p.pricingMode === 'REQUEST'
-              ? reqMap.get(p.id) ?? null
-              : undefined,
-        }),
-      ),
+    const serialized = products.map((p) =>
+      serializeProduct(p, isAdmin, {
+        myRequest:
+          !isAdmin && p.pricingMode === 'REQUEST'
+            ? reqMap.get(p.id) ?? null
+            : undefined,
+      }),
     );
+    const hasMore = skip + serialized.length < total;
+    res.setHeader('X-Total-Count', String(total));
+    res.setHeader('X-Has-More', hasMore ? 'true' : 'false');
+
+    if (useEnvelope) {
+      res.json({ items: serialized, total, page, hasMore });
+      return;
+    }
+
+    res.json(serialized);
   } catch (err) {
     console.error('Get products error:', err);
     res.status(500).json({ error: 'Failed to load products.' });
@@ -369,11 +402,32 @@ router.get(
         res.status(401).json({ error: 'Authentication required.' });
         return;
       }
-      const { take, skip } = parsePaginationParams(
+      const rawPage =
+        req.query.page !== undefined ? Number(req.query.page) : undefined;
+      const rawLimit =
+        req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+      const useEnvelope =
+        req.query.page !== undefined ||
+        String(req.query.envelope ?? '') === '1' ||
+        String(req.query.paginated ?? '').toLowerCase() === 'true';
+
+      const page =
+        rawPage !== undefined && Number.isFinite(rawPage) && rawPage >= 1
+          ? Math.floor(rawPage)
+          : 1;
+      const { take: defaultTake, skip: defaultSkip } = parsePaginationParams(
         req.query as Record<string, unknown>,
         24,
         100,
       );
+      const take =
+        rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit >= 1
+          ? Math.min(100, Math.floor(rawLimit))
+          : defaultTake;
+      const skip =
+        rawPage !== undefined && Number.isFinite(rawPage) && rawPage >= 1
+          ? (page - 1) * take
+          : defaultSkip;
       const rawPricingMode =
         typeof req.query.pricingMode === 'string'
           ? req.query.pricingMode.trim().toUpperCase()
@@ -414,19 +468,22 @@ router.get(
       }
       const where: Record<string, unknown> = { AND: medAndClauses };
 
-      const products = await prisma.product.findMany({
-        where,
-        select: {
-          ...PUBLIC_LIST_PRODUCT_SELECT,
-          mediatorCommissions: {
-            where: { mediatorId: req.user.userId },
-            select: { commissionAmount: true, isVisible: true },
+      const [total, products] = await Promise.all([
+        prisma.product.count({ where }),
+        prisma.product.findMany({
+          where,
+          select: {
+            ...PUBLIC_LIST_PRODUCT_SELECT,
+            mediatorCommissions: {
+              where: { mediatorId: req.user.userId },
+              select: { commissionAmount: true, isVisible: true },
+            },
           },
-        },
-        orderBy: { createdAt: 'desc' },
-        take,
-        skip,
-      });
+          orderBy: { createdAt: 'desc' },
+          take,
+          skip,
+        }),
+      ]);
 
       const visibleProducts = products.filter(
         (p) => p.mediatorCommissions[0]?.isVisible !== false,
@@ -436,26 +493,35 @@ router.get(
         .map((p) => p.id);
       const reqMap = await loadCallerRequestsMap(req.user, requestIds);
 
-      res.json(
-        visibleProducts.map((p) => {
-          const isRequestOnly = p.pricingMode === 'REQUEST';
-          const myReq = isRequestOnly ? reqMap.get(p.id) ?? null : undefined;
-          const quotedComm =
-            myReq &&
-            (myReq.status === 'QUOTED' || myReq.status === 'ACCEPTED') &&
-            typeof myReq.quotedMediatorCommission === 'number'
-              ? myReq.quotedMediatorCommission
-              : 0;
-          return serializeProduct(p, false, {
-            mediatorCommission: isRequestOnly
-              ? quotedComm
-              : p.catalogType === 'FIXED'
-                ? undefined
-                : p.mediatorCommissions[0]?.commissionAmount ?? 0,
-            myRequest: myReq,
-          });
-        }),
-      );
+      const serialized = visibleProducts.map((p) => {
+        const isRequestOnly = p.pricingMode === 'REQUEST';
+        const myReq = isRequestOnly ? reqMap.get(p.id) ?? null : undefined;
+        const quotedComm =
+          myReq &&
+          (myReq.status === 'QUOTED' || myReq.status === 'ACCEPTED') &&
+          typeof myReq.quotedMediatorCommission === 'number'
+            ? myReq.quotedMediatorCommission
+            : 0;
+        return serializeProduct(p, false, {
+          mediatorCommission: isRequestOnly
+            ? quotedComm
+            : p.catalogType === 'FIXED'
+              ? undefined
+              : p.mediatorCommissions[0]?.commissionAmount ?? 0,
+          myRequest: myReq,
+        });
+      });
+
+      const hasMore = skip + products.length < total;
+      res.setHeader('X-Total-Count', String(total));
+      res.setHeader('X-Has-More', hasMore ? 'true' : 'false');
+
+      if (useEnvelope) {
+        res.json({ items: serialized, total, page, hasMore });
+        return;
+      }
+
+      res.json(serialized);
     } catch (err) {
       console.error('Get mediator products error:', err);
       res.status(500).json({ error: 'Failed to load mediator deals.' });

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 
 export interface DualImageCrossfadeProps {
   src: string;
@@ -11,6 +12,7 @@ export interface DualImageCrossfadeProps {
 /**
  * Product image container with crossfade (when a secondary image exists)
  * or subtle curtain sheen sweep + gentle zoom on hover.
+ * Falls back to DEFAULT_PRODUCT_IMAGE cleanly on broken image URLs.
  */
 export function DualImageCrossfade({
   src,
@@ -20,7 +22,12 @@ export function DualImageCrossfade({
 }: DualImageCrossfadeProps) {
   const shouldReduceMotion = useReducedMotion();
   const [hovered, setHovered] = useState(false);
+  const [primarySrc, setPrimarySrc] = useState(src || DEFAULT_PRODUCT_IMAGE);
   const hasSecondary = Boolean(secondarySrc && secondarySrc !== src);
+
+  useEffect(() => {
+    setPrimarySrc(src || DEFAULT_PRODUCT_IMAGE);
+  }, [src]);
 
   return (
     <div
@@ -29,10 +36,15 @@ export function DualImageCrossfade({
       onMouseLeave={() => setHovered(false)}
     >
       <motion.img
-        src={src}
+        src={primarySrc}
         alt={alt}
         loading="lazy"
         decoding="async"
+        onError={() => {
+          if (primarySrc !== DEFAULT_PRODUCT_IMAGE) {
+            setPrimarySrc(DEFAULT_PRODUCT_IMAGE);
+          }
+        }}
         animate={
           shouldReduceMotion
             ? undefined

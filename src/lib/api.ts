@@ -768,6 +768,71 @@ function normalizeProduct(p: Product): Product {
   };
 }
 
+export interface PaginatedProductsResponse {
+  items: Product[];
+  total: number;
+  page: number;
+  hasMore: boolean;
+}
+
+export async function fetchProductsPaginated(params?: {
+  page?: number;
+  limit?: number;
+  pricingMode?: PricingMode;
+  catalogType?: 'NORMAL' | 'FIXED';
+  category?: string;
+}): Promise<PaginatedProductsResponse> {
+  const qs = new URLSearchParams();
+  qs.set('page', String(params?.page ?? 1));
+  qs.set('limit', String(params?.limit ?? 24));
+  qs.set('envelope', '1');
+  if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.catalogType) qs.set('catalogType', params.catalogType);
+  if (params?.category && params.category.toLowerCase() !== 'all') {
+    qs.set('category', params.category);
+  }
+  const res = await apiClient<PaginatedProductsResponse>(
+    `/api/products?${qs.toString()}`,
+  );
+  return {
+    items: (res.items ?? []).map(normalizeProduct),
+    total: Number(res.total ?? 0),
+    page: Number(res.page ?? params?.page ?? 1),
+    hasMore: Boolean(res.hasMore),
+  };
+}
+
+export async function fetchMediatorProductsPaginated(params?: {
+  page?: number;
+  limit?: number;
+  pricingMode?: PricingMode;
+  catalogType?: 'NORMAL' | 'FIXED';
+  category?: string;
+}): Promise<PaginatedProductsResponse> {
+  if (!getAuthToken()) {
+    return { items: [], total: 0, page: params?.page ?? 1, hasMore: false };
+  }
+  const qs = new URLSearchParams();
+  qs.set('page', String(params?.page ?? 1));
+  qs.set('limit', String(params?.limit ?? 24));
+  qs.set('envelope', '1');
+  if (params?.pricingMode) qs.set('pricingMode', params.pricingMode);
+  if (params?.catalogType) qs.set('catalogType', params.catalogType);
+  if (params?.category && params.category.toLowerCase() !== 'all') {
+    qs.set('category', params.category);
+  }
+  const res = await apiClient<PaginatedProductsResponse>(
+    `/api/products/mediator?${qs.toString()}`,
+    { cache: 'no-store' },
+  );
+  return {
+    items: (res.items ?? []).map(normalizeProduct),
+    total: Number(res.total ?? 0),
+    page: Number(res.page ?? params?.page ?? 1),
+    hasMore: Boolean(res.hasMore),
+  };
+}
+
 export async function fetchProducts(params?: {
   pricingMode?: PricingMode;
   catalogType?: 'NORMAL' | 'FIXED';
@@ -1964,4 +2029,69 @@ export async function updateDirectOrderStatus(
   void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
   void queryClient.invalidateQueries({ queryKey: ['admin', 'fixed-catalog'] });
   return normalizeDirectOrder(updated);
+}
+
+export interface ProductCategoryRecord {
+  id: string;
+  name: string;
+  slug: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  productCount?: number;
+}
+
+export async function fetchCategories(options?: {
+  includeInactive?: boolean;
+}): Promise<ProductCategoryRecord[]> {
+  const qs = options?.includeInactive ? '?includeInactive=true' : '';
+  return apiClient<ProductCategoryRecord[]>(`/api/categories${qs}`);
+}
+
+export async function createCategory(payload: {
+  name: string;
+  sortOrder?: number;
+  isActive?: boolean;
+}): Promise<ProductCategoryRecord> {
+  const created = await apiClient<ProductCategoryRecord>('/api/categories', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.categories });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.adminCategories });
+  return created;
+}
+
+export async function updateCategory(
+  id: string,
+  payload: { name?: string; sortOrder?: number; isActive?: boolean },
+): Promise<ProductCategoryRecord> {
+  const updated = await apiClient<ProductCategoryRecord>(
+    `/api/categories/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+  void queryClient.invalidateQueries({ queryKey: queryKeys.categories });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.adminCategories });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return updated;
+}
+
+export async function deleteCategory(
+  id: string,
+  options?: { reassignToOther?: boolean },
+): Promise<{ deleted: boolean; reassignedCount: number }> {
+  const qs = options?.reassignToOther ? '?reassign=other' : '';
+  const res = await apiClient<{ deleted: boolean; reassignedCount: number }>(
+    `/api/categories/${encodeURIComponent(id)}${qs}`,
+    { method: 'DELETE' },
+  );
+  void queryClient.invalidateQueries({ queryKey: queryKeys.categories });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.adminCategories });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.products });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorProducts });
+  return res;
 }

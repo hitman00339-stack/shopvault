@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -31,12 +31,14 @@ import {
   toggleProductVisibility,
   type AdminFixedCatalogProduct,
 } from '../../lib/api';
+import { useCategories } from '../../hooks/useCategories';
 import { queryKeys } from '../../lib/queryClient';
 
 export function FixedCatalogPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [limit, setLimit] = useState(24);
+  const [selectedCategory, setSelectedCategory] = useState('All');
   const [sharing, setSharing] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [lastShareUrl, setLastShareUrl] = useState<string | null>(null);
@@ -55,7 +57,16 @@ export function FixedCatalogPage() {
     placeholderData: (prev) => prev,
   });
 
+  const { categoryPills } = useCategories();
   const products = data?.products ?? [];
+  const visibleProducts = useMemo(() => {
+    if (selectedCategory === 'All') return products;
+    return products.filter(
+      (p) =>
+        (p.category ?? '').trim().toLowerCase() ===
+        selectedCategory.trim().toLowerCase(),
+    );
+  }, [products, selectedCategory]);
   const totalCount = data?.totalCount ?? products.length;
   const hasMore = Boolean(data?.hasMore);
 
@@ -384,6 +395,26 @@ export function FixedCatalogPage() {
           </Card>
         )}
 
+        <div
+          role="group"
+          aria-label="Filter fixed catalog by category"
+          className="sv-filter-strip"
+        >
+          {categoryPills.map((cat) => {
+            const active = selectedCategory === cat;
+            return (
+              <Chip
+                key={cat}
+                interactive
+                active={active}
+                onClick={() => setSelectedCategory(cat)}
+              >
+                {cat}
+              </Chip>
+            );
+          })}
+        </div>
+
         {isLoading && products.length === 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
             {[0, 1, 2, 3].map((idx) => (
@@ -414,13 +445,27 @@ export function FixedCatalogPage() {
               Retry
             </Button>
           </Card>
-        ) : products.length === 0 ? (
+        ) : visibleProducts.length === 0 ? (
           <EmptyState
-            title="No Fixed Products yet"
-            description="Create a Fixed Product so it appears in your shareable Fixed Catalog and PDF export."
+            title={
+              selectedCategory === 'All'
+                ? 'No Fixed Products yet'
+                : `No Fixed Products in ${selectedCategory}`
+            }
+            description={
+              selectedCategory === 'All'
+                ? 'Create a Fixed Product so it appears in your shareable Fixed Catalog and PDF export.'
+                : 'Try selecting another category or add a new Fixed Product in this category.'
+            }
             action={{
-              label: 'Add Fixed Product',
-              onClick: () => navigate('/admin/products/new?type=FIXED'),
+              label:
+                selectedCategory === 'All'
+                  ? 'Add Fixed Product'
+                  : 'Show all categories',
+              onClick: () =>
+                selectedCategory === 'All'
+                  ? navigate('/admin/products/new?type=FIXED')
+                  : setSelectedCategory('All'),
             }}
           />
         ) : (
@@ -428,12 +473,12 @@ export function FixedCatalogPage() {
             <Table
               ariaLabel="Admin Fixed Catalog products"
               columns={columns}
-              rows={products}
+              rows={visibleProducts}
               keyExtractor={(row) => row.id}
             />
 
             <div className="sv-mobile-cards">
-              {products.map((row) => (
+              {visibleProducts.map((row) => (
                 <Card key={row.id} className="flex flex-col gap-3">
                   <div className="flex items-start gap-3">
                     <div className="sv-admin-thumb sv-admin-thumb--lg shrink-0">

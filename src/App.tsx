@@ -52,6 +52,11 @@ const FixedCatalogPage = lazy(() =>
     default: m.FixedCatalogPage,
   })),
 );
+const CategoriesPage = lazy(() =>
+  import('./pages/admin/CategoriesPage').then((m) => ({
+    default: m.CategoriesPage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -398,6 +403,18 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <BrandsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/categories"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <CategoriesPage />
+                  </Suspense>
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />
