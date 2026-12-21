@@ -398,11 +398,25 @@
 /* Tabs with Sliding Pill / Underline Indicator */
 .sv-tablist {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-8);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: var(--space-8);
   border-bottom: var(--hairline) solid var(--line);
   scrollbar-width: none;
+  mask-image: linear-gradient(to right, var(--ink) 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, var(--ink) 90%, transparent 100%);
+}
+
+@media (min-width: 768px) {
+  .sv-tablist {
+    mask-image: none;
+    -webkit-mask-image: none;
+    padding-bottom: 0;
+    gap: var(--space-4);
+  }
 }
 
 .sv-tablist::-webkit-scrollbar {
@@ -437,7 +451,8 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-8);
-  min-width: var(--tap-mobile);
+  flex-shrink: 0;
+  min-width: max-content;
   min-height: var(--tap-mobile);
   padding: var(--space-8) var(--space-12);
   background: transparent;

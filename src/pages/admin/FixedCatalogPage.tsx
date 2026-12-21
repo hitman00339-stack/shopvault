@@ -318,7 +318,7 @@ export function FixedCatalogPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap md:flex-nowrap items-center gap-2 w-full md:w-auto shrink-0">
             <Button
               type="button"
               variant="secondary"
@@ -326,6 +326,7 @@ export function FixedCatalogPage() {
               loading={sharing}
               leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
               onClick={() => void handleShare()}
+              className="flex-1 md:flex-none"
             >
               Share Fixed Catalog
             </Button>
@@ -336,6 +337,7 @@ export function FixedCatalogPage() {
               loading={downloadingPdf}
               leftIcon={<FileText className="w-4 h-4" aria-hidden="true" />}
               onClick={() => void handleDownloadPdf()}
+              className="flex-1 md:flex-none"
             >
               Download PDF
             </Button>
@@ -348,6 +350,7 @@ export function FixedCatalogPage() {
               fullWidth={false}
               onMouseEnter={prefetchFormDependencies}
               onClick={() => navigate('/admin/products/new?type=FIXED')}
+              className="w-full md:w-auto"
             />
           </div>
         </header>
@@ -498,21 +501,19 @@ export function FixedCatalogPage() {
                         {row.isVisible !== false ? 'Visible' : 'Hidden'}
                       </span>
                     </button>
-                    <div className="flex items-center gap-2">
+                    <div className="sv-mobile-action-row pt-2 border-t border-line w-full">
                       <Button
                         type="button"
                         variant="ghost"
-                        size="sm"
-                        leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                        leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
                         onClick={() => void handleCopyProductLink(row)}
                       >
-                        Link
+                        Copy Link
                       </Button>
                       <Button
                         type="button"
                         variant="secondary"
-                        size="sm"
-                        leftIcon={<Edit3 className="w-3.5 h-3.5" aria-hidden="true" />}
+                        leftIcon={<Edit3 className="w-4 h-4" aria-hidden="true" />}
                         onClick={() => navigate(`/admin/products/${row.id}/edit`)}
                       >
                         Edit

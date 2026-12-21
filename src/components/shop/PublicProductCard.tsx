@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Lock } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
 import { DualImageCrossfade, TiltCard } from '../motion';
@@ -18,7 +20,26 @@ export function PublicProductCard({
   onBuyNow,
   className = '',
 }: PublicProductCardProps) {
+  const shouldReduceMotion = useReducedMotion();
+  const [isOpeningLocal, setIsOpeningLocal] = useState(false);
+  const openingTimerRef = useRef<number | null>(null);
   const isLoggedIn = Boolean(getAuthToken());
+
+  useEffect(() => {
+    return () => {
+      if (openingTimerRef.current) window.clearTimeout(openingTimerRef.current);
+    };
+  }, []);
+
+  const handleBuyClick = () => {
+    if (isOpeningLocal) return;
+    setIsOpeningLocal(true);
+    openingTimerRef.current = window.setTimeout(() => {
+      setIsOpeningLocal(false);
+      openingTimerRef.current = null;
+    }, 650);
+    onBuyNow?.(product);
+  };
   const isRequestOnly = product.pricingMode === 'REQUEST';
   const isSoldOut =
     (product.status ?? '').toLowerCase() === 'sold_out' ||
@@ -134,13 +155,32 @@ export function PublicProductCard({
                 Sold out
               </Button>
             ) : (
-              <Button
-                variant="primary"
-                fullWidth
-                onClick={() => onBuyNow?.(product)}
+              <motion.button
+                type="button"
+                disabled={isOpeningLocal}
+                aria-busy={isOpeningLocal || undefined}
+                whileTap={
+                  shouldReduceMotion || isOpeningLocal
+                    ? undefined
+                    : { scale: 0.96 }
+                }
+                transition={{ duration: 0.14 }}
+                onClick={handleBuyClick}
+                className={`sv-btn sv-btn--primary sv-btn--full ${
+                  isOpeningLocal ? 'sv-btn--opening' : ''
+                }`.trim()}
               >
-                {isRequestOnly ? 'Request This' : 'Buy Now'}
-              </Button>
+                {isOpeningLocal && (
+                  <span className="sv-spinner" aria-hidden="true" />
+                )}
+                <span>
+                  {isOpeningLocal
+                    ? 'Opening...'
+                    : isRequestOnly
+                      ? 'Request This'
+                      : 'Buy Now'}
+                </span>
+              </motion.button>
             )}
           </div>
         </div>

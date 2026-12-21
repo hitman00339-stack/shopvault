@@ -109,6 +109,7 @@ export function ProductsPage() {
     null,
   );
   const [mobileAddSheetOpen, setMobileAddSheetOpen] = useState(false);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(
@@ -468,15 +469,42 @@ export function ProductsPage() {
   return (
     <AppShell variant="admin" title="Products">
       <div className="flex flex-col gap-6 pb-20 md:pb-0">
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-col gap-2">
-            <h1 className="sv-h1 text-ink">Shop Products</h1>
-            <p className="sv-body text-ink-secondary m-0">
-              Manage Amazon and Flipkart sourced listings, inventory counts, and offer pricing.
-            </p>
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1 min-w-0">
+              <h1 className="sv-h1 text-ink">Shop Products</h1>
+              <p className="sv-body text-ink-secondary m-0">
+                Manage Amazon and Flipkart sourced listings, inventory counts, and offer pricing.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="sv-icon-btn md:hidden shrink-0"
+              aria-label="More catalog actions"
+              onClick={() => setMobileHeaderMenuOpen(true)}
+            >
+              <MoreVertical className="w-5 h-5" aria-hidden="true" />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="sv-mobile-action-row md:hidden">
+            <Button
+              variant="secondary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => navigate('/admin/products/new?type=NORMAL')}
+            >
+              Add Normal
+            </Button>
+            <Button
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => navigate('/admin/products/new?type=FIXED')}
+            >
+              Add Fixed
+            </Button>
+          </div>
+
+          <div className="hidden md:flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="secondary"
               size="sm"
@@ -528,7 +556,7 @@ export function ProductsPage() {
             >
               Export
             </Button>
-            <div className="hidden md:inline-flex items-center gap-2">
+            <div className="inline-flex items-center gap-2">
               <MorphingCTA
                 stateKey="add-normal-product"
                 label="Add Normal Product"
@@ -566,11 +594,11 @@ export function ProductsPage() {
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 md:gap-3">
             <div
               role="group"
               aria-label="Filter by catalog type"
-              className="flex flex-wrap items-center gap-2"
+              className="sv-filter-strip"
             >
               {CATALOG_FILTERS.map((cf) => (
                 <Chip
@@ -587,12 +615,12 @@ export function ProductsPage() {
               ))}
             </div>
 
-            <span className="h-4 w-px bg-line hidden sm:inline-block" aria-hidden="true" />
+            <span className="h-4 w-px bg-line hidden md:inline-block" aria-hidden="true" />
 
             <div
               role="group"
               aria-label="Filter products"
-              className="flex flex-wrap items-center gap-2"
+              className="sv-filter-strip"
             >
               {FILTERS.map((f) => (
                 <Chip
@@ -739,6 +767,29 @@ export function ProductsPage() {
                       </Chip>
                     </div>
                   </div>
+
+                  <div className="sv-mobile-action-row pt-2 border-t border-line">
+                    <Button
+                      variant="secondary"
+                      leftIcon={<Edit3 className="w-4 h-4" />}
+                      onClick={() => navigate(`/admin/products/${row.id}/edit`)}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      leftIcon={
+                        row.status === 'paused' ? (
+                          <Play className="w-4 h-4" />
+                        ) : (
+                          <Pause className="w-4 h-4" />
+                        )
+                      }
+                      onClick={() => handleTogglePause(row)}
+                    >
+                      {row.status === 'paused' ? 'Resume' : 'Pause'}
+                    </Button>
+                  </div>
                 </Card>
               ))}
             </div>
@@ -766,6 +817,84 @@ export function ProductsPage() {
       >
         Add product
       </Button>
+
+      <BottomSheet
+        open={mobileHeaderMenuOpen}
+        onClose={() => setMobileHeaderMenuOpen(false)}
+        title="Catalog Actions"
+      >
+        <div className="flex flex-col gap-2">
+          <Button
+            variant="secondary"
+            fullWidth
+            leftIcon={<Layers className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              navigate('/admin/fixed-catalog');
+            }}
+          >
+            Open Fixed Catalog
+          </Button>
+          <Button
+            variant="secondary"
+            fullWidth
+            loading={sharingFixed}
+            leftIcon={<Share2 className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              void handleShareFixedCatalog();
+            }}
+          >
+            Share Fixed Catalog
+          </Button>
+          <Button
+            variant="secondary"
+            fullWidth
+            loading={downloadingPdf}
+            leftIcon={<FileText className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              void handleDownloadFixedPdf();
+            }}
+          >
+            Download Fixed PDF
+          </Button>
+          <Button
+            variant="secondary"
+            fullWidth
+            loading={sharingSpecial}
+            leftIcon={<Share2 className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              void handleShareSpecialCatalog();
+            }}
+          >
+            Share Special Catalog
+          </Button>
+          <Button
+            variant="secondary"
+            fullWidth
+            leftIcon={<Tag className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              navigate('/admin/brands');
+            }}
+          >
+            Manage Brands
+          </Button>
+          <Button
+            variant="secondary"
+            fullWidth
+            leftIcon={<Download className="w-4 h-4" />}
+            onClick={() => {
+              setMobileHeaderMenuOpen(false);
+              setExportOpen(true);
+            }}
+          >
+            Export Data
+          </Button>
+        </div>
+      </BottomSheet>
 
       <BottomSheet
         open={mobileAddSheetOpen}

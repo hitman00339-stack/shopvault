@@ -1,6 +1,15 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
-import { Check, CheckCircle2, Lock, Send, ShoppingBag, XCircle } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Lock,
+  RotateCcw,
+  Send,
+  ShoppingBag,
+  XCircle,
+} from 'lucide-react';
 import { Card, Chip } from '../ui';
 import {
   DualImageCrossfade,
@@ -25,7 +34,10 @@ export interface RequestPriceCardProps {
   myRequest?: PriceRequest | null;
   viewerRole?: 'user' | 'mediator';
   requesting?: boolean;
+  requestError?: string | null;
   onRequestPrice?: (productId: string) => void;
+  onRetry?: (productId: string) => void;
+  onPreload?: () => void;
   onAcceptAndBuy?: (
     product: RequestPriceCardProps['product'],
     request: PriceRequest,
@@ -43,7 +55,10 @@ export function RequestPriceCard({
   myRequest,
   viewerRole = 'user',
   requesting = false,
+  requestError = null,
   onRequestPrice,
+  onRetry,
+  onPreload,
   onAcceptAndBuy,
   onInspect,
   className = '',
@@ -51,17 +66,64 @@ export function RequestPriceCard({
   const shouldReduceMotion = useReducedMotion();
   const { triggerFly } = useFlyToCart();
   const btnWrapRef = useRef<HTMLDivElement>(null);
+  const [isOpeningLocal, setIsOpeningLocal] = useState(false);
+  const [isRequestingLocal, setIsRequestingLocal] = useState(false);
+  const openTimerRef = useRef<number | null>(null);
+  const reqTimerRef = useRef<number | null>(null);
+  const preloadedRef = useRef(false);
 
+  useEffect(() => {
+    if (!requesting && isRequestingLocal) {
+      if (reqTimerRef.current) {
+        window.clearTimeout(reqTimerRef.current);
+        reqTimerRef.current = null;
+      }
+      setIsRequestingLocal(false);
+    }
+  }, [requesting, isRequestingLocal]);
+
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
+      if (reqTimerRef.current) window.clearTimeout(reqTimerRef.current);
+    };
+  }, []);
+
+  const isBusyRequesting = requesting || isRequestingLocal;
   const activeRequest = myRequest ?? product.myRequest ?? null;
   const reqStatus = activeRequest?.status ?? null;
   const isSoldOut =
     (product.status ?? '').toLowerCase() === 'sold_out' ||
     (typeof product.available === 'number' && product.available <= 0);
   const categoryLabel = (product.category ?? '').trim();
+  const ordersHref =
+    viewerRole === 'mediator' ? '/mediator/orders' : '/user/orders';
+
+  const triggerPreload = () => {
+    if (preloadedRef.current || !onPreload) return;
+    preloadedRef.current = true;
+    onPreload();
+  };
 
   const handleRequestClick = () => {
+    if (isBusyRequesting) return;
+    setIsRequestingLocal(true);
+    reqTimerRef.current = window.setTimeout(() => {
+      setIsRequestingLocal(false);
+      reqTimerRef.current = null;
+    }, 800);
     triggerFly(product.imageUrl, btnWrapRef.current);
     onRequestPrice?.(product.id);
+  };
+
+  const handleAcceptClick = () => {
+    if (!activeRequest || isOpeningLocal) return;
+    setIsOpeningLocal(true);
+    openTimerRef.current = window.setTimeout(() => {
+      setIsOpeningLocal(false);
+      openTimerRef.current = null;
+    }, 650);
+    onAcceptAndBuy?.(product, activeRequest);
   };
 
   return (
@@ -73,6 +135,8 @@ export function RequestPriceCard({
       <motion.div
         layout={!shouldReduceMotion}
         transition={{ duration: 0.2, ease: 'easeOut' }}
+        onMouseEnter={triggerPreload}
+        onTouchStart={triggerPreload}
         className="h-full"
       >
         <Card
@@ -157,15 +221,26 @@ export function RequestPriceCard({
                       {formatINR(activeRequest.quotedMediatorCommission)}
                     </span>
                   )}
+                {activeRequest.adminNote && (
+                  <span className="sv-micro text-ink-secondary">
+                    Note: {activeRequest.adminNote}
+                  </span>
+                )}
               </motion.div>
             )}
 
             {reqStatus === 'ACCEPTED' && (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <Chip tone="success">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Order Placed</span>
                 </Chip>
+                <Link
+                  to={ordersHref}
+                  className="sv-label font-medium text-accent no-underline"
+                >
+                  View Orders
+                </Link>
               </div>
             )}
 
@@ -175,6 +250,21 @@ export function RequestPriceCard({
                   <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Request Declined</span>
                 </Chip>
+              </div>
+            )}
+
+            {requestError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2">
+                <span className="sv-micro text-danger">{requestError}</span>
+                {onRetry && (
+                  <button
+                    type="button"
+                    onClick={() => onRetry(product.id)}
+                    className="sv-micro font-medium text-accent bg-transparent border-0 p-0 cursor-pointer underline"
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 
@@ -190,26 +280,33 @@ export function RequestPriceCard({
                 <MorphingCTA
                   stateKey="quoted"
                   label="Accept & Buy Now"
+                  loadingLabel="Opening..."
                   icon={<ShoppingBag className="w-4 h-4" aria-hidden="true" />}
                   variant="primary"
+                  loading={isOpeningLocal}
                   cursorMode="request"
-                  onClick={() => onAcceptAndBuy?.(product, activeRequest)}
+                  onMouseEnter={triggerPreload}
+                  onTouchStart={triggerPreload}
+                  onClick={handleAcceptClick}
                 />
               ) : reqStatus === 'ACCEPTED' ? (
-                <MorphingCTA
-                  stateKey="accepted"
-                  label="Order Placed"
-                  icon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
-                  variant="secondary"
-                  disabled
-                />
+                <Link to={ordersHref} className="no-underline block w-full">
+                  <MorphingCTA
+                    stateKey="accepted"
+                    label="View in Orders"
+                    icon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
+                    variant="secondary"
+                  />
+                </Link>
               ) : reqStatus === 'REJECTED' ? (
                 <MorphingCTA
                   stateKey="rejected"
-                  label="Request Declined"
-                  icon={<XCircle className="w-4 h-4" aria-hidden="true" />}
+                  label="Request Again"
+                  loadingLabel="Sending..."
+                  icon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
                   variant="ghost"
-                  disabled
+                  loading={isBusyRequesting}
+                  onClick={handleRequestClick}
                 />
               ) : reqStatus === 'PENDING' ? (
                 <MorphingCTA
@@ -223,9 +320,10 @@ export function RequestPriceCard({
                 <MorphingCTA
                   stateKey="idle"
                   label="Request This"
+                  loadingLabel="Sending..."
                   icon={<Send className="w-4 h-4" aria-hidden="true" />}
                   variant="primary"
-                  loading={requesting}
+                  loading={isBusyRequesting}
                   cursorMode="request"
                   onClick={handleRequestClick}
                 />

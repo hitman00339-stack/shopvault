@@ -525,12 +525,20 @@ adminRouter.patch(
         body.quotedMediatorCommission,
       );
 
-      if (
-        quotedOfferPrice === undefined &&
-        body.quotedOfferPrice !== undefined
-      ) {
-        res.status(400).json({ error: 'Invalid quotedOfferPrice value.' });
-        return;
+      const numericChecks: Array<[string, number | null | undefined, unknown]> = [
+        ['quotedOfferPrice', quotedOfferPrice, body.quotedOfferPrice],
+        ['quotedMrp', quotedMrp, body.quotedMrp],
+        ['quotedDealFee', quotedDealFee, body.quotedDealFee],
+        ['quotedSellerCommission', quotedSellerCommission, body.quotedSellerCommission],
+        ['quotedMediatorCommission', quotedMediatorCommission, body.quotedMediatorCommission],
+      ];
+      for (const [fieldName, parsed, rawVal] of numericChecks) {
+        if (parsed === undefined && rawVal !== undefined) {
+          res.status(400).json({
+            error: `Invalid ${fieldName} value. Must be a non-negative number.`,
+          });
+          return;
+        }
       }
 
       const nextStatusRaw = String(body.status ?? 'QUOTED')
@@ -541,6 +549,18 @@ adminRouter.patch(
       )
         ? nextStatusRaw
         : 'QUOTED';
+
+      if (
+        nextStatus === 'QUOTED' &&
+        (quotedOfferPrice === undefined
+          ? existing.quotedOfferPrice === null
+          : quotedOfferPrice === null)
+      ) {
+        res.status(400).json({
+          error: 'Offer price (0 or greater) is required when sending a quote.',
+        });
+        return;
+      }
 
       const updated = await prisma.priceRequest.update({
         where: { id },

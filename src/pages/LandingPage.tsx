@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -6,6 +6,7 @@ import { ChevronRight, Layers, Lock, Moon, Sparkles, Sun } from 'lucide-react';
 import { FixedProductCard } from '../components/shop/FixedProductCard';
 import { FixedProductDetailModal } from '../components/shop/FixedProductDetailModal';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
+import { BuyNowSheet } from '../components/shop/BuyNowSheet';
 import { RequestPriceCard } from '../components/shop/RequestPriceCard';
 import {
   AuroraMeshBackground,
@@ -24,6 +25,7 @@ import {
 import {
   createPriceRequest,
   fetchMyPriceRequests,
+  fetchProductCheckoutFee,
   fetchProducts,
   formatINR,
   loadSession,
@@ -31,12 +33,6 @@ import {
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
 import { useTheme } from '../lib/theme';
-
-const BuyNowSheet = lazy(() =>
-  import('../components/shop/BuyNowSheet').then((m) => ({
-    default: m.BuyNowSheet,
-  })),
-);
 
 const DirectCheckoutSheet = lazy(() =>
   import('../components/shop/DirectCheckoutSheet').then((m) => ({
@@ -70,7 +66,7 @@ export function LandingPage() {
     useState<string>('All');
   const [limit, setLimit] = useState(24);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
-  const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [buySheetOpen, setBuySheetOpen] = useState(false);
   const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
     null,
   );
@@ -79,7 +75,38 @@ export function LandingPage() {
     quote?: PriceRequest | null;
   } | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const openingToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openingToastTimerRef.current) {
+        window.clearTimeout(openingToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearOpeningTimer = () => {
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+      openingToastTimerRef.current = null;
+    }
+  };
+
+  const openBuySheet = (p: Product) => {
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+    }
+    openingToastTimerRef.current = window.setTimeout(() => {
+      setToastTone('success');
+      setToast('Opening order form...');
+      openingToastTimerRef.current = null;
+    }, 400);
+    setBuyProduct(p);
+    setBuySheetOpen(true);
+  };
 
   const isLoggedIn = Boolean(getAuthToken());
   const session = loadSession();
@@ -177,14 +204,22 @@ export function LandingPage() {
     }
     if (requestingId) return;
     setRequestingId(productId);
+    setRequestErrors((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
     try {
       await createPriceRequest(productId);
+      setToastTone('success');
       setToast('Private price request sent to Admin.');
       void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
     } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to request private price.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Failed to request private price.';
+      setRequestErrors((prev) => ({ ...prev, [productId]: msg }));
+      setToastTone('danger');
+      setToast(msg);
     } finally {
       setRequestingId(null);
     }
@@ -448,10 +483,7 @@ export function LandingPage() {
                   >
                     <PublicProductCard
                       product={product}
-                      onBuyNow={(p) => {
-                        setHasOpenedBuy(true);
-                        setBuyProduct(p);
-                      }}
+                      onBuyNow={(p) => openBuySheet(p)}
                       className="w-full"
                     />
                   </motion.div>
@@ -548,8 +580,7 @@ export function LandingPage() {
                         if (product.catalogType === 'FIXED') {
                           setDirectBuyTarget({ product, quote: req });
                         } else {
-                          setHasOpenedBuy(true);
-                          setBuyProduct({ ...product, myRequest: req });
+                          openBuySheet({ ...product, myRequest: req });
                         }
                       } else if (!req || req.status === 'REJECTED') {
                         void handleRequestPrice(product.id);
@@ -579,13 +610,22 @@ export function LandingPage() {
                         myRequest={req}
                         viewerRole={viewerRole}
                         requesting={requestingId === product.id}
+                        requestError={requestErrors[product.id] ?? null}
                         onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                        onRetry={(pid) => void handleRequestPrice(pid)}
+                        onPreload={() => {
+                          if (!isLoggedIn) return;
+                          void queryClient.prefetchQuery({
+                            queryKey: ['product-checkout-fee', product.id],
+                            queryFn: () => fetchProductCheckoutFee(product.id),
+                            staleTime: 60 * 1000,
+                          });
+                        }}
                         onAcceptAndBuy={(_prod, quote) => {
                           if (product.catalogType === 'FIXED') {
                             setDirectBuyTarget({ product, quote });
                           } else {
-                            setHasOpenedBuy(true);
-                            setBuyProduct({
+                            openBuySheet({
                               ...product,
                               myRequest: quote,
                             });
@@ -615,16 +655,21 @@ export function LandingPage() {
         </section>
       </main>
 
-      {hasOpenedBuy && (
-        <Suspense fallback={null}>
-          <BuyNowSheet
-            product={buyProduct}
-            priceRequest={buyProduct?.myRequest ?? null}
-            onClose={() => setBuyProduct(null)}
-            onSubmitted={(_order, message) => setToast(message)}
-          />
-        </Suspense>
-      )}
+      <BuyNowSheet
+        open={buySheetOpen}
+        product={buyProduct}
+        priceRequest={buyProduct?.myRequest ?? null}
+        onOpened={clearOpeningTimer}
+        onClose={() => {
+          clearOpeningTimer();
+          setBuySheetOpen(false);
+          setBuyProduct(null);
+        }}
+        onSubmitted={(_order, message) => {
+          setToastTone('success');
+          setToast(message);
+        }}
+      />
 
       <FixedProductDetailModal
         open={Boolean(fixedInspectProduct)}
@@ -659,7 +704,11 @@ export function LandingPage() {
         </Suspense>
       )}
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AuroraMeshBackground>
   );
 }

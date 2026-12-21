@@ -7,6 +7,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  Skeleton,
   Table,
   Toast,
   type ChipTone,
@@ -153,9 +154,14 @@ export function SupportPage() {
         </header>
 
         {loading ? (
-          <Card className="flex items-center justify-center py-12">
-            <span className="sv-label text-ink-secondary">Loading tickets...</span>
-          </Card>
+          <div className="flex flex-col gap-3" aria-busy="true">
+            {[0, 1, 2].map((i) => (
+              <Card key={i} className="p-4 flex flex-col gap-2">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+              </Card>
+            ))}
+          </div>
         ) : tickets.length === 0 ? (
           <EmptyState
             title="No support tickets"

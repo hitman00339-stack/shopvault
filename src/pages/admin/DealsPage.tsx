@@ -718,28 +718,31 @@ export function AdminDealsPage() {
                 Include Direct Orders
               </span>
             </button>
-            {hasAnyActiveFilter && (
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              {hasAnyActiveFilter && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={<RotateCcw className="w-4 h-4" />}
+                  onClick={resetAllFilters}
+                  className="flex-1 sm:flex-none"
+                >
+                  Reset
+                </Button>
+              )}
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
-                leftIcon={<RotateCcw className="w-4 h-4" />}
-                onClick={resetAllFilters}
+                variant="primary"
+                size="md"
+                loading={sharing}
+                leftIcon={<Share2 className="w-4 h-4" />}
+                onClick={() => void handleShareView()}
+                className="sv-btn-lift flex-1 sm:flex-none"
               >
-                Reset
+                Share View
               </Button>
-            )}
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              loading={sharing}
-              leftIcon={<Share2 className="w-4 h-4" />}
-              onClick={() => void handleShareView()}
-              className="sv-btn-lift"
-            >
-              Share View
-            </Button>
+            </div>
           </div>
         </header>
 

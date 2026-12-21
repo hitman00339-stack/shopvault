@@ -44,7 +44,7 @@ export function SettingsPage() {
           <div
             role="group"
             aria-label="Preview role access"
-            className="flex items-center gap-2 shrink-0"
+            className="sv-mobile-action-row md:w-auto shrink-0"
           >
             <Button
               variant={roleView === 'Admin' ? 'primary' : 'secondary'}
@@ -94,7 +94,7 @@ export function SettingsPage() {
                 {permissions.map((perm) => (
                   <div
                     key={perm.id}
-                    className="py-4 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+                    className="py-4 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
                   >
                     <div className="flex flex-col gap-1 min-w-0">
                       <span className="sv-body font-medium text-ink">

@@ -8,6 +8,7 @@ import {
   Chip,
   EmptyState,
   Input,
+  Skeleton,
   Table,
   Toast,
   type TableColumn,
@@ -33,6 +34,8 @@ export function BrandsPage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<OrderSubmission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [newWhatsapp, setNewWhatsapp] = useState('');
   const [error, setError] = useState<string | undefined>();
@@ -41,6 +44,7 @@ export function BrandsPage() {
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editSaving, setEditSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   useEffect(() => {
     let active = true;
@@ -53,6 +57,8 @@ export function BrandsPage() {
       setBrands(b);
       setProducts(p);
       setOrders(o);
+    }).finally(() => {
+      if (active) setLoading(false);
     });
     return () => {
       active = false;
@@ -96,14 +102,21 @@ export function BrandsPage() {
       return;
     }
     setError(undefined);
+    setAdding(true);
     try {
       const created = await createBrand(trimmed, cleanPhone || undefined);
       setBrands((prev) => [created, ...prev]);
       setNewName('');
       setNewWhatsapp('');
+      setToastTone('success');
       setToast(`Brand "${trimmed}" added.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add brand.');
+      const msg = err instanceof Error ? err.message : 'Failed to add brand.';
+      setError(msg);
+      setToastTone('danger');
+      setToast(msg);
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -247,15 +260,26 @@ export function BrandsPage() {
                 type="submit"
                 variant="primary"
                 fullWidth
+                loading={adding}
+                disabled={adding}
                 leftIcon={<Plus className="w-4 h-4" />}
               >
-                Add Brand
+                {adding ? 'Adding...' : 'Add Brand'}
               </Button>
             </div>
           </form>
         </Card>
 
-        {rows.length === 0 ? (
+        {loading ? (
+          <div className="flex flex-col gap-3" aria-busy="true">
+            {[0, 1, 2].map((idx) => (
+              <Card key={idx} className="p-4 flex flex-col gap-2">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+              </Card>
+            ))}
+          </div>
+        ) : rows.length === 0 ? (
           <EmptyState
             title="No brands configured"
             description="Create your first internal brand above to categorize shop products."
@@ -337,7 +361,11 @@ export function BrandsPage() {
         )}
       </BottomSheet>
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
     </AppShell>
   );
 }

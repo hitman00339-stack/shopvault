@@ -6,7 +6,29 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { RequireAdmin } from './components/auth/RequireAdmin';
 import { RequireMediator } from './components/auth/RequireMediator';
 import { FlyToCartProvider } from './components/motion';
+import { Card, Skeleton } from './components/ui';
 import { AuthProvider } from './context/AuthContext';
+
+function RouteSkeletonFallback() {
+  return (
+    <div
+      className="min-h-dvh bg-canvas p-4 sm:p-6 md:p-10 flex flex-col gap-5 max-w-7xl mx-auto"
+      aria-busy="true"
+      aria-label="Loading page"
+    >
+      <Skeleton variant="heading" className="w-48" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {[0, 1, 2].map((idx) => (
+          <Card key={idx} className="p-4 flex flex-col gap-3">
+            <Skeleton variant="card" />
+            <Skeleton variant="heading" />
+            <Skeleton variant="pill" />
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { SignupPage } from './pages/SignupPage';
@@ -80,13 +102,7 @@ export function App() {
           <Route
             path="/shared/fixed-catalog/:shareId"
             element={
-              <Suspense
-                fallback={
-                  <div className="min-h-dvh bg-canvas flex items-center justify-center">
-                    <span className="sv-spinner" aria-label="Loading catalog" />
-                  </div>
-                }
-              >
+              <Suspense fallback={<RouteSkeletonFallback />}>
                 <SharedFixedCatalogPage />
               </Suspense>
             }
@@ -94,13 +110,7 @@ export function App() {
           <Route
             path="/fixed-product/:productId"
             element={
-              <Suspense
-                fallback={
-                  <div className="min-h-dvh bg-canvas flex items-center justify-center">
-                    <span className="sv-spinner" aria-label="Loading product" />
-                  </div>
-                }
-              >
+              <Suspense fallback={<RouteSkeletonFallback />}>
                 <PublicFixedProductPage />
               </Suspense>
             }
@@ -360,13 +370,7 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <RequireAdmin>
-                  <Suspense
-                    fallback={
-                      <div className="min-h-dvh bg-canvas flex items-center justify-center">
-                        <span className="sv-spinner" aria-label="Loading fixed catalog" />
-                      </div>
-                    }
-                  >
+                  <Suspense fallback={<RouteSkeletonFallback />}>
                     <FixedCatalogPage />
                   </Suspense>
                 </RequireAdmin>

@@ -270,6 +270,8 @@ export function DashboardPage() {
   const { data: pendingPriceRequests = [] } = useQuery({
     queryKey: queryKeys.adminPriceRequests('PENDING'),
     queryFn: () => fetchAdminPriceRequests({ status: 'PENDING', take: 100 }),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
   });
 
   const {
@@ -1964,7 +1966,7 @@ export function DashboardPage() {
                     {tabBadgeCount > 0 && (
                       <Chip
                         tone={
-                          tab === 'Overdue Reviews'
+                          tab === 'Overdue Reviews' || tab === 'Price Requests'
                             ? 'danger'
                             : tab === 'Reviews to Approve' ||
                                 tab === 'Direct Orders'
@@ -2079,7 +2081,7 @@ export function DashboardPage() {
                 <div
                   role="group"
                   aria-label="Filter orders by deal category"
-                  className="sv-category-strip"
+                  className="sv-filter-strip"
                 >
                   {ORDER_CATEGORY_TABS.map((cat) => {
                     const selected = orderCategoryTab === cat.id;
@@ -2224,7 +2226,7 @@ export function DashboardPage() {
                             'PENDING' && (
                             <div
                               onClick={(e) => e.stopPropagation()}
-                              className="flex items-center gap-2 pt-2 border-t border-line"
+                              className="sv-mobile-action-row pt-2 border-t border-line"
                             >
                               <Button
                                 variant="primary"

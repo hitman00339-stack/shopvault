@@ -315,8 +315,8 @@ export function AdminDirectOrdersSection({
       </div>
 
       <Card className="p-4 flex flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="sv-filter-strip" role="group" aria-label="Filter direct orders by status">
             {STATUS_FILTERS.map((f) => (
               <button
                 key={f.id}

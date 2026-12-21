@@ -5,6 +5,7 @@ import {
   Copy,
   IndianRupee,
   Lock,
+  RefreshCw,
   Search,
   Share2,
   SlidersHorizontal,
@@ -40,12 +41,33 @@ const REQUEST_STATUS_OPTIONS: Array<{
   value: RequestStatusFilter;
   label: string;
 }> = [
-  { value: 'ALL', label: 'All Requests' },
-  { value: 'PENDING', label: 'Pending Quote' },
+  { value: 'ALL', label: 'All' },
+  { value: 'PENDING', label: 'Pending' },
   { value: 'QUOTED', label: 'Quoted' },
   { value: 'ACCEPTED', label: 'Accepted' },
   { value: 'REJECTED', label: 'Rejected' },
 ];
+
+const OFFER_VALIDITY_OPTIONS = [
+  { value: '', label: 'No expiry note' },
+  { value: '24h', label: '24 hours' },
+  { value: '48h', label: '48 hours' },
+  { value: '7d', label: '7 days' },
+];
+
+function formatRelativeAgo(iso?: string | null): string {
+  if (!iso) return '—';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '—';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return 'Just now';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
 
 export interface AdminPriceRequestsSectionProps {
   onNotify: (message: string, tone?: 'success' | 'danger') => void;
@@ -105,6 +127,7 @@ export function AdminPriceRequestsSection({
   const [quotedSellerCommission, setQuotedSellerCommission] = useState('');
   const [quotedMediatorCommission, setQuotedMediatorCommission] = useState('');
   const [adminNote, setAdminNote] = useState('');
+  const [offerValidity, setOfferValidity] = useState('');
   const [quoteError, setQuoteError] = useState<string | null>(null);
 
   const queryStatusParam = statusFilter === 'ALL' ? undefined : statusFilter;
@@ -114,6 +137,8 @@ export function AdminPriceRequestsSection({
     isLoading,
     isError,
     error,
+    refetch,
+    isFetching,
   } = useQuery({
     queryKey: queryKeys.adminPriceRequests(statusFilter),
     queryFn: () =>
@@ -121,6 +146,8 @@ export function AdminPriceRequestsSection({
         status: queryStatusParam,
         take: 100,
       }),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
   });
 
   const filteredRequests = useMemo(() => {
@@ -203,6 +230,7 @@ export function AdminPriceRequestsSection({
         : '',
     );
     setAdminNote(req.adminNote ?? '');
+    setOfferValidity('');
   };
 
   const handleSaveQuote = () => {
@@ -212,10 +240,43 @@ export function AdminPriceRequestsSection({
       setQuoteError('Offer Price is required (enter 0 or greater).');
       return;
     }
-    const mrpNum = parseOptionalNumber(quotedMrp);
-    const dealFeeNum = parseOptionalNumber(quotedDealFee);
-    const sellerCommNum = parseOptionalNumber(quotedSellerCommission);
-    const medCommNum = parseOptionalNumber(quotedMediatorCommission);
+    const checkOptional = (raw: string, label: string): number | null | 'INVALID' => {
+      if (!raw.trim()) return null;
+      const parsed = parseOptionalNumber(raw);
+      if (parsed === null) {
+        setQuoteError(`${label} must be a non-negative number.`);
+        return 'INVALID';
+      }
+      return parsed;
+    };
+    const mrpNum = checkOptional(quotedMrp, 'MRP');
+    if (mrpNum === 'INVALID') return;
+    const dealFeeNum = checkOptional(quotedDealFee, 'Deal Fee');
+    if (dealFeeNum === 'INVALID') return;
+    const sellerCommNum = checkOptional(quotedSellerCommission, 'Seller Commission');
+    if (sellerCommNum === 'INVALID') return;
+    const targetRole = (
+      quoteTarget.requester?.role ||
+      quoteTarget.requesterRole ||
+      'USER'
+    ).toUpperCase();
+    const medCommNum =
+      targetRole === 'MEDIATOR'
+        ? checkOptional(quotedMediatorCommission, 'Mediator Commission')
+        : null;
+    if (medCommNum === 'INVALID') return;
+
+    const validitySuffix =
+      offerValidity === '24h'
+        ? 'Offer valid for 24 hours.'
+        : offerValidity === '48h'
+          ? 'Offer valid for 48 hours.'
+          : offerValidity === '7d'
+            ? 'Offer valid for 7 days.'
+            : '';
+    const mergedNote = [adminNote.trim(), validitySuffix]
+      .filter(Boolean)
+      .join(' · ');
 
     quoteMutation.mutate({
       id: quoteTarget.id,
@@ -225,7 +286,7 @@ export function AdminPriceRequestsSection({
         quotedDealFee: dealFeeNum,
         quotedSellerCommission: sellerCommNum,
         quotedMediatorCommission: medCommNum,
-        adminNote: adminNote.trim() || null,
+        adminNote: mergedNote || null,
         status: 'QUOTED',
       },
     });
@@ -285,16 +346,25 @@ export function AdminPriceRequestsSection({
             <div className="flex items-center gap-2">
               <span className="sv-h2 text-ink">Price Requests</span>
               {pendingCount > 0 && (
-                <Chip tone="warning">{pendingCount} Pending</Chip>
+                <Chip tone="danger">{pendingCount} Pending</Chip>
               )}
             </div>
-            <p className="sv-body text-ink-secondary">
-              Quote private offers per requester. Quoted prices remain visible
-              only to Admin and that requester.
+            <p className="sv-body text-ink-secondary m-0">
+              Quote private offers per requester. Auto-refreshes every 30s.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={isFetching && !isLoading}
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+              onClick={() => void refetch()}
+            >
+              Refresh
+            </Button>
             {lastShareUrl && (
               <Button
                 type="button"
@@ -313,6 +383,7 @@ export function AdminPriceRequestsSection({
               loading={sharingCatalog}
               leftIcon={<Share2 className="w-4 h-4" />}
               onClick={() => void handleShareSpecialCatalog()}
+              className="flex-1 sm:flex-none"
             >
               Share Special Catalog
             </Button>
@@ -320,9 +391,9 @@ export function AdminPriceRequestsSection({
         </div>
 
         {/* Filters */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-3 border-t border-line">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-line">
           <div
-            className="flex flex-wrap items-center gap-2"
+            className="sv-filter-strip"
             role="group"
             aria-label="Filter requests by status"
           >
@@ -386,7 +457,8 @@ export function AdminPriceRequestsSection({
           description="When users or mediators click Request This on a Price-on-Request product, their private quote request appears here."
         />
       ) : (
-        <Card className="p-0 overflow-hidden">
+        <>
+        <Card className="p-0 overflow-hidden hidden md:block">
           <div className="sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
             <table
               className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
@@ -521,11 +593,18 @@ export function AdminPriceRequestsSection({
                       </td>
 
                       <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
-                        {formatDateTimeShort(req.createdAt)}
+                        <div className="flex flex-col">
+                          <span className="text-ink font-medium">
+                            {formatRelativeAgo(req.createdAt)}
+                          </span>
+                          <span className="sv-micro text-ink-tertiary">
+                            {formatDateTimeShort(req.createdAt)}
+                          </span>
+                        </div>
                       </td>
 
                       <td className="text-left whitespace-nowrap text-xs sm:text-sm">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Button
                             type="button"
                             variant={req.status === 'PENDING' ? 'primary' : 'secondary'}
@@ -563,6 +642,125 @@ export function AdminPriceRequestsSection({
             </table>
           </div>
         </Card>
+
+        {/* Mobile Stacked Cards (< md) */}
+        <div className="flex flex-col gap-3 md:hidden">
+          {filteredRequests.map((req) => {
+            const chip = statusChipConfig(req.status);
+            const productTitle = req.product?.name ?? 'Catalog Item';
+            const roleUpper = (
+              req.requester?.role ||
+              req.requesterRole ||
+              'USER'
+            ).toUpperCase();
+            const isRejecting =
+              rejectMutation.isPending && rejectMutation.variables === req.id;
+
+            return (
+              <Card key={req.id} className="p-4 flex flex-col gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="sv-admin-thumb shrink-0">
+                    <img
+                      src={req.product?.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                      alt={productTitle}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <Chip tone={chip.tone}>{chip.label}</Chip>
+                      <Chip tone={roleUpper === 'MEDIATOR' ? 'purple' : 'neutral'}>
+                        {roleUpper === 'MEDIATOR' ? 'Mediator' : 'User'}
+                      </Chip>
+                    </div>
+                    <h3 className="sv-body font-semibold text-ink m-0 truncate">
+                      {productTitle}
+                    </h3>
+                    <span className="sv-label text-ink-secondary truncate">
+                      {req.requester?.name || 'Requester'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="sv-micro text-ink-secondary">
+                      Offer Price
+                    </span>
+                    <span className="sv-body font-semibold text-accent tabular-nums">
+                      {typeof req.quotedOfferPrice === 'number'
+                        ? formatINR(req.quotedOfferPrice)
+                        : 'Pending'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 text-right">
+                    <span className="sv-micro text-ink-secondary">
+                      Requested
+                    </span>
+                    <span className="sv-label text-ink tabular-nums">
+                      {formatRelativeAgo(req.createdAt)}
+                    </span>
+                    <span className="sv-micro text-ink-tertiary tabular-nums">
+                      {formatDateTimeShort(req.createdAt)}
+                    </span>
+                  </div>
+                  {(typeof req.quotedDealFee === 'number' &&
+                    req.quotedDealFee > 0) && (
+                    <div className="flex flex-col gap-0.5">
+                      <span className="sv-micro text-ink-secondary">
+                        Deal Fee
+                      </span>
+                      <span className="sv-label text-ink tabular-nums">
+                        {formatINR(req.quotedDealFee)}
+                      </span>
+                    </div>
+                  )}
+                  {roleUpper === 'MEDIATOR' &&
+                    typeof req.quotedMediatorCommission === 'number' && (
+                      <div className="flex flex-col gap-0.5 text-right">
+                        <span className="sv-micro text-ink-secondary">
+                          Med Comm
+                        </span>
+                        <span className="sv-label text-ink tabular-nums">
+                          {formatINR(req.quotedMediatorCommission)}
+                        </span>
+                      </div>
+                    )}
+                </div>
+
+                <div className="sv-mobile-action-row pt-2 border-t border-line">
+                  <Button
+                    type="button"
+                    variant={req.status === 'PENDING' ? 'primary' : 'secondary'}
+                    leftIcon={<SlidersHorizontal className="w-4 h-4" />}
+                    onClick={() => openQuoteModal(req)}
+                    disabled={req.status === 'ACCEPTED'}
+                  >
+                    {req.status === 'QUOTED'
+                      ? 'Update Price'
+                      : req.status === 'ACCEPTED'
+                        ? 'Accepted'
+                        : 'Set Price'}
+                  </Button>
+                  {req.status !== 'ACCEPTED' && req.status !== 'REJECTED' && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      loading={isRejecting}
+                      leftIcon={<XCircle className="w-4 h-4" />}
+                      onClick={() => rejectMutation.mutate(req.id)}
+                      aria-label={`Decline request from ${req.requester?.name ?? 'requester'}`}
+                    >
+                      Reject
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+        </>
       )}
 
       {/* Set Private Price Quote Sheet */}
@@ -606,15 +804,8 @@ export function AdminPriceRequestsSection({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
                 type="number"
-                label="MRP (₹)"
-                value={quotedMrp}
-                onChange={(e) => setQuotedMrp(e.target.value)}
-                placeholder="e.g. 999"
-                leftIcon={<IndianRupee className="w-4 h-4" />}
-              />
-              <Input
-                type="number"
-                label="Private Offer Price (₹) *"
+                min={0}
+                label="Offer Price (₹) *"
                 value={quotedOfferPrice}
                 onChange={(e) => setQuotedOfferPrice(e.target.value)}
                 placeholder="e.g. 499"
@@ -622,6 +813,7 @@ export function AdminPriceRequestsSection({
               />
               <Input
                 type="number"
+                min={0}
                 label="Deal Fee (₹)"
                 value={quotedDealFee}
                 onChange={(e) => setQuotedDealFee(e.target.value)}
@@ -630,33 +822,69 @@ export function AdminPriceRequestsSection({
               />
               <Input
                 type="number"
-                label="Mediator Commission (₹)"
-                value={quotedMediatorCommission}
-                onChange={(e) => setQuotedMediatorCommission(e.target.value)}
-                placeholder="Visible only to mediator"
+                min={0}
+                label="MRP (₹, Optional)"
+                value={quotedMrp}
+                onChange={(e) => setQuotedMrp(e.target.value)}
+                placeholder="e.g. 999"
+                leftIcon={<IndianRupee className="w-4 h-4" />}
+              />
+              <Input
+                type="number"
+                min={0}
+                label="Seller Commission (₹, Admin Only)"
+                value={quotedSellerCommission}
+                onChange={(e) => setQuotedSellerCommission(e.target.value)}
+                placeholder="Never exposed to users/mediators"
                 leftIcon={<IndianRupee className="w-4 h-4" />}
               />
             </div>
 
-            <Input
-              type="number"
-              label="Seller Commission (₹, Internal Only)"
-              value={quotedSellerCommission}
-              onChange={(e) => setQuotedSellerCommission(e.target.value)}
-              placeholder="Never exposed to users or mediators"
-              leftIcon={<IndianRupee className="w-4 h-4" />}
-            />
+            {(
+              quoteTarget.requester?.role ||
+              quoteTarget.requesterRole ||
+              'USER'
+            ).toUpperCase() === 'MEDIATOR' && (
+              <Input
+                type="number"
+                min={0}
+                label="Mediator Commission (₹, Mediator Only)"
+                value={quotedMediatorCommission}
+                onChange={(e) => setQuotedMediatorCommission(e.target.value)}
+                placeholder="Visible only to this mediator"
+                leftIcon={<IndianRupee className="w-4 h-4" />}
+              />
+            )}
 
-            <Input
-              type="text"
-              label="Private Note (Optional)"
-              value={adminNote}
-              onChange={(e) => setAdminNote(e.target.value)}
-              placeholder="Special instructions or quote terms"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                type="text"
+                label="Admin Note (Shown to requester)"
+                value={adminNote}
+                onChange={(e) => setAdminNote(e.target.value)}
+                placeholder="Special instructions or terms"
+              />
+              <div className="sv-input-wrap">
+                <label htmlFor="sv-quote-validity" className="sv-label text-ink">
+                  Offer Validity (Optional)
+                </label>
+                <select
+                  id="sv-quote-validity"
+                  value={offerValidity}
+                  onChange={(e) => setOfferValidity(e.target.value)}
+                  className="sv-select"
+                >
+                  {OFFER_VALIDITY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
 
             {quoteError && (
-              <p role="alert" className="sv-label text-danger">
+              <p role="alert" className="sv-label text-danger m-0">
                 {quoteError}
               </p>
             )}
@@ -666,6 +894,7 @@ export function AdminPriceRequestsSection({
                 type="button"
                 variant="secondary"
                 onClick={() => setQuoteTarget(null)}
+                disabled={quoteMutation.isPending}
               >
                 Cancel
               </Button>
@@ -673,10 +902,11 @@ export function AdminPriceRequestsSection({
                 type="button"
                 variant="primary"
                 loading={quoteMutation.isPending}
+                disabled={quoteMutation.isPending}
                 leftIcon={<CheckCircle2 className="w-4 h-4" />}
                 onClick={handleSaveQuote}
               >
-                Send Private Quote
+                {quoteMutation.isPending ? 'Sending...' : 'Send Quote'}
               </Button>
             </div>
           </div>

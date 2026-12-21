@@ -23,7 +23,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { BottomSheet, Button, Chip, Input, Toast } from '../ui';
+import { BottomSheet, Button, Chip, Input, Skeleton, Toast } from '../ui';
 import type { MediatorProfile } from '../../data/mediator';
 import {
   type DealType,
@@ -147,6 +147,7 @@ export interface BuyNowSheetProps {
   products?: Product[];
   open?: boolean;
   replacingOrderId?: string | null;
+  onOpened?: () => void;
   onClose: () => void;
   onSubmitted?: (order: OrderSubmission, toastMessage: string) => void;
 }
@@ -157,6 +158,7 @@ export function BuyNowSheet({
   products = [],
   open,
   replacingOrderId = null,
+  onOpened,
   onClose,
   onSubmitted,
 }: BuyNowSheetProps) {
@@ -169,6 +171,12 @@ export function BuyNowSheet({
   const session = loadSession();
   const isMediator = session?.role === 'mediator';
   const isOpen = open ?? Boolean(product);
+
+  useEffect(() => {
+    if (!isOpen || !onOpened) return;
+    const raf = window.requestAnimationFrame(() => onOpened());
+    return () => window.cancelAnimationFrame(raf);
+  }, [isOpen, onOpened]);
 
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined'
@@ -750,6 +758,20 @@ export function BuyNowSheet({
         }
         variant={isDesktop ? 'modal' : 'sheet'}
       >
+        {isOpen && !activeProduct && !submittedOrder && (
+          <div className="flex flex-col gap-4 py-2" aria-busy="true" aria-label="Loading order form">
+            <div className="flex items-center gap-3">
+              <Skeleton variant="card" className="w-16 h-16 shrink-0" />
+              <div className="flex flex-col gap-2 flex-1">
+                <Skeleton variant="heading" />
+                <Skeleton variant="text" />
+              </div>
+            </div>
+            <Skeleton variant="text" />
+            <Skeleton variant="text" />
+            <Skeleton variant="pill" />
+          </div>
+        )}
         {activeProduct && !submittedOrder && (
           <form
             onSubmit={handleSubmit}

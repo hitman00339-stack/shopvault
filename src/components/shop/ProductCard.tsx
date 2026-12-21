@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { Clock, ExternalLink, Heart } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
 import { DualImageCrossfade, TiltCard } from '../motion';
@@ -24,6 +25,7 @@ export interface ProductCardProps {
   saved?: boolean;
   onToggleSave?: (id: string) => void;
   onBuyNow?: (product: Product) => void;
+  onPreload?: (product: Product) => void;
   onInspect?: (product: Product) => void;
   isOpening?: boolean;
   className?: string;
@@ -37,10 +39,50 @@ export function ProductCard({
   saved = false,
   onToggleSave,
   onBuyNow,
+  onPreload,
   onInspect,
   isOpening = false,
   className = '',
 }: ProductCardProps) {
+  const shouldReduceMotion = useReducedMotion();
+  const [isOpeningLocal, setIsOpeningLocal] = useState(false);
+  const openingTimerRef = useRef<number | null>(null);
+  const preloadedRef = useRef(false);
+  const opening = isOpening || isOpeningLocal;
+
+  useEffect(() => {
+    if (!isOpening && isOpeningLocal) {
+      if (openingTimerRef.current) {
+        window.clearTimeout(openingTimerRef.current);
+        openingTimerRef.current = null;
+      }
+      setIsOpeningLocal(false);
+    }
+  }, [isOpening, isOpeningLocal]);
+
+  useEffect(() => {
+    return () => {
+      if (openingTimerRef.current) {
+        window.clearTimeout(openingTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerPreload = () => {
+    if (preloadedRef.current || !onPreload) return;
+    preloadedRef.current = true;
+    onPreload(product);
+  };
+
+  const handleBuyClick = () => {
+    if (opening) return;
+    setIsOpeningLocal(true);
+    openingTimerRef.current = window.setTimeout(() => {
+      setIsOpeningLocal(false);
+      openingTimerRef.current = null;
+    }, 650);
+    onBuyNow?.(product);
+  };
   const isSoldOut =
     (product.status ?? '').toLowerCase() === 'sold_out' ||
     product.available <= 0;
@@ -82,6 +124,11 @@ export function ProductCard({
 
   return (
     <TiltCard disabled={isSoldOut} cursorMode="view" className="h-full">
+      <div
+        className="h-full"
+        onMouseEnter={triggerPreload}
+        onTouchStart={triggerPreload}
+      >
       <Card
         className={`sv-product-card h-full ${className}`.trim()}
         media={
@@ -199,16 +246,22 @@ export function ProductCard({
                 Sold out
               </Button>
             ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                fullWidth
-                loading={isOpening}
-                disabled={isOpening}
-                onClick={() => onBuyNow?.(product)}
+              <motion.button
+                type="button"
+                disabled={opening}
+                aria-busy={opening || undefined}
+                whileTap={
+                  shouldReduceMotion || opening ? undefined : { scale: 0.96 }
+                }
+                transition={{ duration: 0.14 }}
+                onClick={handleBuyClick}
+                className={`sv-btn sv-btn--primary sv-btn--sm sv-btn--full ${
+                  opening ? 'sv-btn--opening' : ''
+                }`.trim()}
               >
-                {isOpening ? 'Loading...' : (ctaLabel ?? 'Buy Now')}
-              </Button>
+                {opening && <span className="sv-spinner" aria-hidden="true" />}
+                <span>{opening ? 'Opening...' : (ctaLabel ?? 'Buy Now')}</span>
+              </motion.button>
             )}
 
             <a
@@ -223,6 +276,7 @@ export function ProductCard({
           </div>
         </div>
       </Card>
+      </div>
     </TiltCard>
   );
 }

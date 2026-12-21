@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Layers, Search, Sparkles } from 'lucide-react';
@@ -6,6 +6,7 @@ import { AppShell } from '../../components/layout/AppShell';
 import { FixedProductCard } from '../../components/shop/FixedProductCard';
 import { FixedProductDetailModal } from '../../components/shop/FixedProductDetailModal';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import {
   AuroraMeshBackground,
@@ -40,16 +41,11 @@ import {
   createPriceRequest,
   fetchMediatorProducts,
   fetchMyPriceRequests,
+  fetchProductCheckoutFee,
   formatINR,
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
-
-const BuyNowSheet = lazy(() =>
-  import('../../components/shop/BuyNowSheet').then((m) => ({
-    default: m.BuyNowSheet,
-  })),
-);
 
 const DirectCheckoutSheet = lazy(() =>
   import('../../components/shop/DirectCheckoutSheet').then((m) => ({
@@ -80,9 +76,53 @@ export function MediatorShopPage() {
   const debouncedSearch = useDebounce(search, 250);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [buyQuote, setBuyQuote] = useState<PriceRequest | null>(null);
+  const [buySheetOpen, setBuySheetOpen] = useState(false);
+  const [openingProductId, setOpeningProductId] = useState<string | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const openingToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openingToastTimerRef.current) {
+        window.clearTimeout(openingToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearOpeningTimer = () => {
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+      openingToastTimerRef.current = null;
+    }
+    setOpeningProductId(null);
+  };
+
+  const preloadProduct = (product: Product) => {
+    void queryClient.prefetchQuery({
+      queryKey: ['product-checkout-fee', product.id],
+      queryFn: () => fetchProductCheckoutFee(product.id),
+      staleTime: 60 * 1000,
+    });
+  };
+
+  const openBuySheet = (selected: Product, quote: PriceRequest | null) => {
+    setOpeningProductId(selected.id);
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+    }
+    openingToastTimerRef.current = window.setTimeout(() => {
+      setToastTone('success');
+      setToast('Opening order form...');
+      openingToastTimerRef.current = null;
+    }, 400);
+    setBuyQuote(quote);
+    setBuyProduct(selected);
+    setBuySheetOpen(true);
+  };
 
   const {
     data: products = [],
@@ -187,17 +227,25 @@ export function MediatorShopPage() {
   const handleRequestPrice = async (productId: string) => {
     if (requestingId) return;
     setRequestingId(productId);
+    setRequestErrors((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
     try {
       await createPriceRequest(productId);
+      setToastTone('success');
       setToast('Price request submitted to Admin.');
       void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.mediatorProducts,
       });
     } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to request private quote.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Failed to request private quote.';
+      setRequestErrors((prev) => ({ ...prev, [productId]: msg }));
+      setToastTone('danger');
+      setToast(msg);
     } finally {
       setRequestingId(null);
     }
@@ -348,10 +396,9 @@ export function MediatorShopPage() {
                       mediatorCommission={product.commissionAmount ?? 0}
                       showCommission
                       ctaLabel="Place Order"
-                      onBuyNow={(selected) => {
-                        setBuyQuote(null);
-                        setBuyProduct(selected);
-                      }}
+                      isOpening={openingProductId === product.id}
+                      onPreload={preloadProduct}
+                      onBuyNow={(selected) => openBuySheet(selected, null)}
                       className="w-full"
                     />
                   </motion.div>
@@ -494,16 +541,15 @@ export function MediatorShopPage() {
                       myRequest={req}
                       viewerRole="mediator"
                       requesting={requestingId === item.id}
+                      requestError={requestErrors[item.id] ?? null}
                       onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                      onRetry={(pid) => void handleRequestPrice(pid)}
+                      onPreload={() => preloadProduct(item)}
                       onAcceptAndBuy={(_prod, quote) => {
                         if (item.catalogType === 'FIXED') {
                           setDirectBuyTarget({ product: item, quote });
                         } else {
-                          setBuyQuote(quote);
-                          setBuyProduct({
-                            ...item,
-                            myRequest: quote,
-                          });
+                          openBuySheet({ ...item, myRequest: quote }, quote);
                         }
                       }}
                       className="w-full"
@@ -637,35 +683,36 @@ export function MediatorShopPage() {
         )}
       </GlassDrawer>
 
-      {buyProduct && (
-        <Suspense fallback={null}>
-          <BuyNowSheet
-            open={Boolean(buyProduct)}
-            product={buyProduct}
-            priceRequest={buyQuote}
-            products={products}
-            onClose={() => {
-              setBuyProduct(null);
-              setBuyQuote(null);
-            }}
-            onSubmitted={(created, msg) => {
-              queryClient.setQueryData<OrderSubmission[]>(
-                queryKeys.mediatorOrders,
-                (prev = []) => [created, ...prev],
-              );
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.mediatorOrders,
-              });
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.myPriceRequests,
-              });
-              setBuyProduct(null);
-              setBuyQuote(null);
-              setToast(msg);
-            }}
-          />
-        </Suspense>
-      )}
+      <BuyNowSheet
+        open={buySheetOpen}
+        product={buyProduct}
+        priceRequest={buyQuote}
+        products={products}
+        onOpened={clearOpeningTimer}
+        onClose={() => {
+          clearOpeningTimer();
+          setBuySheetOpen(false);
+          setBuyProduct(null);
+          setBuyQuote(null);
+        }}
+        onSubmitted={(created, msg) => {
+          queryClient.setQueryData<OrderSubmission[]>(
+            queryKeys.mediatorOrders,
+            (prev = []) => [created, ...prev],
+          );
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.mediatorOrders,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.myPriceRequests,
+          });
+          setBuySheetOpen(false);
+          setBuyProduct(null);
+          setBuyQuote(null);
+          setToastTone('success');
+          setToast(msg);
+        }}
+      />
 
       <FixedProductDetailModal
         open={Boolean(fixedInspectProduct)}
@@ -703,7 +750,11 @@ export function MediatorShopPage() {
         </Suspense>
       )}
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
       </AuroraMeshBackground>
     </AppShell>
   );

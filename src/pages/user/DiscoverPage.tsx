@@ -17,6 +17,7 @@ import { AppShell } from '../../components/layout/AppShell';
 import { FixedProductCard } from '../../components/shop/FixedProductCard';
 import { FixedProductDetailModal } from '../../components/shop/FixedProductDetailModal';
 import { ProductCard } from '../../components/shop/ProductCard';
+import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
@@ -54,6 +55,7 @@ import type {
 import {
   createPriceRequest,
   fetchMyPriceRequests,
+  fetchProductCheckoutFee,
   fetchProducts,
   fetchUserOrders,
   formatINR,
@@ -64,14 +66,6 @@ import {
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
-
-const loadBuyNowSheet = () => import('../../components/shop/BuyNowSheet');
-
-  const BuyNowSheet = lazy(() =>
-  loadBuyNowSheet().then((m) => ({
-    default: m.BuyNowSheet,
-  })),
-);
 
 const DirectCheckoutSheet = lazy(() =>
   import('../../components/shop/DirectCheckoutSheet').then((m) => ({
@@ -174,7 +168,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [buyQuote, setBuyQuote] = useState<PriceRequest | null>(null);
-  const [hasOpenedBuy, setHasOpenedBuy] = useState(false);
+  const [buySheetOpen, setBuySheetOpen] = useState(false);
   const [fixedInspectProduct, setFixedInspectProduct] = useState<Product | null>(
     null,
   );
@@ -184,6 +178,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   } | null>(null);
   const [openingProductId, setOpeningProductId] = useState<string | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
   const [inspectItem, setInspectItem] = useState<{
     id: string;
@@ -194,9 +189,15 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     isRequest?: boolean;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const openingToastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    void loadBuyNowSheet();
+    return () => {
+      if (openingToastTimerRef.current) {
+        window.clearTimeout(openingToastTimerRef.current);
+      }
+    };
   }, []);
 
   const locationBtnRef = useRef<HTMLButtonElement>(null);
@@ -329,6 +330,22 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     setSavedIds(toggleSavedProductId(id));
   };
 
+  const clearOpeningTimer = () => {
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+      openingToastTimerRef.current = null;
+    }
+    setOpeningProductId(null);
+  };
+
+  const preloadProduct = (product: Product) => {
+    void queryClient.prefetchQuery({
+      queryKey: ['product-checkout-fee', product.id],
+      queryFn: () => fetchProductCheckoutFee(product.id),
+      staleTime: 60 * 1000,
+    });
+  };
+
   const handleBuyNow = (product: Product, quote?: PriceRequest | null) => {
     if (product.catalogType === 'FIXED') {
       setDirectBuyTarget({ product, quote: quote ?? null });
@@ -341,26 +358,39 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       window.requestAnimationFrame(() => setOpeningProductId(null));
       return;
     }
-    setHasOpenedBuy(true);
+    if (openingToastTimerRef.current) {
+      window.clearTimeout(openingToastTimerRef.current);
+    }
+    openingToastTimerRef.current = window.setTimeout(() => {
+      setToastTone('success');
+      setToast('Opening order form...');
+      openingToastTimerRef.current = null;
+    }, 400);
     setBuyQuote(quote ?? null);
     setBuyProduct(product);
-    void loadBuyNowSheet().finally(() => {
-      window.requestAnimationFrame(() => setOpeningProductId(null));
-    });
+    setBuySheetOpen(true);
   };
 
   const handleRequestPrice = async (productId: string) => {
     if (requestingId) return;
     setRequestingId(productId);
+    setRequestErrors((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
     try {
       await createPriceRequest(productId);
+      setToastTone('success');
       setToast('Price request sent! Admin will share a private quote soon.');
       void queryClient.invalidateQueries({ queryKey: queryKeys.myPriceRequests });
       void queryClient.invalidateQueries({ queryKey: queryKeys.products });
     } catch (err) {
-      setToast(
-        err instanceof Error ? err.message : 'Failed to submit price request.',
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Failed to submit price request.';
+      setRequestErrors((prev) => ({ ...prev, [productId]: msg }));
+      setToastTone('danger');
+      setToast(msg);
     } finally {
       setRequestingId(null);
     }
@@ -759,6 +789,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                             saved={savedIds.includes(product.id)}
                             isOpening={openingProductId === product.id}
                             onToggleSave={handleToggleSave}
+                            onPreload={preloadProduct}
                             onBuyNow={(p) => handleBuyNow(p)}
                             onInspect={handleInspect}
                             className="w-full"
@@ -1020,7 +1051,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                           myRequest={req}
                           viewerRole="user"
                           requesting={requestingId === item.id}
+                          requestError={requestErrors[item.id] ?? null}
                           onRequestPrice={(pid) => void handleRequestPrice(pid)}
+                          onRetry={(pid) => void handleRequestPrice(pid)}
+                          onPreload={() => preloadProduct(item)}
                           onAcceptAndBuy={(_prod, quote) =>
                             handleBuyNow(item, quote)
                           }
@@ -1331,34 +1365,35 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         )}
       </BottomSheet>
 
-      {hasOpenedBuy && (
-        <Suspense fallback={null}>
-          <BuyNowSheet
-            product={buyProduct}
-            priceRequest={buyQuote}
-            onClose={() => {
-              setBuyProduct(null);
-              setBuyQuote(null);
-            }}
-            onSubmitted={(order, message) => {
-              queryClient.setQueryData<OrderSubmission[]>(
-                queryKeys.userOrders,
-                (prev = []) => [
-                  order,
-                  ...prev.filter((o) => o.id !== order.id),
-                ],
-              );
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.userOrders,
-              });
-              void queryClient.invalidateQueries({
-                queryKey: queryKeys.myPriceRequests,
-              });
-              setToast(message);
-            }}
-          />
-        </Suspense>
-      )}
+      <BuyNowSheet
+        open={buySheetOpen}
+        product={buyProduct}
+        priceRequest={buyQuote}
+        onOpened={clearOpeningTimer}
+        onClose={() => {
+          clearOpeningTimer();
+          setBuySheetOpen(false);
+          setBuyProduct(null);
+          setBuyQuote(null);
+        }}
+        onSubmitted={(order, message) => {
+          queryClient.setQueryData<OrderSubmission[]>(
+            queryKeys.userOrders,
+            (prev = []) => [
+              order,
+              ...prev.filter((o) => o.id !== order.id),
+            ],
+          );
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.userOrders,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.myPriceRequests,
+          });
+          setToastTone('success');
+          setToast(message);
+        }}
+      />
 
       <FixedProductDetailModal
         open={Boolean(fixedInspectProduct)}
@@ -1396,7 +1431,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
         </Suspense>
       )}
 
-      <Toast message={toast} onDismiss={() => setToast(null)} />
+      <Toast
+        message={toast}
+        tone={toastTone}
+        onDismiss={() => setToast(null)}
+      />
       </AuroraMeshBackground>
     </AppShell>
   );

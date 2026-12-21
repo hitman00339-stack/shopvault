@@ -16,6 +16,7 @@ import {
   ConfirmSheet,
   EmptyState,
   Input,
+  Skeleton,
   Table,
   Toast,
   type ChipTone,
@@ -67,6 +68,7 @@ function mediatorTone(status: MediatorStatus): ChipTone {
 export function UsersPage() {
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [mediators, setMediators] = useState<MediatorProfile[]>([]);
+  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<UserFilter>('All');
   const [mobileMenuUser, setMobileMenuUser] = useState<AdminUserRecord | null>(
     null,
@@ -136,6 +138,8 @@ export function UsersPage() {
         }),
       );
       setMediators(medList);
+    }).finally(() => {
+      if (active) setLoading(false);
     });
     return () => {
       active = false;
@@ -395,7 +399,7 @@ export function UsersPage() {
           <div
             role="group"
             aria-label="Filter users by standing"
-            className="flex flex-wrap items-center gap-2"
+            className="sv-filter-strip"
           >
             {FILTERS.map((f) => (
               <Button
@@ -412,7 +416,16 @@ export function UsersPage() {
             ))}
           </div>
 
-          {filter === 'Pending Mediators' ? (
+          {loading ? (
+            <div className="flex flex-col gap-3" aria-busy="true">
+              {[0, 1, 2, 3].map((i) => (
+                <Card key={i} className="p-4 flex flex-col gap-2">
+                  <Skeleton variant="heading" />
+                  <Skeleton variant="text" />
+                </Card>
+              ))}
+            </div>
+          ) : filter === 'Pending Mediators' ? (
             pendingMediators.length === 0 ? (
               <EmptyState
                 title="No pending mediator applications"

@@ -1,9 +1,10 @@
-import type { MouseEventHandler, ReactNode } from 'react';
+import type { MouseEventHandler, ReactNode, TouchEventHandler } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 
 export interface MorphingCTAProps {
   stateKey: string;
   label: string;
+  loadingLabel?: string;
   icon?: ReactNode;
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
   size?: 'sm' | 'md' | 'lg';
@@ -12,6 +13,7 @@ export interface MorphingCTAProps {
   loading?: boolean;
   onClick?: MouseEventHandler<HTMLButtonElement>;
   onMouseEnter?: MouseEventHandler<HTMLButtonElement>;
+  onTouchStart?: TouchEventHandler<HTMLButtonElement>;
   cursorMode?: 'view' | 'request';
   className?: string;
 }
@@ -22,6 +24,7 @@ export interface MorphingCTAProps {
 export function MorphingCTA({
   stateKey,
   label,
+  loadingLabel = 'Sending...',
   icon,
   variant = 'primary',
   size = 'sm',
@@ -30,6 +33,7 @@ export function MorphingCTA({
   loading = false,
   onClick,
   onMouseEnter,
+  onTouchStart,
   cursorMode,
   className = '',
 }: MorphingCTAProps) {
@@ -45,6 +49,7 @@ export function MorphingCTA({
       disabled={disabled || loading}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
+      onTouchStart={onTouchStart}
       data-cursor={cursorMode}
       whileHover={shouldReduceMotion || disabled || loading ? undefined : { y: -1 }}
       whileTap={shouldReduceMotion || disabled || loading ? undefined : { scale: 0.96 }}
@@ -53,7 +58,7 @@ export function MorphingCTA({
           ? { duration: 0.16 }
           : { type: 'spring', stiffness: 460, damping: 24 }
       }
-      className={`sv-btn ${variantClass} ${sizeClass} ${widthClass} ${className}`.trim()}
+      className={`sv-btn ${variantClass} ${sizeClass} ${widthClass} ${loading ? 'sv-btn--opening' : ''} ${className}`.trim()}
     >
       <AnimatePresence mode="wait" initial={false}>
         <motion.span
@@ -69,7 +74,7 @@ export function MorphingCTA({
           ) : (
             icon
           )}
-          <span>{loading ? 'Sending...' : label}</span>
+          <span>{loading ? loadingLabel : label}</span>
         </motion.span>
       </AnimatePresence>
     </motion.button>
