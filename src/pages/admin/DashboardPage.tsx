@@ -72,6 +72,9 @@ import {
   calculateOrderFinances,
   formatINR,
   formatSubmittedAt,
+  getFinalScreenshotLabel,
+  getFinalSubmissionType,
+  getFinalSubmissionTypeLabel,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
@@ -122,10 +125,8 @@ function isSafeHttpUrl(raw?: string | null): raw is string {
   }
 }
 
-function getSubmittedDealTypeLabel(order: OrderSubmission): 'Rating' | 'Review' {
-  if (order.submittedDealType === 'RATING') return 'Rating';
-  if (order.submittedDealType === 'REVIEW') return 'Review';
-  return order.dealType === 'rating' ? 'Rating' : 'Review';
+function getSubmittedDealTypeLabel(order: OrderSubmission): 'Rating' | 'Review' | '—' {
+  return getFinalSubmissionTypeLabel(order);
 }
 
 function escapeCsvCell(value: string | number | null | undefined): string {
@@ -208,6 +209,9 @@ export function DashboardPage() {
   const [allDoneStartDate, setAllDoneStartDate] = useState('');
   const [allDoneEndDate, setAllDoneEndDate] = useState('');
   const [allDoneQuery, setAllDoneQuery] = useState('');
+  const [allDoneTypeFilter, setAllDoneTypeFilter] = useState<
+    'ALL' | 'REVIEW' | 'RATING'
+  >('ALL');
   const debouncedAllDoneQuery = useDebounce(allDoneQuery, 250);
   const [allDoneSharing, setAllDoneSharing] = useState(false);
 
@@ -721,14 +725,23 @@ export function DashboardPage() {
       allDoneProductId ||
       allDoneStartDate ||
       allDoneEndDate ||
+      allDoneTypeFilter !== 'ALL' ||
       allDoneQuery.trim(),
   );
+
+  const visibleAllDoneOrders = useMemo(() => {
+    if (allDoneTypeFilter === 'ALL') return allDoneOrders;
+    return allDoneOrders.filter(
+      (order) => getFinalSubmissionType(order) === allDoneTypeFilter,
+    );
+  }, [allDoneOrders, allDoneTypeFilter]);
 
   const resetAllDoneFilters = () => {
     setAllDoneBrandId('');
     setAllDoneProductId('');
     setAllDoneStartDate('');
     setAllDoneEndDate('');
+    setAllDoneTypeFilter('ALL');
     setAllDoneQuery('');
   };
 
@@ -839,7 +852,7 @@ export function DashboardPage() {
   };
 
   const handleExportAllDoneCsv = () => {
-    if (allDoneOrders.length === 0) {
+    if (visibleAllDoneOrders.length === 0) {
       setToastTone('danger');
       setToast('No All Done orders to export for the current filters.');
       return;
@@ -851,15 +864,15 @@ export function DashboardPage() {
       'Product Name',
       'Brand',
       'Reviewer Name',
-      'Submitted Type (Review/Rating)',
+      'Submitted Type',
       'Review Link',
-      'Review Screenshot URL',
-      'Order Screenshot URL',
+      'Final Review/Rating Screenshot URL',
+      'Order Proof Screenshot URL',
       'Order Amount',
       'Mediator',
       'Status',
     ];
-    const lines = allDoneOrders.map((order) => {
+    const lines = visibleAllDoneOrders.map((order) => {
       const prod = productById.get(order.productId);
       const bId = prod?.brandId || order.product?.brand?.id;
       const brandObj = bId ? brandById.get(bId) : undefined;
@@ -868,11 +881,12 @@ export function DashboardPage() {
         prod,
         brandObj,
       );
-      const typeLabel = getSubmittedDealTypeLabel(order);
-      const reviewLink = isSafeHttpUrl(order.reviewLink)
-        ? order.reviewLink.trim()
-        : '';
-      const reviewScreenshotUrl = toAbsoluteExportUrl(
+      const submittedType = getFinalSubmissionType(order) ?? '';
+      const reviewLink =
+        submittedType === 'REVIEW' && isSafeHttpUrl(order.reviewLink)
+          ? order.reviewLink.trim()
+          : '';
+      const finalScreenshotUrl = toAbsoluteExportUrl(
         order.finalReviewScreenshotUrl,
       );
       const orderScreenshotUrl = toAbsoluteExportUrl(order.screenshotUrl);
@@ -885,9 +899,9 @@ export function DashboardPage() {
         escapeCsvCell(
           order.reviewerProfileName || order.forUserName || 'Member',
         ),
-        escapeCsvCell(typeLabel),
+        escapeCsvCell(submittedType),
         escapeCsvCell(reviewLink),
-        escapeCsvCell(reviewScreenshotUrl),
+        escapeCsvCell(finalScreenshotUrl),
         escapeCsvCell(orderScreenshotUrl),
         escapeCsvCell(order.orderAmount),
         escapeCsvCell(order.mediatorName || 'Direct'),
@@ -905,7 +919,7 @@ export function DashboardPage() {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     setToastTone('success');
-    setToast(`Exported ${allDoneOrders.length} All Done order(s) to CSV.`);
+    setToast(`Exported ${visibleAllDoneOrders.length} All Done order(s) to CSV.`);
   };
 
   const handleShareAllDoneView = async () => {
@@ -3229,7 +3243,7 @@ export function DashboardPage() {
                   <h2 className="sv-h2 text-ink truncate">All Done Ledger</h2>
                   <Chip tone="success">
                     <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{allDoneOrders.length} completed</span>
+                    <span>{visibleAllDoneOrders.length} completed</span>
                   </Chip>
                 </div>
                 <span className="sv-label text-ink-secondary">
@@ -3275,6 +3289,28 @@ export function DashboardPage() {
               aria-label="All Done filters"
               className="sv-ledger-shell flex flex-col gap-3"
             >
+              <div
+                role="group"
+                aria-label="Filter All Done by submission type"
+                className="sv-filter-strip"
+              >
+                {(
+                  [
+                    { id: 'ALL', label: 'All' },
+                    { id: 'REVIEW', label: 'Review' },
+                    { id: 'RATING', label: 'Rating' },
+                  ] as const
+                ).map((pill) => (
+                  <Chip
+                    key={pill.id}
+                    interactive
+                    active={allDoneTypeFilter === pill.id}
+                    onClick={() => setAllDoneTypeFilter(pill.id)}
+                  >
+                    {pill.label}
+                  </Chip>
+                ))}
+              </div>
               <div className="sv-filter-bar sv-filter-bar--wide">
                 <div className="sv-filter-field">
                   <label
@@ -3391,7 +3427,7 @@ export function DashboardPage() {
                   <Skeleton variant="text" />
                   <Skeleton variant="text" />
                 </div>
-              ) : allDoneOrders.length === 0 ? (
+              ) : visibleAllDoneOrders.length === 0 ? (
                 <div className="p-6">
                   <EmptyState
                     title="No completed deals match these filters"
@@ -3442,7 +3478,7 @@ export function DashboardPage() {
                           Review Link
                         </th>
                         <th scope="col" className="text-left whitespace-nowrap">
-                          Screenshot
+                          Review / Rating Screenshot
                         </th>
                         <th scope="col" className="text-right whitespace-nowrap">
                           Amount
@@ -3456,13 +3492,15 @@ export function DashboardPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {allDoneOrders.map((row) => {
+                      {visibleAllDoneOrders.map((row) => {
                         const prod = productById.get(row.productId);
                         const bId = prod?.brandId || row.product?.brand?.id;
                         const brandObj = bId ? brandById.get(bId) : undefined;
                         const { productName, productImage, brandName } =
                           resolveOrderDisplayProduct(row, prod, brandObj);
-                        const typeLabel = getSubmittedDealTypeLabel(row);
+                        const finalType = getFinalSubmissionType(row);
+                        const typeLabel = getFinalSubmissionTypeLabel(row);
+                        const screenshotLabel = getFinalScreenshotLabel(row);
                         const proofSrc =
                           row.finalReviewScreenshotUrl || row.screenshotUrl;
 
@@ -3510,15 +3548,22 @@ export function DashboardPage() {
                             </td>
 
                             <td className="text-left whitespace-nowrap">
-                              <Chip
-                                tone={typeLabel === 'Rating' ? 'blue' : 'purple'}
-                              >
-                                {typeLabel}
-                              </Chip>
+                              {finalType ? (
+                                <Chip
+                                  tone={finalType === 'RATING' ? 'blue' : 'purple'}
+                                >
+                                  {typeLabel}
+                                </Chip>
+                              ) : (
+                                <span className="sv-micro text-ink-tertiary">
+                                  —
+                                </span>
+                              )}
                             </td>
 
                             <td className="text-left whitespace-nowrap text-xs sm:text-sm">
-                              {isSafeHttpUrl(row.reviewLink) ? (
+                              {finalType === 'REVIEW' &&
+                              isSafeHttpUrl(row.reviewLink) ? (
                                 <a
                                   href={row.reviewLink}
                                   target="_blank"
@@ -3543,16 +3588,17 @@ export function DashboardPage() {
                                 <button
                                   type="button"
                                   className="sv-proof-thumb-link"
+                                  title={screenshotLabel}
                                   onClick={() => setReviewLightboxOrder(row)}
-                                  aria-label={`View screenshot for #${row.orderId || row.id.slice(-6)}`}
+                                  aria-label={`View ${screenshotLabel} for #${row.orderId || row.id.slice(-6)}`}
                                 >
                                   <img
                                     src={proofSrc}
-                                    alt="Completed order proof"
+                                    alt={screenshotLabel}
                                     loading="lazy"
                                     decoding="async"
                                   />
-                                  <span>View</span>
+                                  <span>{screenshotLabel} · View</span>
                                 </button>
                               ) : (
                                 <span className="sv-micro text-ink-tertiary">
@@ -3854,23 +3900,24 @@ export function DashboardPage() {
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="sv-micro text-ink-secondary">
-                    FINAL {getSubmittedDealTypeLabel(reviewLightboxOrder).toUpperCase()} SCREENSHOT
+                    {getFinalScreenshotLabel(reviewLightboxOrder).toUpperCase()}
                   </span>
-                  {isSafeHttpUrl(reviewLightboxOrder.reviewLink) && (
-                    <a
-                      href={reviewLightboxOrder.reviewLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="sv-label text-accent inline-flex items-center gap-1"
-                    >
-                      <span>Open Review Link</span>
-                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    </a>
-                  )}
+                  {getFinalSubmissionType(reviewLightboxOrder) === 'REVIEW' &&
+                    isSafeHttpUrl(reviewLightboxOrder.reviewLink) && (
+                      <a
+                        href={reviewLightboxOrder.reviewLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sv-label text-accent inline-flex items-center gap-1"
+                      >
+                        <span>Open Review Link</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    )}
                 </div>
                 <img
                   src={reviewLightboxOrder.finalReviewScreenshotUrl}
-                  alt="Final review/rating proof"
+                  alt={getFinalScreenshotLabel(reviewLightboxOrder)}
                   className="sv-sample-img"
                 />
               </div>

@@ -48,7 +48,7 @@ import {
   type AdminMediatorDetailsResponse,
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
-import { formatINR } from '../../lib/utils';
+import { formatINR, getFinalScreenshotLabel } from '../../lib/utils';
 
 export interface MediatorDetailModalProps {
   open: boolean;
@@ -481,6 +481,8 @@ export function MediatorDetailModal({
           statusLabel: escrow.label,
           statusTone: escrow.tone,
           screenshotUrl: row.screenshotUrl,
+          finalReviewScreenshotUrl: row.finalReviewScreenshotUrl,
+          finalScreenshotLabel: getFinalScreenshotLabel(row),
         };
       }),
     [filteredOrders],

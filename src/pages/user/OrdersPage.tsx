@@ -41,6 +41,8 @@ import {
 } from '../../components/shop/OrderTrackingSheet';
 import {
   calculateOrderFinances,
+  getFinalScreenshotLabel,
+  getFinalSubmissionType,
   getTenDayProgress,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
@@ -257,12 +259,16 @@ export function OrdersPage() {
         <button
           type="button"
           onClick={() => setPreviewOrder(order)}
-          aria-label={`Inspect screenshot for order ${order.orderId || order.id}`}
+          aria-label={`Inspect ${order.finalReviewScreenshotUrl ? getFinalScreenshotLabel(order) : 'Order Screenshot'} for order ${order.orderId || order.id}`}
           className="sv-table-thumb p-0 border-0 cursor-pointer"
         >
           <img
             src={order.finalReviewScreenshotUrl || order.screenshotUrl}
-            alt={`Order ${order.orderId || order.id} screenshot`}
+            alt={
+              order.finalReviewScreenshotUrl
+                ? getFinalScreenshotLabel(order)
+                : `Order ${order.orderId || order.id} screenshot`
+            }
           />
         </button>
       ),
@@ -849,11 +855,11 @@ export function OrdersPage() {
             {previewOrder.finalReviewScreenshotUrl && (
               <div className="flex flex-col gap-2">
                 <span className="sv-micro text-ink-secondary">
-                  FINAL REVIEW SCREENSHOT
+                  {getFinalScreenshotLabel(previewOrder).toUpperCase()}
                 </span>
                 <img
                   src={previewOrder.finalReviewScreenshotUrl}
-                  alt="Final review proof"
+                  alt={getFinalScreenshotLabel(previewOrder)}
                   loading="lazy"
                   decoding="async"
                   className="sv-sample-img"
@@ -869,7 +875,8 @@ export function OrdersPage() {
                 {previewOrder.reviewerProfileName}
                 {previewOrder.userEmail ? ` · ${previewOrder.userEmail}` : ''}
               </span>
-              {previewOrder.reviewLink && (
+              {getFinalSubmissionType(previewOrder) === 'REVIEW' &&
+                previewOrder.reviewLink && (
                 <a
                   href={previewOrder.reviewLink}
                   target="_blank"

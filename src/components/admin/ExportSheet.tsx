@@ -15,6 +15,7 @@ import {
 import { resolveAssetUrl } from '../../lib/apiClient';
 import {
   calculateOrderFinances,
+  getFinalSubmissionType,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
 
@@ -42,10 +43,8 @@ function toAbsoluteCsvUrl(raw?: string | null): string {
   return resolved;
 }
 
-function getSubmittedTypeLabel(order: OrderSubmission): string {
-  if (order.submittedDealType === 'RATING') return 'Rating';
-  if (order.submittedDealType === 'REVIEW') return 'Review';
-  return order.dealType === 'rating' ? 'Rating' : 'Review';
+function getSubmittedTypeCode(order: OrderSubmission): string {
+  return getFinalSubmissionType(order) ?? '';
 }
 
 export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
@@ -228,29 +227,31 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       'Commission',
       'Submitted Type',
       'Review Link',
-      'Review Screenshot URL',
-      'Order Screenshot URL',
+      'Final Review/Rating Screenshot URL',
+      'Order Proof Screenshot URL',
       'Seller Payment Status',
     ];
     const lines = [
       headers.map(escapeCsvCell).join(','),
-      ...exportRows.map(({ order, productName, adminCommission, sellerStatus }) =>
-        [
+      ...exportRows.map(({ order, productName, adminCommission, sellerStatus }) => {
+        const typeCode = getSubmittedTypeCode(order);
+        const safeLink = typeCode === 'REVIEW' ? order.reviewLink || '' : '';
+        return [
           order.orderDate,
           order.orderId || order.id,
           String(order.orderAmount),
           productName,
           order.forUserName || order.reviewerProfileName || 'Shopper',
           String(adminCommission),
-          getSubmittedTypeLabel(order),
-          order.reviewLink || '',
+          typeCode,
+          safeLink,
           toAbsoluteCsvUrl(order.finalReviewScreenshotUrl),
           toAbsoluteCsvUrl(order.screenshotUrl),
           sellerStatus,
         ]
           .map(escapeCsvCell)
-          .join(','),
-      ),
+          .join(',');
+      }),
       ...filteredDirectOrders.map((d) =>
         [
           d.createdAt.slice(0, 10),

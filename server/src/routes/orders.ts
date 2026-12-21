@@ -415,7 +415,10 @@ function serializeOrder(
       | 'APPROVED'
       | 'REJECTED',
     amountReceived: o.amountReceived,
-    reviewLink: o.reviewLink ?? undefined,
+    reviewLink:
+      o.submittedDealType === 'RATING'
+        ? undefined
+        : o.reviewLink?.trim() || undefined,
     finalReviewScreenshotUrl: o.finalReviewScreenshotUrl
       ? resolveAbsoluteAssetUrl(o.finalReviewScreenshotUrl, req)
       : undefined,
@@ -1194,10 +1197,13 @@ function sanitizeSnapshotOrderRow(
     r.finalReviewScreenshotUrl.trim()
       ? resolveAbsoluteAssetUrl(r.finalReviewScreenshotUrl, req)
       : null;
+  const normalizedSubmittedType = normalizeSubmittedDealType(r.submittedDealType);
   const resolvedReviewLink =
-    typeof r.reviewLink === 'string' && r.reviewLink.trim()
-      ? r.reviewLink.trim()
-      : null;
+    normalizedSubmittedType === 'RATING'
+      ? null
+      : typeof r.reviewLink === 'string' && r.reviewLink.trim()
+        ? r.reviewLink.trim()
+        : null;
   const resolvedReviewSubmittedAt =
     typeof r.reviewSubmittedAt === 'string' && r.reviewSubmittedAt.trim()
       ? r.reviewSubmittedAt.trim()
@@ -1214,7 +1220,7 @@ function sanitizeSnapshotOrderRow(
     ...(typeof r.quantity === 'number' ? { quantity: r.quantity } : {}),
     ...(typeof r.unitPrice === 'number' ? { unitPrice: r.unitPrice } : {}),
     dealType: typeof r.dealType === 'string' ? r.dealType : 'review',
-    submittedDealType: normalizeSubmittedDealType(r.submittedDealType),
+    submittedDealType: normalizedSubmittedType,
     productId: rawProductId,
     productName: safeProductName,
     productImageUrl: resolveAbsoluteAssetUrl(
@@ -1431,6 +1437,9 @@ async function buildSharedLedgerSnapshot(
       o.forUserName ||
       o.user?.name ||
       'Member';
+    const normalizedSubmittedType = normalizeSubmittedDealType(
+      o.submittedDealType,
+    );
     return {
       id: o.id,
       orderId: o.orderId || o.id.slice(-6),
@@ -1439,7 +1448,7 @@ async function buildSharedLedgerSnapshot(
       submittedAt: o.submittedAt.toISOString(),
       createdAt: o.createdAt.toISOString(),
       dealType: o.dealType,
-      submittedDealType: normalizeSubmittedDealType(o.submittedDealType),
+      submittedDealType: normalizedSubmittedType,
       productId: o.productId,
       productName:
         o.product?.name?.trim() ||
@@ -1469,7 +1478,10 @@ async function buildSharedLedgerSnapshot(
       finalReviewScreenshotUrl: o.finalReviewScreenshotUrl
         ? resolveAbsoluteAssetUrl(o.finalReviewScreenshotUrl, req)
         : null,
-      reviewLink: o.reviewLink?.trim() || null,
+      reviewLink:
+        normalizedSubmittedType === 'RATING'
+          ? null
+          : o.reviewLink?.trim() || null,
       reviewSubmittedAt: o.reviewSubmittedAt
         ? o.reviewSubmittedAt.toISOString()
         : null,
@@ -2952,15 +2964,15 @@ router.post(
           });
           return;
         }
-      } else if (cleanLink && !isValidHttpsUrl(cleanLink)) {
-        res.status(400).json({
-          error: 'Optional review link must be a valid https:// URL.',
-        });
-        return;
       }
 
       if (!req.file) {
-        res.status(400).json({ error: 'Final Review Screenshot is required.' });
+        res.status(400).json({
+          error:
+            submittedDealType === 'RATING'
+              ? 'Final Rating Screenshot is required.'
+              : 'Final Review Screenshot is required.',
+        });
         return;
       }
 
@@ -2973,7 +2985,7 @@ router.post(
         where: { id },
         data: {
           submittedDealType,
-          reviewLink: submittedDealType === 'REVIEW' ? cleanLink : cleanLink || null,
+          reviewLink: submittedDealType === 'REVIEW' ? cleanLink : null,
           finalReviewScreenshotUrl,
           reviewSubmittedAt: new Date(),
           reviewApprovalStatus: 'PENDING',
@@ -3001,7 +3013,7 @@ router.post(
         'REVIEW',
       );
 
-      res.json(serializeOrder(updated));
+      res.json(serializeOrder(updated, false, req));
     } catch (err) {
       console.error('Submit review error:', err);
       res.status(500).json({ error: 'Failed to submit review.' });

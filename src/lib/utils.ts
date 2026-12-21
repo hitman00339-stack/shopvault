@@ -328,3 +328,42 @@ export function resolveOrderDisplayProduct(
 
   return { productName, productImage, brandName };
 }
+
+export type ResolvedSubmissionType = 'REVIEW' | 'RATING' | null;
+
+/**
+ * Resolves the user/mediator's actual submitted proof type (`submittedDealType`)
+ * with graceful fallback to legacy `dealType` when `submittedDealType` is null.
+ */
+export function getFinalSubmissionType(order: {
+  submittedDealType?: string | null;
+  dealType?: string | null;
+}): ResolvedSubmissionType {
+  const rawSubmitted = (order.submittedDealType ?? '').trim().toUpperCase();
+  if (rawSubmitted === 'REVIEW') return 'REVIEW';
+  if (rawSubmitted === 'RATING') return 'RATING';
+  const rawDeal = (order.dealType ?? '').trim().toLowerCase();
+  if (rawDeal === 'review') return 'REVIEW';
+  if (rawDeal === 'rating') return 'RATING';
+  return null;
+}
+
+export function getFinalSubmissionTypeLabel(order: {
+  submittedDealType?: string | null;
+  dealType?: string | null;
+}): 'Review' | 'Rating' | '—' {
+  const resolved = getFinalSubmissionType(order);
+  if (resolved === 'RATING') return 'Rating';
+  if (resolved === 'REVIEW') return 'Review';
+  return '—';
+}
+
+export function getFinalScreenshotLabel(order: {
+  submittedDealType?: string | null;
+  dealType?: string | null;
+}): 'Review Screenshot' | 'Rating Screenshot' | 'Screenshot' {
+  const resolved = getFinalSubmissionType(order);
+  if (resolved === 'RATING') return 'Rating Screenshot';
+  if (resolved === 'REVIEW') return 'Review Screenshot';
+  return 'Screenshot';
+}

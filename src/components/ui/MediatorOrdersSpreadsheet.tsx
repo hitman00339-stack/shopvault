@@ -15,6 +15,8 @@ export interface MediatorSpreadsheetRow {
   statusLabel: string;
   statusTone: ChipTone;
   screenshotUrl?: string;
+  finalReviewScreenshotUrl?: string;
+  finalScreenshotLabel?: string;
 }
 
 export interface MediatorOrdersSpreadsheetProps {
@@ -59,6 +61,9 @@ export function MediatorOrdersSpreadsheet({
             </th>
             <th scope="col" className="text-left">
               Order Proof
+            </th>
+            <th scope="col" className="text-left whitespace-nowrap">
+              Review / Rating
             </th>
           </tr>
         </thead>
@@ -153,6 +158,31 @@ export function MediatorOrdersSpreadsheet({
                   </a>
                 ) : (
                   <Chip tone="neutral">No proof</Chip>
+                )}
+              </td>
+
+              <td className="text-left whitespace-nowrap">
+                {row.finalReviewScreenshotUrl ? (
+                  <a
+                    href={row.finalReviewScreenshotUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    title={row.finalScreenshotLabel || 'Screenshot'}
+                    className="sv-proof-thumb-link whitespace-nowrap"
+                    aria-label={`View ${row.finalScreenshotLabel || 'Screenshot'} for #${row.orderRef}`}
+                  >
+                    <img
+                      src={row.finalReviewScreenshotUrl}
+                      alt={row.finalScreenshotLabel || 'Screenshot'}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <span>{row.finalScreenshotLabel || 'Screenshot'} · View</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span className="sv-micro text-ink-tertiary">—</span>
                 )}
               </td>
             </tr>

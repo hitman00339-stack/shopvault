@@ -24,6 +24,9 @@ import {
   calculateReviewDaysLeft,
   formatINR,
   formatSubmittedAt,
+  getFinalScreenshotLabel,
+  getFinalSubmissionType,
+  getFinalSubmissionTypeLabel,
   getReviewCountdownInfo,
   resolveOrderDisplayProduct,
 } from '../../lib/utils';
@@ -192,11 +195,9 @@ export function DealDetailModal({
   type StepTone = 'done' | 'active' | 'danger' | 'pending';
 
   const reviewSubmitted = Boolean(order.finalReviewScreenshotUrl);
-  const submittedTypeLabel =
-    order.submittedDealType === 'RATING' ||
-    (!order.submittedDealType && order.dealType === 'rating')
-      ? 'Rating'
-      : 'Review';
+  const finalSubmissionType = getFinalSubmissionType(order);
+  const submittedTypeLabel = getFinalSubmissionTypeLabel(order);
+  const finalScreenshotLabel = getFinalScreenshotLabel(order);
   const allPayoutsSettled = userPaid && mediatorPaid && sellerPaid;
   const orderCompleted = reviewApproval === 'APPROVED' && userPaid;
 
@@ -250,13 +251,18 @@ export function DealDetailModal({
     },
     {
       key: 'review',
-      title: 'Review/Rating Submitted',
+      title:
+        finalSubmissionType === 'RATING'
+          ? 'Rating Submitted'
+          : finalSubmissionType === 'REVIEW'
+            ? 'Review Submitted'
+            : 'Review/Rating Submitted',
       detail: reviewSubmitted
         ? reviewApproval === 'APPROVED'
-          ? `${submittedTypeLabel} screenshot verified & approved`
+          ? `${finalScreenshotLabel} verified & approved`
           : reviewApproval === 'REJECTED'
-            ? `${submittedTypeLabel} screenshot rejected — re-upload needed`
-            : `${submittedTypeLabel} submitted ${order.reviewSubmittedAt ? new Date(order.reviewSubmittedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'recently'} · Awaiting Admin approval`
+            ? `${finalScreenshotLabel} rejected — re-upload needed`
+            : `${finalScreenshotLabel} submitted ${order.reviewSubmittedAt ? new Date(order.reviewSubmittedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'recently'} · Awaiting Admin approval`
         : daysLeft <= 0 && !isRejected
           ? '10-day wait complete — upload Review/Rating proof'
           : 'Awaiting final Review/Rating screenshot after 10-day wait',
@@ -476,7 +482,7 @@ export function DealDetailModal({
                 </div>
               )}
 
-              {/* Final Review Screenshot */}
+              {/* Final Review / Rating Screenshot */}
               {order.finalReviewScreenshotUrl ? (
                 <div className="sv-proof-frame sv-proof-frame--link">
                   <a
@@ -487,7 +493,7 @@ export function DealDetailModal({
                   >
                     <img
                       src={order.finalReviewScreenshotUrl}
-                      alt={`Order ${orderRef} final review proof`}
+                      alt={`Order ${orderRef} ${finalScreenshotLabel}`}
                       loading="lazy"
                       decoding="async"
                       className="sv-proof-img"
@@ -496,18 +502,20 @@ export function DealDetailModal({
                   <div className="flex items-center justify-between gap-2 p-2.5 border-t border-line bg-surface">
                     <div className="inline-flex items-center gap-2 min-w-0">
                       <span className="sv-label font-medium text-ink">
-                        Final {submittedTypeLabel} Screenshot
+                        {finalScreenshotLabel}
                       </span>
-                      <Chip
-                        tone={
-                          submittedTypeLabel === 'Rating' ? 'blue' : 'purple'
-                        }
-                      >
-                        {submittedTypeLabel}
-                      </Chip>
+                      {finalSubmissionType && (
+                        <Chip
+                          tone={
+                            finalSubmissionType === 'RATING' ? 'blue' : 'purple'
+                          }
+                        >
+                          {submittedTypeLabel}
+                        </Chip>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
-                      {order.reviewLink && (
+                      {finalSubmissionType === 'REVIEW' && order.reviewLink && (
                         <a
                           href={order.reviewLink}
                           target="_blank"
@@ -538,7 +546,7 @@ export function DealDetailModal({
                     <Clock className="w-6 h-6 text-ink-tertiary" aria-hidden="true" />
                   )}
                   <span className="sv-label text-ink-secondary">
-                    Final review screenshot not submitted
+                    Final {finalScreenshotLabel.toLowerCase()} not submitted
                   </span>
                   <Chip tone={reviewCountdown.tone}>{reviewCountdown.label}</Chip>
                 </div>

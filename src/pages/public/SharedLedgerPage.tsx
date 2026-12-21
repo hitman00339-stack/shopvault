@@ -16,7 +16,13 @@ import {
   type SharedLedgerOrderRow,
 } from '../../lib/api';
 import { useTheme } from '../../lib/theme';
-import { formatINR, formatSubmittedAt } from '../../lib/utils';
+import {
+  formatINR,
+  formatSubmittedAt,
+  getFinalScreenshotLabel,
+  getFinalSubmissionType,
+  getFinalSubmissionTypeLabel,
+} from '../../lib/utils';
 
 function isSafeHttpUrl(raw?: string | null): raw is string {
   if (!raw) return false;
@@ -33,10 +39,9 @@ function isSafeHttpUrl(raw?: string | null): raw is string {
 function getSubmittedTypeLabel(
   row: Pick<SharedLedgerOrderRow, 'submittedDealType' | 'dealType'>,
 ): 'Review' | 'Rating' | null {
-  if (row.submittedDealType === 'RATING') return 'Rating';
-  if (row.submittedDealType === 'REVIEW') return 'Review';
-  if (row.dealType === 'rating') return 'Rating';
-  if (row.dealType === 'review') return 'Review';
+  const t = getFinalSubmissionType(row);
+  if (t === 'RATING') return 'Rating';
+  if (t === 'REVIEW') return 'Review';
   return null;
 }
 
@@ -288,7 +293,7 @@ export function SharedLedgerPage() {
                       Review Link
                     </th>
                     <th scope="col" className="text-left whitespace-nowrap">
-                      Review Screenshot
+                      Review / Rating Screenshot
                     </th>
                     <th scope="col" className="text-left whitespace-nowrap">
                       Order Proof
@@ -321,12 +326,20 @@ export function SharedLedgerPage() {
                       row.reviewerProfileName ||
                       row.reviewerName ||
                       row.customerName;
+                    const finalType = isDirect
+                      ? null
+                      : getFinalSubmissionType(row);
                     const submittedTypeLabel = isDirect
                       ? null
                       : getSubmittedTypeLabel(row);
-                    const safeReviewLink = isSafeHttpUrl(row.reviewLink)
-                      ? row.reviewLink.trim()
-                      : null;
+                    const finalTypeText = getFinalSubmissionTypeLabel(row);
+                    const screenshotLabel = getFinalScreenshotLabel(row);
+                    const safeReviewLink =
+                      !isDirect &&
+                      finalType === 'REVIEW' &&
+                      isSafeHttpUrl(row.reviewLink)
+                        ? row.reviewLink.trim()
+                        : null;
                     const safeReviewScreenshot = isSafeHttpUrl(
                       row.finalReviewScreenshotUrl,
                     )
@@ -437,7 +450,7 @@ export function SharedLedgerPage() {
                                   : 'purple'
                               }
                             >
-                              {submittedTypeLabel}
+                              {finalTypeText}
                             </Chip>
                           ) : (
                             <span className="sv-micro text-ink-tertiary">—</span>
@@ -470,16 +483,17 @@ export function SharedLedgerPage() {
                               href={safeReviewScreenshot}
                               target="_blank"
                               rel="noopener noreferrer"
+                              title={screenshotLabel}
                               className="sv-proof-thumb-link whitespace-nowrap"
-                              aria-label={`View review screenshot for #${row.orderId}`}
+                              aria-label={`View ${screenshotLabel} for #${row.orderId}`}
                             >
                               <img
                                 src={safeReviewScreenshot}
-                                alt={`Order #${row.orderId} review screenshot`}
+                                alt={`Order #${row.orderId} ${screenshotLabel}`}
                                 loading="lazy"
                                 decoding="async"
                               />
-                              <span>View</span>
+                              <span>{screenshotLabel} · View</span>
                               <ExternalLink
                                 className="w-3.5 h-3.5 shrink-0"
                                 aria-hidden="true"
