@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -36,6 +36,7 @@ import {
   markVineParcelReceived,
   markVineParcelSent,
   reportVineUnknownParcel,
+  resetVineScanSession,
   saveVineReceiverIdentity,
   scanMatchVineParcel,
   VineApiError,
@@ -64,6 +65,27 @@ const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
 ];
 
 const PAGE_LIMIT = 50;
+
+function formatMatchedByLabel(code: string | null): string {
+  switch (code) {
+    case 'ORDER_NO':
+      return 'Matched by Order No';
+    case 'TRACKING_ID':
+      return 'Matched by Tracking ID';
+    case 'AMWB':
+      return 'Matched by AMWB';
+    case 'SHIPMENT_ID':
+      return 'Matched by Shipment ID';
+    case 'TOKEN':
+      return 'Matched by Label Code';
+    case 'LAST4':
+      return 'Matched by Last-4';
+    case 'MANUAL':
+      return 'Selected Manually';
+    default:
+      return 'Matched';
+  }
+}
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -109,10 +131,32 @@ export function VineReceiverPage() {
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [matching, setMatching] = useState(false);
+  const [scanSessionId, setScanSessionId] = useState<string | null>(null);
+  const [readCount, setReadCount] = useState(0);
+  const [isMatching, setIsMatching] = useState(false);
   const [matchedItem, setMatchedItem] = useState<VineExpectedItem | null>(null);
+  const [matchedBy, setMatchedBy] = useState<string | null>(null);
   const [lastScanCode, setLastScanCode] = useState('');
-  const [unmatchedCode, setUnmatchedCode] = useState<string | null>(null);
+  const [disambiguationCandidates, setDisambiguationCandidates] = useState<
+    VineExpectedItem[]
+  >([]);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
+  const [fallbackCandidates, setFallbackCandidates] = useState<VineExpectedItem[]>(
+    [],
+  );
+  const [fallbackSingleCandidate, setFallbackSingleCandidate] =
+    useState<VineExpectedItem | null>(null);
+  const [fallbackSearch, setFallbackSearch] = useState('');
+
+  const scanSessionIdRef = useRef<string | null>(null);
+  const pendingCodesRef = useRef<Set<string>>(new Set());
+  const sessionRawCodesRef = useRef<string[]>([]);
+  const codeQueueRef = useRef<string[]>([]);
+  const debounceTimerRef = useRef<number | null>(null);
+  const flushActiveRef = useRef(false);
+  const scanTimerRef = useRef<number | null>(null);
+  const scanActiveRef = useRef(false);
+  const readCountRef = useRef(0);
 
   const [receivedIdsOptimistic, setReceivedIdsOptimistic] = useState<Set<string>>(
     () => new Set(),
@@ -269,6 +313,64 @@ export function VineReceiverPage() {
     }
   };
 
+  const clearScanTimers = useCallback(() => {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  const resetScanSessionState = useCallback(
+    (notifyBackend = false) => {
+      const oldSessionId = scanSessionIdRef.current;
+      clearScanTimers();
+      scanActiveRef.current = false;
+      codeQueueRef.current = [];
+      flushActiveRef.current = false;
+      pendingCodesRef.current.clear();
+      sessionRawCodesRef.current = [];
+      scanSessionIdRef.current = null;
+      readCountRef.current = 0;
+      setScanSessionId(null);
+      setReadCount(0);
+      setIsMatching(false);
+      if (notifyBackend && pin && oldSessionId) {
+        void resetVineScanSession(pin, oldSessionId).catch(() => {});
+      }
+    },
+    [clearScanTimers, pin],
+  );
+
+  useEffect(() => {
+    return () => clearScanTimers();
+  }, [clearScanTimers]);
+
+  const startContinuousScan = useCallback(() => {
+    unlockAudio();
+    resetScanSessionState(true);
+    setFallbackOpen(false);
+    setFallbackSearch('');
+    setDisambiguationCandidates([]);
+    setMatchedItem(null);
+    setMatchedBy(null);
+    setFallbackCandidates([]);
+    setFallbackSingleCandidate(null);
+    scanActiveRef.current = true;
+    setScannerOpen(true);
+
+    // 15s timeout -> gracefully stop camera and open candidate fallback sheet
+    scanTimerRef.current = window.setTimeout(() => {
+      if (!scanActiveRef.current) return;
+      scanActiveRef.current = false;
+      setScannerOpen(false);
+      setFallbackOpen(true);
+    }, 15_000);
+  }, [resetScanSessionState]);
+
   const handleReceive = async (item: VineExpectedItem, scanCode?: string) => {
     if (!pin || submittingId === item.id) return;
     unlockAudio();
@@ -280,9 +382,15 @@ export function VineReceiverPage() {
     });
 
     try {
-      await markVineParcelReceived(pin, item.id, { scanCode });
+      const codeForLog =
+        scanCode || sessionRawCodesRef.current.join(' | ').slice(0, 200) || undefined;
+      await markVineParcelReceived(pin, item.id, { scanCode: codeForLog });
       void playBeep();
+      resetScanSessionState(true);
       setMatchedItem(null);
+      setMatchedBy(null);
+      setDisambiguationCandidates([]);
+      setFallbackOpen(false);
       setLastScanCode('');
       showToast(
         `Received ✓ Member ${item.memberCode} (…${item.last4})`,
@@ -382,49 +490,135 @@ export function VineReceiverPage() {
     });
   };
 
-  const handleScanDetected = useCallback(
-    async (code: string) => {
-      if (!pin || matching) return;
-      setScannerOpen(false);
-      setMatching(true);
-      setLastScanCode(code);
+  const processScanCode = useCallback(
+    async (code: string, attempt = 0): Promise<void> => {
+      if (!pin || !scanActiveRef.current) return;
+      setIsMatching(true);
       try {
-        const res = await scanMatchVineParcel(pin, code);
-        if (res.matched && res.item) {
-          void playBeep();
-          setUnmatchedCode(null);
-          setMatchedItem(res.item);
-        } else {
-          setUnmatchedCode(code);
-          showToast('Not in Expected list — save to Unknown Tray?', 'danger');
-        }
-      } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : 'Scan match failed.',
-          'danger',
+        const res = await scanMatchVineParcel(
+          pin,
+          code,
+          scanSessionIdRef.current,
         );
+        if (!scanActiveRef.current) return;
+        if (res.sessionId) {
+          scanSessionIdRef.current = res.sessionId;
+          setScanSessionId(res.sessionId);
+        }
+
+        if (res.matched && res.item) {
+          // Stop camera immediately, beep + vibrate, open disambiguation or prefilled Confirm sheet
+          clearScanTimers();
+          scanActiveRef.current = false;
+          codeQueueRef.current = [];
+          setScannerOpen(false);
+          setLastScanCode(sessionRawCodesRef.current.join(' | ').slice(0, 200) || code);
+          setMatchedBy(res.matchedBy ?? 'TOKEN');
+          void playBeep();
+
+          if (res.candidates && res.candidates.length > 1) {
+            setDisambiguationCandidates(res.candidates);
+          } else {
+            setMatchedItem(res.item);
+          }
+          return;
+        }
+
+        // Silent miss during continuous scanning — store latest fallback candidates only
+        if (Array.isArray(res.candidates)) {
+          setFallbackCandidates(res.candidates);
+        }
+        setFallbackSingleCandidate(res.singleCandidate ?? null);
+      } catch {
+        // Silent failure during continuous scan; retry once after 1.5s
+        if (attempt < 1 && scanActiveRef.current) {
+          window.setTimeout(() => {
+            if (scanActiveRef.current) {
+              void processScanCode(code, attempt + 1);
+            }
+          }, 1500);
+        }
       } finally {
-        setMatching(false);
+        setIsMatching(false);
       }
     },
-    [pin, matching, showToast],
+    [pin, clearScanTimers],
   );
+
+  const flushCodeQueue = useCallback(async () => {
+    if (flushActiveRef.current) return;
+    flushActiveRef.current = true;
+    try {
+      while (scanActiveRef.current && codeQueueRef.current.length > 0) {
+        const nextCode = codeQueueRef.current.shift();
+        if (!nextCode) continue;
+        await processScanCode(nextCode);
+      }
+    } finally {
+      flushActiveRef.current = false;
+    }
+  }, [processScanCode]);
+
+  const handleCodeDetected = useCallback(
+    (code: string) => {
+      if (!pin || !scanActiveRef.current) return;
+      const key = code.trim().toLowerCase();
+      if (!key || pendingCodesRef.current.has(key)) return;
+      pendingCodesRef.current.add(key);
+      sessionRawCodesRef.current.push(code.trim());
+      readCountRef.current += 1;
+      setReadCount(readCountRef.current);
+
+      codeQueueRef.current.push(code.trim());
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void flushCodeQueue();
+      }, 250);
+    },
+    [pin, flushCodeQueue],
+  );
+
+  const handleScannerClose = useCallback(() => {
+    const hadReadsWithoutMatch = readCountRef.current > 0;
+    clearScanTimers();
+    scanActiveRef.current = false;
+    codeQueueRef.current = [];
+    setScannerOpen(false);
+    if (hadReadsWithoutMatch) {
+      setFallbackOpen(true);
+    } else {
+      resetScanSessionState(true);
+    }
+  }, [clearScanTimers, resetScanSessionState]);
+
+  const handlePickManuallyFromScanner = useCallback(() => {
+    clearScanTimers();
+    scanActiveRef.current = false;
+    codeQueueRef.current = [];
+    setScannerOpen(false);
+    setFallbackOpen(true);
+  }, [clearScanTimers]);
 
   const handleSaveUnknown = async (e?: React.FormEvent, presetScan?: string) => {
     e?.preventDefault();
     if (!pin || savingUnknown) return;
     setSavingUnknown(true);
     try {
+      const joinedCodes = sessionRawCodesRef.current.join(' | ').slice(0, 200);
       await reportVineUnknownParcel(pin, {
         note: unknownNote.trim() || undefined,
         memberCode: unknownMember || undefined,
-        scanCode: (presetScan ?? unknownScanCode).trim() || undefined,
+        scanCode: (presetScan ?? (unknownScanCode || joinedCodes)).trim() || undefined,
       });
       setUnknownOpen(false);
+      setFallbackOpen(false);
       setUnknownNote('');
       setUnknownMember('');
       setUnknownScanCode('');
-      setUnmatchedCode(null);
+      resetScanSessionState(true);
       showToast('Saved to Unknown Tray for Admin review.', 'success');
     } catch (err) {
       showToast(
@@ -435,6 +629,31 @@ export function VineReceiverPage() {
       setSavingUnknown(false);
     }
   };
+
+  const fallbackList = useMemo(() => {
+    const source =
+      fallbackCandidates.length > 0
+        ? fallbackCandidates
+        : activeTab === 'EXPECTED'
+          ? allItems.slice(0, 10)
+          : [];
+    const q = fallbackSearch.trim().toLowerCase();
+    if (!q) return source.slice(0, 10);
+    return source
+      .filter((item) =>
+        [
+          item.productTitle,
+          item.orderNumber,
+          item.last4,
+          item.amwb ?? '',
+          item.recipient ?? '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+      .slice(0, 10);
+  }, [fallbackCandidates, activeTab, allItems, fallbackSearch]);
 
   if (!pin) {
     return (
@@ -543,38 +762,17 @@ export function VineReceiverPage() {
             variant="primary"
             size="lg"
             fullWidth
-            loading={matching}
-            onClick={() => {
-              unlockAudio();
-              setScannerOpen(true);
-            }}
+            loading={isMatching && !scannerOpen}
+            onClick={startContinuousScan}
             leftIcon={<QrCode className="w-5 h-5" aria-hidden="true" />}
             className="min-h-14"
           >
-            {matching ? 'Matching label...' : 'Scan Label QR / Barcode'}
+            Scan Label QR / Barcode
           </Button>
-
-          {unmatchedCode && (
-            <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <span className="sv-label font-semibold text-warning">
-                  Not in Expected list
-                </span>
-                <span className="sv-micro text-ink-secondary truncate">
-                  Scanned: {unmatchedCode}
-                </span>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="md"
-                loading={savingUnknown}
-                onClick={() => void handleSaveUnknown(undefined, unmatchedCode)}
-                className="min-h-11 shrink-0"
-              >
-                Save to Unknown Tray
-              </Button>
-            </Card>
+          {scanSessionId && !scannerOpen && readCount > 0 && !matchedItem && (
+            <span className="sv-micro text-ink-secondary text-center tabular-nums">
+              {readCount === 1 ? '1 code read' : `${readCount} codes read`} in last scan
+            </span>
           )}
         </div>
 
@@ -877,7 +1075,7 @@ export function VineReceiverPage() {
           size="lg"
           leftIcon={<Plus className="w-5 h-5 text-warning" aria-hidden="true" />}
           onClick={() => {
-            setUnknownScanCode(unmatchedCode ?? '');
+            setUnknownScanCode(sessionRawCodesRef.current.join(' | ').slice(0, 200));
             setUnknownOpen(true);
           }}
           className="rounded-full shadow-lg min-h-13"
@@ -886,21 +1084,198 @@ export function VineReceiverPage() {
         </Button>
       </div>
 
-      {/* Camera Scanner (lazy-loaded only when opened) */}
+      {/* Camera Scanner (lazy-loaded continuous multi-code session) */}
       {scannerOpen && (
         <Suspense fallback={null}>
           <VineScannerModal
             open={scannerOpen}
-            onClose={() => setScannerOpen(false)}
-            onDetected={(code) => void handleScanDetected(code)}
+            continuousMode
+            readCount={readCount}
+            onClose={handleScannerClose}
+            onCodeDetected={handleCodeDetected}
+            onPickManually={handlePickManuallyFromScanner}
           />
         </Suspense>
       )}
 
+      {/* Disambiguation Sheet (multiple equal-score matches) */}
+      <BottomSheet
+        open={disambiguationCandidates.length > 1}
+        onClose={() => setDisambiguationCandidates([])}
+        title="Select Matching Parcel"
+        variant="modal"
+      >
+        <div className="flex flex-col gap-3">
+          <p className="sv-label text-ink-secondary m-0">
+            Multiple parcels matched the scanned label. Tap the right one:
+          </p>
+          <div className="flex flex-col gap-2 max-h-96 overflow-y-auto">
+            {disambiguationCandidates.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                onClick={() => {
+                  setDisambiguationCandidates([]);
+                  setMatchedItem(cand);
+                }}
+                className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer"
+              >
+                <img
+                  src={cand.productImageUrl || DEFAULT_PRODUCT_IMAGE}
+                  alt={cand.productTitle}
+                  className="w-14 h-14 rounded-[var(--r-sm)] object-contain bg-canvas border border-line shrink-0"
+                />
+                <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                  <span className="sv-label font-semibold text-ink line-clamp-2">
+                    {cand.productTitle}
+                  </span>
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Member {cand.memberCode} · …{cand.last4}
+                    {cand.amwb ? ` · AMWB ${cand.amwb}` : ''}
+                  </span>
+                  {cand.recipient && (
+                    <span className="sv-micro text-ink-tertiary truncate">
+                      {cand.recipient}
+                    </span>
+                  )}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* Timeout / Manual Fallback Candidates Sheet */}
+      <BottomSheet
+        open={fallbackOpen}
+        onClose={() => {
+          setFallbackOpen(false);
+          resetScanSessionState(true);
+        }}
+        title="Match Parcel Manually"
+        variant="modal"
+      >
+        <div className="flex flex-col gap-3">
+          <p className="sv-label text-ink-secondary m-0">
+            No automatic match yet ({readCount === 1 ? '1 code read' : `${readCount} codes read`}).
+            Pick the sealed parcel below, save to Unknown Tray, or scan again.
+          </p>
+
+          {fallbackSingleCandidate && (
+            <button
+              type="button"
+              onClick={() => {
+                setFallbackOpen(false);
+                setMatchedBy('MANUAL');
+                setMatchedItem(fallbackSingleCandidate);
+              }}
+              className="p-3.5 rounded-[var(--r-md)] border border-line bg-accent-soft flex items-center gap-3 text-left cursor-pointer"
+            >
+              <img
+                src={fallbackSingleCandidate.productImageUrl || DEFAULT_PRODUCT_IMAGE}
+                alt={fallbackSingleCandidate.productTitle}
+                className="w-16 h-16 rounded-[var(--r-sm)] object-contain bg-surface border border-line shrink-0"
+              />
+              <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                <Chip tone="success">Only 1 parcel pending — is this it?</Chip>
+                <span className="sv-label font-semibold text-ink line-clamp-2">
+                  {fallbackSingleCandidate.productTitle}
+                </span>
+                <span className="sv-micro text-ink-secondary tabular-nums">
+                  Member {fallbackSingleCandidate.memberCode} · …{fallbackSingleCandidate.last4}
+                  {fallbackSingleCandidate.expectedDate ? ` · ${fallbackSingleCandidate.expectedDate}` : ''}
+                </span>
+              </div>
+            </button>
+          )}
+
+          <Input
+            type="search"
+            value={fallbackSearch}
+            onChange={(e) => setFallbackSearch(e.target.value)}
+            onClear={() => setFallbackSearch('')}
+            placeholder="Filter by last-4, AMWB, keyword, pincode"
+            aria-label="Filter fallback candidates"
+            leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+          />
+
+          <div className="flex flex-col gap-2 max-h-72 overflow-y-auto">
+            {fallbackList.length === 0 ? (
+              <p className="sv-label text-ink-secondary text-center py-4 m-0">
+                No matching parcels found.
+              </p>
+            ) : (
+              fallbackList.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => {
+                    setFallbackOpen(false);
+                    setMatchedBy('MANUAL');
+                    setMatchedItem(cand);
+                  }}
+                  className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <img
+                    src={cand.productImageUrl || DEFAULT_PRODUCT_IMAGE}
+                    alt={cand.productTitle}
+                    loading="lazy"
+                    decoding="async"
+                    className="w-12 h-12 rounded-[var(--r-sm)] object-contain bg-canvas border border-line shrink-0"
+                  />
+                  <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                    <span className="sv-label font-semibold text-ink line-clamp-2">
+                      {cand.productTitle}
+                    </span>
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      Member {cand.memberCode} · …{cand.last4}
+                      {cand.amwb ? ` · AMWB ${cand.amwb}` : ''}
+                      {cand.expectedDate ? ` · ${cand.expectedDate}` : ''}
+                    </span>
+                    {cand.recipient && (
+                      <span className="sv-micro text-ink-tertiary truncate">
+                        {cand.recipient}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+            <Button
+              type="button"
+              variant="secondary"
+              loading={savingUnknown}
+              onClick={() =>
+                void handleSaveUnknown(
+                  undefined,
+                  sessionRawCodesRef.current.join(' | ').slice(0, 200) || undefined,
+                )
+              }
+            >
+              Save as Unknown
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
+              onClick={startContinuousScan}
+            >
+              Scan again
+            </Button>
+          </div>
+        </div>
+      </BottomSheet>
+
       {/* Prefilled Scan Confirm Sheet */}
       <BottomSheet
         open={Boolean(matchedItem)}
-        onClose={() => setMatchedItem(null)}
+        onClose={() => {
+          setMatchedItem(null);
+          setMatchedBy(null);
+        }}
         title="Confirm Sealed Parcel"
         variant="modal"
       >
@@ -917,6 +1292,9 @@ export function VineReceiverPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Chip tone="info">Member {matchedItem.memberCode}</Chip>
               <Chip tone="neutral">Order …{matchedItem.last4}</Chip>
+              {matchedBy && (
+                <Chip tone="purple">{formatMatchedByLabel(matchedBy)}</Chip>
+              )}
               {matchedItem.status === 'RECEIVED' && (
                 <Chip tone="success">Already Received</Chip>
               )}

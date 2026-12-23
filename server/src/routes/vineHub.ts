@@ -1476,7 +1476,59 @@ router.get(
 );
 
 // ---------------------------------------------------------------------
-// 3. POST /api/vine-hub/scan-match (Receiver PIN + 3s LRU dedupe)
+// In-Memory LRU Scan Session Store (10m TTL, max 300 sessions)
+// ---------------------------------------------------------------------
+
+const SCAN_SESSION_TTL_MS = 10 * 60 * 1000;
+const SCAN_SESSION_MAX = 300;
+
+interface VineScanSession {
+  id: string;
+  tokens: Set<string>;
+  last4Digits: Set<string>;
+  orderNumbers: Set<string>;
+  rawCodes: string[];
+  updatedAt: number;
+}
+
+const scanSessions = new Map<string, VineScanSession>();
+
+function getOrCreateScanSession(rawSessionId?: string): VineScanSession {
+  const now = Date.now();
+  const cleanId =
+    typeof rawSessionId === 'string' && rawSessionId.trim()
+      ? rawSessionId.trim().slice(0, 80)
+      : '';
+
+  if (cleanId) {
+    const existing = scanSessions.get(cleanId);
+    if (existing && now - existing.updatedAt <= SCAN_SESSION_TTL_MS) {
+      existing.updatedAt = now;
+      scanSessions.delete(cleanId);
+      scanSessions.set(cleanId, existing);
+      return existing;
+    }
+  }
+
+  const id = cleanId || crypto.randomUUID();
+  const session: VineScanSession = {
+    id,
+    tokens: new Set<string>(),
+    last4Digits: new Set<string>(),
+    orderNumbers: new Set<string>(),
+    rawCodes: [],
+    updatedAt: now,
+  };
+  scanSessions.set(id, session);
+  if (scanSessions.size > SCAN_SESSION_MAX) {
+    const oldestKey = scanSessions.keys().next().value;
+    if (oldestKey !== undefined) scanSessions.delete(oldestKey);
+  }
+  return session;
+}
+
+// ---------------------------------------------------------------------
+// 3. POST /api/vine-hub/scan-match (Receiver PIN + session token union)
 // ---------------------------------------------------------------------
 
 router.post(
@@ -1484,39 +1536,63 @@ router.post(
   requireReceiverPin,
   async (req: Request, res: Response): Promise<void> => {
     try {
-      const rawCode =
-        typeof (req.body as { code?: unknown })?.code === 'string'
-          ? (req.body as { code: string }).code.trim()
-          : '';
+      const body = (req.body ?? {}) as { code?: unknown; sessionId?: unknown };
+      const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+      const rawSessionId =
+        typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+
       if (!rawCode) {
         res.status(400).json({ error: 'Scan code is required.' });
         return;
       }
 
       const pin = getHeaderString(req, 'x-vine-receiver-pin');
-      const dedupeKey = `${pin}:${rawCode.toLowerCase()}`;
+      const dedupeKey = `${pin}:${rawSessionId || 'nosess'}:${rawCode.toLowerCase()}`;
       const cached = getScanCache(dedupeKey);
       if (cached !== undefined) {
         res.json(cached);
         return;
       }
 
+      const session = getOrCreateScanSession(rawSessionId || undefined);
       const parsed = extractScanTokens(rawCode);
-      const candidates = await prisma.vineExpected.findMany({
+      if (!session.rawCodes.includes(rawCode) && session.rawCodes.length < 30) {
+        session.rawCodes.push(rawCode);
+      }
+      if (parsed.orderNumber) {
+        session.orderNumbers.add(parsed.orderNumber.toLowerCase());
+      }
+      for (const tok of parsed.tokens) {
+        session.tokens.add(tok.toLowerCase());
+      }
+      for (const d4 of parsed.last4Digits) {
+        session.last4Digits.add(d4);
+      }
+
+      const allItems = await prisma.vineExpected.findMany({
         where: { status: { in: ['EXPECTED', 'RECEIVED'] } },
         select: VINE_EXPECTED_SELECT,
         orderBy: [{ createdAt: 'asc' }],
         take: 250,
       });
 
-      const tokensLower = parsed.tokens.map((t) => t.toLowerCase());
-      const normLower = parsed.normalized.toLowerCase();
-      const compactLower = parsed.normalized.replace(/\s+/g, '').toLowerCase();
+      const tokensLower = Array.from(session.tokens);
+      const orderNumbersLower = Array.from(session.orderNumbers);
+      const last4List = Array.from(session.last4Digits);
+      const combinedCompact = session.rawCodes
+        .map((c) => c.replace(/\s+/g, '').toLowerCase())
+        .join('|');
+      const combinedNorm = session.rawCodes
+        .map((c) => c.toLowerCase())
+        .join(' | ');
 
-      let bestItem: (typeof candidates)[number] | null = null;
-      let bestScore = 0;
+      const scored: Array<{
+        item: (typeof allItems)[number];
+        score: number;
+        matchedBy: string;
+      }> = [];
 
-      for (const item of candidates) {
+      for (const item of allItems) {
         const ordLower = item.orderNumber.toLowerCase();
         const ordDigits = item.orderNumber.replace(/\D/g, '');
         const last4 = ordDigits.slice(-4);
@@ -1525,44 +1601,42 @@ router.post(
         const trackLower = (item.trackingId ?? '').trim().toLowerCase();
 
         let score = 0;
+        let matchedBy = 'TOKEN';
 
         // Priority 1: Exact Order Number
         if (
-          (parsed.orderNumber &&
-            parsed.orderNumber.toLowerCase() === ordLower) ||
-          normLower === ordLower ||
-          normLower.includes(ordLower) ||
-          (compactLower.length >= 15 && compactLower.includes(ordDigits))
+          orderNumbersLower.includes(ordLower) ||
+          combinedNorm.includes(ordLower) ||
+          (ordDigits.length >= 15 && combinedCompact.includes(ordDigits))
         ) {
-          score = Math.max(score, 100);
+          score = 100;
+          matchedBy = 'ORDER_NO';
         }
 
         // Priority 2: Exact trackingId / AMWB / shipmentId
         if (
+          score < 95 &&
           trackLower &&
-          (normLower === trackLower ||
-            compactLower === trackLower ||
-            tokensLower.includes(trackLower) ||
-            normLower.includes(trackLower))
+          (tokensLower.includes(trackLower) || combinedNorm.includes(trackLower))
         ) {
-          score = Math.max(score, 95);
+          score = 95;
+          matchedBy = 'TRACKING_ID';
         }
         if (
+          score < 94 &&
           amwbLower &&
-          (normLower === amwbLower ||
-            compactLower === amwbLower ||
-            tokensLower.includes(amwbLower) ||
-            compactLower.includes(amwbLower))
+          (tokensLower.includes(amwbLower) || combinedCompact.includes(amwbLower))
         ) {
-          score = Math.max(score, 94);
+          score = 94;
+          matchedBy = 'AMWB';
         }
         if (
+          score < 90 &&
           shipLower &&
-          (normLower === shipLower ||
-            tokensLower.includes(shipLower) ||
-            normLower.includes(shipLower))
+          (tokensLower.includes(shipLower) || combinedNorm.includes(shipLower))
         ) {
-          score = Math.max(score, 90);
+          score = 90;
+          matchedBy = 'SHIPMENT_ID';
         }
 
         // Priority 3: Any extracted token partially matches stored IDs
@@ -1576,30 +1650,56 @@ router.post(
               ordLower.includes(tok) ||
               ordDigits.includes(tok)
             ) {
-              score = Math.max(score, 70);
+              score = 70;
+              matchedBy = 'TOKEN';
+              break;
             }
           }
         }
 
         // Priority 4: Last 4 digits match (>=4 digits)
-        if (score === 0 && last4.length === 4 && parsed.last4Digits.includes(last4)) {
+        if (score === 0 && last4.length === 4 && last4List.includes(last4)) {
           score = 50;
+          matchedBy = 'LAST4';
         }
 
-        // Prefer EXPECTED parcels over already RECEIVED ones on ties
-        if (score > 0 && item.status === 'EXPECTED') {
-          score += 5;
-        }
-
-        if (score > bestScore) {
-          bestScore = score;
-          bestItem = item;
+        if (score > 0) {
+          // Prefer EXPECTED parcels over already RECEIVED ones on ties
+          const adjusted = item.status === 'EXPECTED' ? score + 5 : score;
+          scored.push({ item, score: adjusted, matchedBy });
         }
       }
 
-      const payload = bestItem
-        ? { matched: true, item: serializeExpected(bestItem) }
-        : { matched: false };
+      scored.sort((a, b) => b.score - a.score);
+
+      const pendingExpected = allItems.filter((i) => i.status === 'EXPECTED');
+      let payload: Record<string, unknown>;
+
+      if (scored.length > 0) {
+        const bestScore = scored[0].score;
+        const tiedBest = scored.filter((s) => s.score === bestScore);
+        payload = {
+          matched: true,
+          sessionId: session.id,
+          matchedBy: scored[0].matchedBy,
+          item: serializeExpected(scored[0].item),
+          candidates:
+            tiedBest.length > 1
+              ? tiedBest.slice(0, 10).map((s) => serializeExpected(s.item))
+              : [],
+        };
+      } else {
+        payload = {
+          matched: false,
+          sessionId: session.id,
+          matchedBy: null,
+          candidates: pendingExpected.slice(0, 10).map(serializeExpected),
+          singleCandidate:
+            pendingExpected.length === 1
+              ? serializeExpected(pendingExpected[0])
+              : null,
+        };
+      }
 
       setScanCache(dedupeKey, payload);
       res.json(payload);
@@ -1607,6 +1707,21 @@ router.post(
       console.error('Vine scan-match error:', err);
       res.status(500).json({ error: 'Failed to match scanned label.' });
     }
+  },
+);
+
+router.post(
+  '/scan-session/reset',
+  requireReceiverPin,
+  (req: Request, res: Response): void => {
+    const rawSessionId =
+      typeof (req.body as { sessionId?: unknown })?.sessionId === 'string'
+        ? (req.body as { sessionId: string }).sessionId.trim()
+        : '';
+    if (rawSessionId) {
+      scanSessions.delete(rawSessionId);
+    }
+    res.json({ ok: true });
   },
 );
 

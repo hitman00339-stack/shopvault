@@ -241,19 +241,38 @@ export function fetchVineExpected(
   });
 }
 
+export interface VineScanMatchResponse {
+  matched: boolean;
+  sessionId?: string;
+  matchedBy?: string | null;
+  item?: VineExpectedItem;
+  candidates?: VineExpectedItem[];
+  singleCandidate?: VineExpectedItem | null;
+}
+
 export function scanMatchVineParcel(
   pin: string,
   code: string,
-): Promise<{ matched: boolean; item?: VineExpectedItem }> {
-  return vineFetch<{ matched: boolean; item?: VineExpectedItem }>(
-    '/api/vine-hub/scan-match',
-    {
-      method: 'POST',
-      pinHeader: 'x-vine-receiver-pin',
-      pin,
-      body: JSON.stringify({ code }),
-    },
-  );
+  sessionId?: string | null,
+): Promise<VineScanMatchResponse> {
+  return vineFetch<VineScanMatchResponse>('/api/vine-hub/scan-match', {
+    method: 'POST',
+    pinHeader: 'x-vine-receiver-pin',
+    pin,
+    body: JSON.stringify({ code, ...(sessionId ? { sessionId } : {}) }),
+  });
+}
+
+export function resetVineScanSession(
+  pin: string,
+  sessionId?: string | null,
+): Promise<{ ok: boolean }> {
+  return vineFetch<{ ok: boolean }>('/api/vine-hub/scan-session/reset', {
+    method: 'POST',
+    pinHeader: 'x-vine-receiver-pin',
+    pin,
+    body: JSON.stringify({ sessionId: sessionId ?? '' }),
+  });
 }
 
 export function loginVineReceiver(

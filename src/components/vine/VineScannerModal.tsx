@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, QrCode, X } from 'lucide-react';
+import { Camera, Flashlight, FlashlightOff, QrCode, X } from 'lucide-react';
 import { unlockAudio } from '../../lib/vineBeep';
-import { BottomSheet, Button, Input } from '../ui';
+import { BottomSheet, Button, Chip, Input } from '../ui';
 
 export interface VineScannerModalProps {
   open: boolean;
   onClose: () => void;
-  onDetected: (code: string) => void;
+  continuousMode?: boolean;
+  readCount?: number;
+  onCodeDetected?: (code: string) => void;
+  onPickManually?: () => void;
+  onDetected?: (code: string) => void;
 }
 
 interface NativeBarcodeDetector {
@@ -63,6 +67,36 @@ function stopAllMediaTracks(container: HTMLElement | null): void {
   });
 }
 
+function getActiveVideoTrack(
+  nativeVideo: HTMLVideoElement | null,
+  readerEl: HTMLElement | null,
+): MediaStreamTrack | null {
+  const candidates: HTMLVideoElement[] = [];
+  if (nativeVideo) candidates.push(nativeVideo);
+  if (readerEl) {
+    readerEl.querySelectorAll('video').forEach((v) => candidates.push(v));
+  }
+  for (const vid of candidates) {
+    const stream = vid.srcObject as MediaStream | null;
+    const track = stream?.getVideoTracks?.()[0];
+    if (track && track.readyState === 'live') return track;
+  }
+  return null;
+}
+
+function trackSupportsTorch(track: MediaStreamTrack | null): boolean {
+  if (!track || typeof track.getCapabilities !== 'function') return false;
+  try {
+    const caps = track.getCapabilities() as MediaTrackCapabilities & {
+      torch?: boolean;
+    };
+    return caps.torch === true;
+  } catch {
+    // Ignore capability probe failures
+  }
+  return false;
+}
+
 function hardenVideoElement(video: HTMLVideoElement): void {
   video.muted = true;
   video.playsInline = true;
@@ -80,32 +114,75 @@ function hardenVideoElement(video: HTMLVideoElement): void {
 }
 
 /**
- * Lazy-loaded sealed-label scanner using native BarcodeDetector (with always-mounted
- * visible video) or lower-level Html5Qrcode fallback after modal layout stabilizes.
+ * Lazy-loaded continuous multi-code Amazon label scanner.
+ * Keeps camera running across failed codes in continuousMode with zero fail UI.
  */
 export function VineScannerModal({
   open,
   onClose,
+  continuousMode = true,
+  readCount = 0,
+  onCodeDetected,
+  onPickManually,
   onDetected,
 }: VineScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const readerWrapRef = useRef<HTMLDivElement>(null);
-  const lastCodeRef = useRef<{ code: string; ts: number }>({ code: '', ts: 0 });
-  const [statusText, setStatusText] = useState('Starting camera...');
+  const seenCodesRef = useRef<Map<string, number>>(new Map());
+  const activeTrackRef = useRef<MediaStreamTrack | null>(null);
+  const callbackRef = useRef<{
+    onCodeDetected?: (code: string) => void;
+    onDetected?: (code: string) => void;
+  }>({ onCodeDetected, onDetected });
+
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [mode, setMode] = useState<'native' | 'fallback' | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+
+  useEffect(() => {
+    callbackRef.current = { onCodeDetected, onDetected };
+  }, [onCodeDetected, onDetected]);
+
+  const handleToggleTorch = async () => {
+    const track =
+      activeTrackRef.current ??
+      getActiveVideoTrack(videoRef.current, document.getElementById(QR_READER_ID));
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await (
+        track as MediaStreamTrack & {
+          applyConstraints: (constraints: {
+            advanced?: Array<{ torch?: boolean }>;
+          }) => Promise<void>;
+        }
+      ).applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+      setTorchOn(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) {
       setErrorText(null);
+      setManualOpen(false);
       setManualCode('');
       setMode(null);
       setCameraReady(false);
+      setTorchSupported(false);
+      setTorchOn(false);
+      activeTrackRef.current = null;
+      seenCodesRef.current.clear();
       return;
     }
 
+    seenCodesRef.current.clear();
     let cancelled = false;
     let stream: MediaStream | null = null;
     let rafId = 0;
@@ -120,15 +197,20 @@ export function VineScannerModal({
     const emitCode = (raw: string) => {
       const code = raw.trim();
       if (!code || cancelled) return;
+      const key = code.toLowerCase();
       const now = Date.now();
-      if (
-        lastCodeRef.current.code === code &&
-        now - lastCodeRef.current.ts < 3000
-      ) {
+      const prevTs = seenCodesRef.current.get(key);
+      // In continuous mode ignore any code already read in this session (or within 3s)
+      if (prevTs !== undefined && (continuousMode || now - prevTs < 3000)) {
         return;
       }
-      lastCodeRef.current = { code, ts: now };
-      onDetected(code);
+      seenCodesRef.current.set(key, now);
+
+      if (continuousMode && callbackRef.current.onCodeDetected) {
+        callbackRef.current.onCodeDetected(code);
+      } else {
+        callbackRef.current.onDetected?.(code);
+      }
     };
 
     const cleanupReaderDom = () => {
@@ -139,15 +221,18 @@ export function VineScannerModal({
       }
     };
 
+    const probeTorch = (track: MediaStreamTrack | null) => {
+      activeTrackRef.current = track;
+      setTorchSupported(trackSupportsTorch(track));
+    };
+
     const startHtml5Fallback = async () => {
       if (cancelled) return;
       setMode('fallback');
-      setStatusText('Opening rear camera...');
 
       const readerEl = document.getElementById(QR_READER_ID);
       if (!readerEl) return;
 
-      // Wait briefly if modal transform/layout hasn't yielded non-zero width yet
       if (readerEl.clientWidth === 0) {
         retryTimer = window.setTimeout(() => {
           void startHtml5Fallback();
@@ -157,26 +242,41 @@ export function VineScannerModal({
 
       try {
         cleanupReaderDom();
-        const { Html5Qrcode } = await import('html5-qrcode');
+        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import(
+          'html5-qrcode'
+        );
         if (cancelled) return;
 
-        const scanner = new Html5Qrcode(QR_READER_ID, { verbose: false });
+        const formatsToSupport = [
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.DATA_MATRIX,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.PDF_417,
+        ];
+
+        const scanner = new Html5Qrcode(QR_READER_ID, {
+          verbose: false,
+          formatsToSupport,
+        });
         activeHtml5Scanner = scanner;
 
-        const boxW = Math.min(240, Math.max(160, Math.floor(readerEl.clientWidth * 0.72)));
-        const boxH = Math.min(180, Math.max(130, Math.floor(boxW * 0.72)));
+        const boxW = Math.min(250, Math.max(170, Math.floor(readerEl.clientWidth * 0.76)));
+        const boxH = Math.min(190, Math.max(140, Math.floor(boxW * 0.72)));
 
         await scanner.start(
           { facingMode: 'environment' },
           {
-            fps: 10,
+            fps: 12,
             qrbox: { width: boxW, height: boxH },
           },
           (decodedText) => {
             emitCode(decodedText);
           },
           () => {
-            // Per-frame miss is expected
+            // Silent per-frame miss during continuous scan
           },
         );
 
@@ -190,24 +290,23 @@ export function VineScannerModal({
           return;
         }
 
-        // Harden injected <video> element for iOS Safari & Chrome Android sizing
         const injectedVideo = readerEl.querySelector('video');
         if (injectedVideo) {
           hardenVideoElement(injectedVideo);
           void injectedVideo.play().catch(() => {});
+          probeTorch(getActiveVideoTrack(null, readerEl));
         }
 
         setCameraReady(true);
-        setStatusText('Point camera at the QR code or barcode on the Amazon label.');
       } catch (err) {
         if (!cancelled) {
           setCameraReady(false);
+          setManualOpen(true);
           setErrorText(
             err instanceof Error
               ? err.message
-              : 'Camera permission denied or unavailable. Enter the printed code below.',
+              : 'Camera permission denied or unavailable. Enter a code below.',
           );
-          setStatusText('Manual fallback ready.');
         }
       }
     };
@@ -216,13 +315,11 @@ export function VineScannerModal({
       if (cancelled) return;
       setErrorText(null);
       setCameraReady(false);
-      setStatusText('Opening rear camera...');
 
       const Detector = (
         window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }
       ).BarcodeDetector;
 
-      // Prefer native BarcodeDetector when available AND video ref is mounted
       if (Detector && navigator.mediaDevices?.getUserMedia && videoRef.current) {
         try {
           setMode('native');
@@ -243,8 +340,8 @@ export function VineScannerModal({
             hardenVideoElement(video);
             video.srcObject = stream;
             await video.play();
+            probeTorch(stream.getVideoTracks()[0] ?? null);
             setCameraReady(true);
-            setStatusText('Point camera at the QR code or barcode on the Amazon label.');
 
             let detector: NativeBarcodeDetector;
             try {
@@ -254,8 +351,7 @@ export function VineScannerModal({
                   'data_matrix',
                   'code_128',
                   'code_39',
-                  'ean_13',
-                  'ean_8',
+                  'code_93',
                   'itf',
                   'pdf417',
                 ],
@@ -270,13 +366,14 @@ export function VineScannerModal({
               if (vid && vid.readyState >= 2) {
                 try {
                   const results = await detector.detect(vid);
-                  const hit = results.find((r) => r.rawValue?.trim());
-                  if (hit?.rawValue) {
-                    emitCode(hit.rawValue);
-                    return;
+                  for (const hit of results) {
+                    if (hit?.rawValue?.trim()) {
+                      emitCode(hit.rawValue);
+                      if (!continuousMode) return;
+                    }
                   }
                 } catch {
-                  // Ignore transient frame read errors
+                  // Silent frame read failure
                 }
               }
               rafId = window.requestAnimationFrame(() => {
@@ -300,7 +397,6 @@ export function VineScannerModal({
       await startHtml5Fallback();
     };
 
-    // Wait for modal open animation/layout before measuring clientWidth & starting camera
     rafId = window.requestAnimationFrame(() => {
       initTimer = window.setTimeout(() => {
         void startScanner();
@@ -335,12 +431,12 @@ export function VineScannerModal({
               await scannerToStop.stop();
             }
           } catch {
-            // Ignore stop errors on unmount
+            // Ignore stop error on unmount
           }
           try {
             scannerToStop.clear();
           } catch {
-            // Ignore clear errors on unmount
+            // Ignore clear error on unmount
           }
           cleanupReaderDom();
         })();
@@ -348,7 +444,10 @@ export function VineScannerModal({
         cleanupReaderDom();
       }
     };
-  }, [open, onDetected]);
+  }, [open, continuousMode]);
+
+  const countLabel =
+    readCount === 1 ? '1 code read' : `${readCount} codes read`;
 
   return (
     <BottomSheet
@@ -358,8 +457,38 @@ export function VineScannerModal({
       variant="modal"
     >
       <style>{SCOPED_VIDEO_CSS}</style>
-      <div className="flex flex-col gap-4">
-        <p className="sv-label text-ink-secondary m-0">{statusText}</p>
+      <div className="flex flex-col gap-3">
+        {/* Progress chip + Torch toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Chip tone={readCount > 0 ? 'info' : 'neutral'}>
+            {continuousMode
+              ? `Scanning label… ${countLabel}`
+              : 'Ready to scan'}
+          </Chip>
+
+          {torchSupported && (
+            <Button
+              type="button"
+              variant={torchOn ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => void handleToggleTorch()}
+              aria-label={torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
+              leftIcon={
+                torchOn ? (
+                  <FlashlightOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Flashlight className="w-4 h-4" aria-hidden="true" />
+                )
+              }
+            >
+              {torchOn ? 'Light On' : 'Light'}
+            </Button>
+          )}
+        </div>
+
+        <p className="sv-label text-ink-secondary m-0">
+          Hold over the label — we’ll read all codes automatically.
+        </p>
 
         {/* Non-clipped camera stage always rendered with explicit width/minHeight while open */}
         <div
@@ -367,7 +496,6 @@ export function VineScannerModal({
           className="relative w-full rounded-[var(--r-lg)] border border-line bg-canvas"
           style={{ minHeight: '280px', zIndex: 20 }}
         >
-          {/* Native BarcodeDetector video surface (kept mounted visibly; zero display:none) */}
           <video
             ref={videoRef}
             playsInline
@@ -386,7 +514,6 @@ export function VineScannerModal({
             }}
           />
 
-          {/* Lower-level Html5Qrcode mount container (always rendered with non-zero box) */}
           <div
             id={QR_READER_ID}
             style={{
@@ -416,35 +543,63 @@ export function VineScannerModal({
           </p>
         )}
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            unlockAudio();
-            if (manualCode.trim()) {
-              onDetected(manualCode.trim());
-            }
-          }}
-          className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-line"
-        >
-          <div className="flex-1 min-w-0">
-            <Input
-              type="text"
-              value={manualCode}
-              onChange={(e) => setManualCode(e.target.value)}
-              placeholder="Or enter Order last-4 / AMWB / scan code"
-              aria-label="Enter printed code manually"
-              leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
-            />
-          </div>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={!manualCode.trim()}
-            className="shrink-0"
+        {/* Secondary links: Enter code manually / Pick manually */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setManualOpen((v) => !v)}
+            className="sv-label font-medium text-accent border-0 bg-transparent px-1 min-h-[44px] inline-flex items-center cursor-pointer"
           >
-            Match Code
-          </Button>
-        </form>
+            {manualOpen ? 'Hide manual input' : 'Enter code manually'}
+          </button>
+
+          {onPickManually && (
+            <button
+              type="button"
+              onClick={onPickManually}
+              className="sv-label font-medium text-ink-secondary border-0 bg-transparent px-1 min-h-[44px] inline-flex items-center cursor-pointer"
+            >
+              Pick manually
+            </button>
+          )}
+        </div>
+
+        {manualOpen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              unlockAudio();
+              const val = manualCode.trim();
+              if (!val) return;
+              setManualCode('');
+              if (continuousMode && onCodeDetected) {
+                onCodeDetected(val);
+              } else {
+                onDetected?.(val);
+              }
+            }}
+            className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-line"
+          >
+            <div className="flex-1 min-w-0">
+              <Input
+                type="text"
+                value={manualCode}
+                onChange={(e) => setManualCode(e.target.value)}
+                placeholder="Order last-4 / AMWB / scan code"
+                aria-label="Enter printed code manually"
+                leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!manualCode.trim()}
+              className="shrink-0"
+            >
+              Match
+            </Button>
+          </form>
+        )}
 
         <Button
           type="button"
