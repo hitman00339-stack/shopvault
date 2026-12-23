@@ -1,6 +1,6 @@
 # Vine Hub Setup Guide
 
-The **Vine Hub** module is an isolated system for tracking sealed Amazon Vine parcels for 3 members (**A**, **B**, **C**) arriving at a hub, with 3-layer matching and one-click publishing to ShopVault's **Fixed Store (Price on Request)**.
+The **Vine Hub** module is an isolated system for tracking sealed Amazon Vine parcels for 3 members (**A**, **B**, **C**) arriving at a hub, with 3-layer matching, **Sent / Gone** handover approval, auto-unpublish from Fixed Store, Admin-only watermarked PDF export, and confirmation-gated deletion.
 
 It uses dedicated `vine_*` tables (`vine_members`, `vine_expected`, `vine_received_logs`), isolated `/api/vine-hub/*` PIN/secret auth, and unlinked frontend routes outside `AppShell` and main JWT auth. Existing User, Mediator, and Admin portals are untouched.
 
@@ -8,17 +8,17 @@ It uses dedicated `vine_*` tables (`vine_members`, `vine_expected`, `vine_receiv
 
 ## 1. Environment Variables (Backend)
 
-Add these three environment variables to your backend host (e.g., Render / `server/.env`):
+Set these in your backend host (Render / `server/.env`):
 
 ```env
-VINE_INBOUND_SECRET="random-long-secret-for-email-webhook"
+VINE_INBOUND_SECRET="random-long-secret-for-generic-inbound-webhook"
 VINE_RECEIVER_PIN="pin-for-hub-receiver-phone"
 VINE_ADMIN_PIN="separate-pin-for-vine-admin"
 RESEND_API_KEY="re_..."
 RESEND_WEBHOOK_SECRET="whsec_..."
 ```
 
-All endpoints fail closed with `503` if their env var is missing, and return `401` on invalid secrets/PINs.
+All endpoints fail closed with `503` if their required secret/PIN env var is missing, and return `401` on invalid credentials.
 
 ---
 
@@ -27,118 +27,61 @@ All endpoints fail closed with `503` if their env var is missing, and return `40
 In each Vine member's Gmail settings (zero manual entry required):
 
 1. Open **Settings → See all settings → Forwarding and POP/IMAP → Add a forwarding address**.
-2. Add the member's alias:
-   - Member A: `vine-a@<your-domain>`
-   - Member B: `vine-b@<your-domain>`
-   - Member C: `vine-c@<your-domain>`
-3. Complete Gmail's verification confirmation.
-4. Go to **Filters and Blocked Addresses → Create a new filter**:
+2. Forward Amazon shipment emails to the Resend receiving domain alias:
+   - Member A: `vine-a@inbound.niranshtechnologies.com`
+   - Member B: `vine-b@inbound.niranshtechnologies.com`
+   - Member C: `vine-c@inbound.niranshtechnologies.com`
+3. Complete Gmail verification confirmation.
+4. Create filter:
    - **From:** `shipment-tracking@amazon.in`
-   - **Action:** **Forward it to** that member's alias (`vine-a@...`, `vine-b@...`, or `vine-c@...`).
+   - **Action:** **Forward it to** that member's alias above.
 
-`+tags` (such as `vine-a+shipping@<domain>`) are supported automatically and matched case-insensitively.
+`+tags` (e.g., `vine-a+shipping@inbound.niranshtechnologies.com`) are ignored and matched case-insensitively.
 
 ---
 
-## 3. Inbound Email Webhook Setup
+## 3. Inbound Webhook Setup
 
-Configure your inbound email provider (**Cloudflare Email Worker**, **Mailgun Inbound**, or **Resend Inbound**) to forward parsed emails as JSON:
+### Option A: Resend Inbound Webhook (Recommended)
+- **URL:** `POST https://<your-backend-host>/api/vine-hub/resend-webhook`
+- **Event:** `email.received` (other events return `200 { ok: true, ignored: true }`)
+- **Verification:** Raw payload verified via Svix headers (`svix-id`, `svix-timestamp`, `svix-signature`) using `RESEND_WEBHOOK_SECRET` before JSON parsing (`express.raw` mounted before `express.json()` in `server/src/index.ts`).
+- **Full Content Fetch:** Backend calls `resend.emails.receiving.get(email_id)` using `RESEND_API_KEY` (`GET https://api.resend.com/emails/receiving/{email_id}`), then reuses the shared `processInboundVineEmail` parser.
 
+### Option B: Generic Webhook (Cloudflare / Mailgun)
 - **URL:** `POST https://<your-backend-host>/api/vine-hub/inbound-email`
 - **Header:** `x-vine-secret: <VINE_INBOUND_SECRET>`
-- **Content-Type:** `application/json`
-- **Body:**
-  ```json
-  {
-    "to": "vine-a@yourdomain.com",
-    "from": "shipment-tracking@amazon.in",
-    "subject": "Shipped: ...",
-    "text": "...",
-    "html": "..."
-  }
-  ```
-
-### Cloudflare Email Worker example
-
-```ts
-export default {
-  async email(message, env) {
-    const raw = await new Response(message.raw).text();
-    await fetch(`${env.BACKEND_URL}/api/vine-hub/inbound-email`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-vine-secret': env.VINE_INBOUND_SECRET,
-      },
-      body: JSON.stringify({
-        to: message.to,
-        from: message.from,
-        subject: message.headers.get('subject') ?? '',
-        text: raw,
-        html: raw,
-      }),
-    });
-  },
-};
-```
-
-*(For cleaner HTML extraction, parse MIME parts with `postal-mime` inside the Cloudflare Worker before forwarding `text` and `html`.)*
-
-### How Identifier Enrichment Works
-
-Amazon shipment emails do not always display tracking IDs visibly. The parser:
-1. Extracts **Order Number** (`\d{3}-\d{7}-\d{7}`), **full Product Title** (never truncated; multi-item emails joined with ` + `), **first Amazon CDN product image** (upgraded to `._SL1500_`), **Expected Date**, and **Recipient / Ship-To**.
-2. Deeply scans HTML/text for `TBA...`, `1Z...`, 12-digit waybill (`AMWB`), and query params (`shipmentId`, `trackingId`, `packageId`, `amwb`) inside `"Track parcel"` links.
-3. Optionally performs a safe server-side fetch on verified Amazon `"Track parcel"` URLs (6s timeout, 150KB cap, silent failure) to enrich hidden identifiers.
-4. Upserts by `orderNumber`, filling missing fields only and never overwriting `RECEIVED` or `HANDED_OVER` status.
-
-If no Order Number is found in the email, the endpoint returns `200 { ok: true, skipped: true }`.
+- **Body:** `{ "to": "...", "from": "...", "subject": "...", "text": "...", "html": "..." }`
 
 ---
 
 ## 4. Unlinked URLs
 
-Neither page appears in any navigation bar or sidebar:
+Neither page appears in any sidebar or navigation bar:
 
-- **Receiver (Hub Phone):** `/vine-scan-receiver`
-  - PIN stored in `localStorage` as `vine_receiver_pin`.
-- **Admin (Laptop / Phone):** `/vine-admin`
-  - PIN stored in `localStorage` as `vine_admin_pin`.
+- **Receiver (Hub Phone):** `/vine-scan-receiver` (`localStorage` key `vine_receiver_pin`)
+- **Admin (Laptop / Phone):** `/vine-admin` (`localStorage` key `vine_admin_pin`)
 
 ---
 
-## 5. Receiver Instructions (Sealed Parcels Only)
+## 5. Receiver Rules & Flow
 
 1. **Never open the box or poly bag.**
-2. Tap **Scan Label QR / Barcode** (uses native `BarcodeDetector`, with lazy-loaded `html5-qrcode` fallback).
-3. If the label matches (Order ID, last 4 digits, AMWB, shipment/tracking ID, or extracted token), review the product photo, Member A/B/C, and Ship-To, then tap **Received ✓**.
-4. For grey poly bags or unreadable labels, use **Filter Pills** (`Member A/B/C`) + **Search** (last-4, AMWB, title, Ship-To) and tap **Received ✓** on the matching visual card.
-5. If a parcel is not in the expected list, tap **Save to Unknown Tray** (or floating **+ Unknown Package**).
+2. Tap **Scan Label QR / Barcode** (native `BarcodeDetector` with lazy-loaded `html5-qrcode` fallback).
+3. Matched scan opens a **prefilled Confirm Sheet** (product photo, full title, Member A/B/C, Order last-4, AMWB if present, Ship-To) with a big **Received ✓** button → moves `EXPECTED → RECEIVED` with vibration/beep.
+4. Unmatched scan shows toast `"Not in Expected list"` + **Save to Unknown Tray**.
+5. On the **Received** tab, each card has a **1-tap `Sent / Gone`** button (defaults recipient to original member, plus an optional quick-select sheet for Member A/B/C or Other receiver name + phone):
+   - Moves status `RECEIVED → SENT` (awaiting Admin approval).
+   - If the item was published to Fixed Store, it is **automatically hidden** (`Product.isVisible = false`) while retaining `publishedProductId` for audit traceability.
+6. The **Sent** tab is read-only (`"Sent — Awaiting Admin Approval"`). No PDF download exists on the Receiver page.
 
 ---
 
-## 6. Admin Publish Instructions (Fixed Store)
+## 6. Admin Rules & Controls (`/vine-admin`)
 
-1. Open `/vine-admin` and enter `VINE_ADMIN_PIN`.
-2. Switch to the **Received at Hub** tab (publishing is strictly blocked for `In Delivery` / `EXPECTED` parcels).
-3. Tap **Publish to Fixed Store**. This creates a ShopVault `Product` with:
-   - `catalogType: "FIXED"`
-   - `pricingMode: "REQUEST"` (Price on Request)
-   - `name`: full product title as-is
-   - `imageUrl`: first product image from email (or empty string if absent)
-   - `category: "Other"`, `available: 1`, `isVisible: true`, `brandId: null`
-   - Zero review/escrow/source URL fields
-4. Once published, a **Published ✓** chip appears with **Edit Product →** linking to `/admin/products/:id/edit` (if you need to update category or description) and an **Unpublish** button.
-5. Tap **Mark Handed Over** after transferring the sealed parcel to the member.
-6. Check **Unknown Scanned** at the bottom to assign unmatched packages to `VineExpected` or remove duplicate entries.
-
----
-
-## 7. Low Server Load Design
-
-- React Query uses `staleTime: 60s` and `refetchOnWindowFocus: true` (zero polling).
-- All list endpoints use `take`/`skip` pagination (default `50`, max `200`) with minimal `select` projections.
-- Search inputs are debounced `300ms`.
-- `/api/vine-hub/scan-match` deduplicates identical codes within `3s` (in-memory LRU, max 500 entries per receiver PIN).
-- `html5-qrcode` is dynamically imported only when the scanner modal is opened.
-- Product images use `loading="lazy"` and `decoding="async"`.
+- **Tabs & Counters:** `In Delivery` (`EXPECTED`) | `Received at Hub` (`RECEIVED`) | `Sent (Pending Approval)` (`SENT`) | `Completed` (`COMPLETED` + legacy `HANDED_OVER`) | `Unknown`.
+- **Publish to Fixed Store:** Available **only** on `Received at Hub` (`status === 'RECEIVED'`). Creates a ShopVault `Product` (`catalogType: "FIXED"`, `pricingMode: "REQUEST"`, full title as-is, first image, `category: "Other"`, `available: 1`, `isVisible: true`, `brandId: null`, zero pricing/review/escrow fields). Idempotent via `publishedProductId`.
+- **Sent (Pending Approval):** Click **Approve Handover ✓** (`SENT → COMPLETED`) or **Reject / Revert** (with optional note, reverts `SENT → RECEIVED`).
+- **Delete (Confirmation Required):** Every item and Unknown log has a `⋯ → Delete` modal showing title/order, optional checkbox to **soft-hide** a published Fixed Store product (`isVisible = false`, never hard-deletes `Product`), optional reason, and requires typing `DELETE` or checking confirm. Backend rejects any delete missing `confirm=true`.
+- **Download PDF (Admin Only):** Landscape A4 ledger generated via `jspdf` + `jspdf-autotable` + `pdfWatermark` (diagonal low-opacity ShopVault watermark on every page, page numbers, generated timestamp, product thumbnails, Member, Order No, AMWB, Status, Received At, Sent/Gone At, Handed Over To, Approved At, Published status).
+- **Low Server Load:** `limit=50` pagination, `300ms` search debounce, React Query `staleTime: 60s`, zero polling loops, 3s/500-entry LRU scan dedupe, lazy-loaded scanner & PDF chunks, 200KB email HTML cap, and 6s timeout on optional Amazon `"Track parcel"` fetches.

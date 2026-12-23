@@ -5,15 +5,18 @@ import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   CheckCircle2,
+  Download,
   ExternalLink,
   Lock,
   LogOut,
+  MoreHorizontal,
   Package,
   RefreshCw,
+  RotateCcw,
   Search,
+  Send,
   Sparkles,
   Trash2,
-  Truck,
 } from 'lucide-react';
 import {
   BottomSheet,
@@ -29,13 +32,16 @@ import {
 import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
 import {
+  approveVineSent,
   assignVineUnknownLog,
   clearVinePin,
-  deleteVineUnknownLog,
+  deleteVineItem,
+  deleteVineLog,
   fetchVineAdminList,
   loadVinePin,
-  markVineParcelHandedOver,
+  markVineParcelSent,
   publishVineParcelToFixedStore,
+  rejectVineSent,
   saveVinePin,
   unpublishVineParcelFromFixedStore,
   VINE_ADMIN_PIN_KEY,
@@ -46,10 +52,14 @@ import {
   type VineUnknownLog,
 } from '../../lib/vineHubApi';
 
-const STATUS_TABS: Array<{ id: VineStatus; label: string }> = [
+type AdminTab = 'EXPECTED' | 'RECEIVED' | 'SENT' | 'COMPLETED' | 'UNKNOWN';
+
+const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'EXPECTED', label: 'In Delivery' },
   { id: 'RECEIVED', label: 'Received at Hub' },
-  { id: 'HANDED_OVER', label: 'Handed Over' },
+  { id: 'SENT', label: 'Sent (Pending Approval)' },
+  { id: 'COMPLETED', label: 'Completed' },
+  { id: 'UNKNOWN', label: 'Unknown' },
 ];
 
 const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
@@ -74,6 +84,13 @@ function formatDateTime(iso: string | null): string {
   });
 }
 
+function formatHandover(item: VineExpectedItem): string {
+  const base =
+    item.sentToName ||
+    (item.sentToMemberCode ? `Member ${item.sentToMemberCode}` : '—');
+  return item.sentToPhone ? `${base} (${item.sentToPhone})` : base;
+}
+
 export function VineAdminPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
@@ -83,7 +100,7 @@ export function VineAdminPage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<VineStatus>('RECEIVED');
+  const [activeTab, setActiveTab] = useState<AdminTab>('RECEIVED');
   const [memberFilter, setMemberFilter] = useState<'ALL' | VineMemberCode>('ALL');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
@@ -91,8 +108,25 @@ export function VineAdminPage() {
   const [extraItems, setExtraItems] = useState<VineExpectedItem[]>([]);
   const [skipCount, setSkipCount] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+
+  // Reject / revert Sent modal
+  const [rejectTarget, setRejectTarget] = useState<VineExpectedItem | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  // Explicit Confirmation Delete Modal (for VineExpected items or Unknown logs)
+  const [deleteItemTarget, setDeleteItemTarget] = useState<VineExpectedItem | null>(null);
+  const [deleteLogTarget, setDeleteLogTarget] = useState<VineUnknownLog | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteHideProduct, setDeleteHideProduct] = useState(true);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteConfirmChecked, setDeleteConfirmChecked] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // Assign unknown log modal
   const [assignTarget, setAssignTarget] = useState<VineUnknownLog | null>(null);
   const [assignMember, setAssignMember] = useState<VineMemberCode>('A');
   const [assignOrderNo, setAssignOrderNo] = useState('');
@@ -104,10 +138,13 @@ export function VineAdminPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
-  const showToast = useCallback((msg: string, tone: 'success' | 'danger' = 'success') => {
-    setToastTone(tone);
-    setToast(msg);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, tone: 'success' | 'danger' = 'success') => {
+      setToastTone(tone);
+      setToast(msg);
+    },
+    [],
+  );
 
   const handleLock = useCallback(() => {
     clearVinePin(VINE_ADMIN_PIN_KEY);
@@ -145,18 +182,14 @@ export function VineAdminPage() {
     }
   };
 
-  const {
-    data,
-    isLoading,
-    isError,
-    error,
-    refetch,
-    isFetching,
-  } = useQuery({
-    queryKey: ['vine', 'admin', 'list', pin, activeTab, memberFilter, debouncedSearch],
+  const queryStatus: VineStatus | 'ALL' =
+    activeTab === 'UNKNOWN' ? 'ALL' : activeTab;
+
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ['vine', 'admin', 'list', pin, queryStatus, memberFilter, debouncedSearch],
     queryFn: () =>
       fetchVineAdminList(pin, {
-        status: activeTab,
+        status: queryStatus,
         member: memberFilter,
         q: debouncedSearch,
         limit: PAGE_LIMIT,
@@ -187,13 +220,19 @@ export function VineAdminPage() {
     return merged;
   }, [data, extraItems]);
 
+  const resetPagination = () => {
+    setExtraItems([]);
+    setSkipCount(0);
+    setMenuOpenId(null);
+  };
+
   const handleLoadOlder = async () => {
     if (!pin || loadingOlder || !data?.hasMore) return;
     setLoadingOlder(true);
     try {
       const nextSkip = skipCount + PAGE_LIMIT;
       const res = await fetchVineAdminList(pin, {
-        status: activeTab,
+        status: queryStatus,
         member: memberFilter,
         q: debouncedSearch,
         limit: PAGE_LIMIT,
@@ -211,9 +250,32 @@ export function VineAdminPage() {
     }
   };
 
-  const resetPagination = () => {
-    setExtraItems([]);
-    setSkipCount(0);
+  const handleDownloadPdf = async () => {
+    if (!pin || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const pdfTarget = await fetchVineAdminList(pin, {
+        status: activeTab === 'UNKNOWN' ? 'ALL' : activeTab,
+        member: memberFilter,
+        q: debouncedSearch,
+        limit: 200,
+        skip: 0,
+      });
+      const { exportVineHubPdf } = await import('../../lib/vineHubPdf');
+      const tabLabel =
+        STATUS_TABS.find((t) => t.id === activeTab)?.label ?? 'All';
+      await exportVineHubPdf(pdfTarget.items, {
+        filterLabel: `${tabLabel} · ${memberFilter === 'ALL' ? 'All Members' : `Member ${memberFilter}`}`,
+      });
+      showToast(`PDF downloaded (${pdfTarget.items.length} item(s)).`, 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to generate PDF.',
+        'danger',
+      );
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const handlePublish = async (item: VineExpectedItem) => {
@@ -250,20 +312,132 @@ export function VineAdminPage() {
     }
   };
 
-  const handleHandover = async (item: VineExpectedItem) => {
+  const handleAdminMarkSent = async (item: VineExpectedItem) => {
     if (!pin || busyId === item.id) return;
     setBusyId(item.id);
     try {
-      await markVineParcelHandedOver(pin, item.id);
-      showToast(`Marked Member ${item.memberCode} parcel Handed Over.`, 'success');
+      const memberCode =
+        item.memberCode === 'A' || item.memberCode === 'B' || item.memberCode === 'C'
+          ? item.memberCode
+          : '';
+      await markVineParcelSent(
+        pin,
+        item.id,
+        {
+          sentBy: 'Admin',
+          sentToMemberCode: memberCode,
+          sentToName: `Member ${item.memberCode}`,
+        },
+        'admin',
+      );
+      showToast(
+        item.publishedProductId
+          ? 'Marked Sent / Gone — Fixed Store product hidden.'
+          : 'Marked Sent / Gone.',
+        'success',
+      );
       void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to mark handed over.',
+        err instanceof Error ? err.message : 'Failed to mark Sent / Gone.',
         'danger',
       );
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleApproveSent = async (item: VineExpectedItem) => {
+    if (!pin || busyId === item.id) return;
+    setBusyId(item.id);
+    try {
+      await approveVineSent(pin, item.id, 'Admin');
+      showToast(`Handover approved ✓ (Member ${item.memberCode}).`, 'success');
+      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to approve handover.',
+        'danger',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRejectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pin || !rejectTarget || busyId === rejectTarget.id) return;
+    setBusyId(rejectTarget.id);
+    try {
+      await rejectVineSent(pin, rejectTarget.id, rejectReason.trim() || undefined);
+      setRejectTarget(null);
+      setRejectReason('');
+      showToast('Reverted back to Received at Hub.', 'success');
+      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to revert parcel.',
+        'danger',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openDeleteItemModal = (item: VineExpectedItem) => {
+    setMenuOpenId(null);
+    setDeleteLogTarget(null);
+    setDeleteItemTarget(item);
+    setDeleteReason('');
+    setDeleteHideProduct(Boolean(item.publishedProductId));
+    setDeleteConfirmText('');
+    setDeleteConfirmChecked(false);
+  };
+
+  const openDeleteLogModal = (log: VineUnknownLog) => {
+    setDeleteItemTarget(null);
+    setDeleteLogTarget(log);
+    setDeleteReason('');
+    setDeleteHideProduct(false);
+    setDeleteConfirmText('');
+    setDeleteConfirmChecked(false);
+  };
+
+  const closeDeleteModal = () => {
+    if (deleting) return;
+    setDeleteItemTarget(null);
+    setDeleteLogTarget(null);
+    setDeleteConfirmText('');
+    setDeleteConfirmChecked(false);
+  };
+
+  const isDeleteConfirmed =
+    deleteConfirmChecked || deleteConfirmText.trim().toUpperCase() === 'DELETE';
+
+  const handleConfirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pin || !isDeleteConfirmed || deleting) return;
+    setDeleting(true);
+    try {
+      if (deleteItemTarget) {
+        await deleteVineItem(pin, deleteItemTarget.id, {
+          confirm: true,
+          hideProduct: deleteHideProduct,
+        });
+        showToast('Vine item deleted.', 'success');
+      } else if (deleteLogTarget) {
+        await deleteVineLog(pin, deleteLogTarget.id, true);
+        showToast('Unknown log deleted.', 'success');
+      }
+      closeDeleteModal();
+      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to delete entry.',
+        'danger',
+      );
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -299,23 +473,6 @@ export function VineAdminPage() {
     }
   };
 
-  const handleDeleteUnknown = async (log: VineUnknownLog) => {
-    if (!pin || busyId === log.id) return;
-    setBusyId(log.id);
-    try {
-      await deleteVineUnknownLog(pin, log.id);
-      showToast('Unknown log removed.', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Failed to delete log.',
-        'danger',
-      );
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   if (!pin) {
     return (
       <div className="min-h-dvh bg-canvas text-ink flex items-center justify-center px-6 py-10">
@@ -324,7 +481,7 @@ export function VineAdminPage() {
             <Logo size="md" />
             <h1 className="sv-h2 text-ink m-0">Vine Hub Admin Gate</h1>
             <p className="sv-label text-ink-secondary m-0">
-              Manage sealed deliveries, handovers &amp; Fixed Store publishing.
+              Manage sealed deliveries, handover approvals &amp; Fixed Store publishing.
             </p>
           </div>
           <form onSubmit={handlePinSubmit} className="flex flex-col gap-3">
@@ -358,6 +515,8 @@ export function VineAdminPage() {
   const counters = data?.counters ?? {
     inDelivery: 0,
     receivedAtHub: 0,
+    sentPendingApproval: 0,
+    completed: 0,
     handedOver: 0,
     unknown: 0,
   };
@@ -370,7 +529,7 @@ export function VineAdminPage() {
   return (
     <div className="min-h-dvh bg-canvas text-ink pb-14">
       <header className="sticky top-0 z-20 sv-glass border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <Logo size="sm" />
             <div className="flex flex-col min-w-0">
@@ -383,7 +542,17 @@ export function VineAdminPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={exportingPdf}
+              onClick={() => void handleDownloadPdf()}
+              leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+            >
+              Download PDF
+            </Button>
             <Button
               type="button"
               variant="ghost"
@@ -416,23 +585,34 @@ export function VineAdminPage() {
         {/* Top KPI Counters */}
         <section
           aria-label="Vine Hub summary counters"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3"
+          className="grid grid-cols-2 lg:grid-cols-5 gap-3"
         >
           {[
-            { label: 'In Delivery', value: counters.inDelivery, tone: 'info' as const },
-            { label: 'Received at Hub', value: counters.receivedAtHub, tone: 'success' as const },
-            { label: 'Handed Over', value: counters.handedOver, tone: 'neutral' as const },
-            { label: 'Unknown', value: counters.unknown, tone: 'warning' as const },
+            { label: 'In Delivery', value: counters.inDelivery, tone: 'info' as const, tab: 'EXPECTED' as AdminTab },
+            { label: 'Received at Hub', value: counters.receivedAtHub, tone: 'success' as const, tab: 'RECEIVED' as AdminTab },
+            { label: 'Sent (Pending)', value: counters.sentPendingApproval, tone: 'warning' as const, tab: 'SENT' as AdminTab },
+            { label: 'Completed', value: counters.completed, tone: 'neutral' as const, tab: 'COMPLETED' as AdminTab },
+            { label: 'Unknown', value: counters.unknown, tone: 'danger' as const, tab: 'UNKNOWN' as AdminTab },
           ].map((stat) => (
-            <Card key={stat.label} className="p-4 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="sv-micro text-ink-secondary">{stat.label}</span>
-                <Chip tone={stat.tone}>{stat.value}</Chip>
-              </div>
-              <span className="sv-h1 font-bold text-ink tabular-nums">
-                {stat.value}
-              </span>
-            </Card>
+            <button
+              key={stat.label}
+              type="button"
+              onClick={() => {
+                setActiveTab(stat.tab);
+                resetPagination();
+              }}
+              className="text-left border-0 bg-transparent p-0 cursor-pointer"
+            >
+              <Card className="p-4 flex flex-col gap-1.5 h-full">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary">{stat.label}</span>
+                  <Chip tone={stat.tone}>{stat.value}</Chip>
+                </div>
+                <span className="sv-h1 font-bold text-ink tabular-nums">
+                  {stat.value}
+                </span>
+              </Card>
+            </button>
           ))}
         </section>
 
@@ -462,325 +642,544 @@ export function VineAdminPage() {
           })}
         </nav>
 
-        {/* Member Filter Pills + Search */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {MEMBER_FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => {
-                  setMemberFilter(f.id);
+        {/* Member Filter Pills + Search (for item tabs) */}
+        {activeTab !== 'UNKNOWN' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {MEMBER_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    setMemberFilter(f.id);
+                    resetPagination();
+                  }}
+                  aria-pressed={memberFilter === f.id}
+                  className={`sv-chip cursor-pointer min-h-10 px-3.5 ${
+                    memberFilter === f.id ? 'sv-chip--info' : 'sv-chip--neutral'
+                  }`.trim()}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="w-full sm:w-80">
+              <Input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
                   resetPagination();
                 }}
-                aria-pressed={memberFilter === f.id}
-                className={`sv-chip cursor-pointer min-h-10 px-3.5 ${
-                  memberFilter === f.id ? 'sv-chip--info' : 'sv-chip--neutral'
-                }`.trim()}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="w-full sm:w-80">
-            <Input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                resetPagination();
-              }}
-              onClear={() => {
-                setSearch('');
-                resetPagination();
-              }}
-              placeholder="Search order #, AMWB, tracking, title"
-              aria-label="Search Vine Hub records"
-              leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
-            />
-          </div>
-        </div>
-
-        {/* Status Tab Items */}
-        {isLoading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
-            {[0, 1, 2, 3].map((idx) => (
-              <Card key={idx} className="p-4 flex gap-3">
-                <Skeleton variant="card" className="w-20 h-20 shrink-0" />
-                <div className="flex-1 flex flex-col gap-2">
-                  <Skeleton variant="heading" />
-                  <Skeleton variant="text" />
-                </div>
-              </Card>
-            ))}
-          </div>
-        ) : isError ? (
-          <EmptyState
-            title="Unable to load Vine Hub records"
-            description={
-              error instanceof Error ? error.message : 'Please retry loading.'
-            }
-            action={{
-              label: 'Retry',
-              onClick: () => void refetch(),
-            }}
-          />
-        ) : items.length === 0 ? (
-          <EmptyState
-            title="No parcels in this view"
-            description="Adjust filters or wait for new inbound Amazon shipment emails."
-          />
-        ) : (
-          <>
-            <div className="flex flex-col gap-3">
-              {items.map((item, idx) => {
-                const isBusy = busyId === item.id;
-                const isPublished = Boolean(item.publishedProductId);
-
-                return (
-                  <motion.div
-                    key={item.id}
-                    {...fadeProps}
-                    transition={{
-                      duration: 0.2,
-                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.025,
-                    }}
-                  >
-                    <Card className="p-4 flex flex-col sm:flex-row gap-4">
-                      <div className="w-24 h-24 rounded-[var(--r-md)] overflow-hidden bg-canvas border border-line shrink-0">
-                        <img
-                          src={item.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                          alt={item.productTitle}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-contain"
-                        />
-                      </div>
-
-                      <div className="flex-1 min-w-0 flex flex-col gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Chip tone="info">Member {item.memberCode}</Chip>
-                          <Chip
-                            tone={
-                              item.status === 'RECEIVED'
-                                ? 'success'
-                                : item.status === 'HANDED_OVER'
-                                  ? 'neutral'
-                                  : 'warning'
-                            }
-                          >
-                            {item.status === 'RECEIVED'
-                              ? 'Received at Hub'
-                              : item.status === 'HANDED_OVER'
-                                ? 'Handed Over'
-                                : 'In Delivery'}
-                          </Chip>
-                          {isPublished && <Chip tone="purple">Published ✓</Chip>}
-                        </div>
-
-                        <h2 className="sv-body font-semibold text-ink m-0">
-                          {item.productTitle}
-                        </h2>
-
-                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
-                          <span className="sv-micro tabular-nums">
-                            Order: {item.orderNumber}
-                          </span>
-                          {item.amwb && (
-                            <span className="sv-micro tabular-nums">
-                              AMWB: {item.amwb}
-                            </span>
-                          )}
-                          {item.trackingId && (
-                            <span className="sv-micro tabular-nums">
-                              Tracking: {item.trackingId}
-                            </span>
-                          )}
-                          {item.expectedDate && (
-                            <span className="sv-micro">
-                              Expected: {item.expectedDate}
-                            </span>
-                          )}
-                          {item.receivedAt && (
-                            <span className="sv-micro tabular-nums">
-                              Received: {formatDateTime(item.receivedAt)}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          {item.status === 'EXPECTED' && (
-                            <span title="Available after Received">
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                disabled
-                                leftIcon={
-                                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                                }
-                              >
-                                Publish to Fixed Store
-                              </Button>
-                            </span>
-                          )}
-
-                          {item.status === 'RECEIVED' && !isPublished && (
-                            <Button
-                              type="button"
-                              variant="primary"
-                              size="sm"
-                              loading={isBusy}
-                              leftIcon={
-                                <Sparkles className="w-4 h-4" aria-hidden="true" />
-                              }
-                              onClick={() => void handlePublish(item)}
-                            >
-                              Publish to Fixed Store
-                            </Button>
-                          )}
-
-                          {isPublished && item.publishedProductId && (
-                            <>
-                              <Link
-                                to={`/admin/products/${item.publishedProductId}/edit`}
-                                className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-1.5"
-                              >
-                                <span>Edit Product</span>
-                                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                              </Link>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                loading={isBusy}
-                                onClick={() => void handleUnpublish(item)}
-                              >
-                                Unpublish
-                              </Button>
-                            </>
-                          )}
-
-                          {item.status === 'RECEIVED' && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              loading={isBusy}
-                              leftIcon={
-                                <Truck className="w-4 h-4" aria-hidden="true" />
-                              }
-                              onClick={() => void handleHandover(item)}
-                            >
-                              Mark Handed Over
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </Card>
-                  </motion.div>
-                );
-              })}
+                onClear={() => {
+                  setSearch('');
+                  resetPagination();
+                }}
+                placeholder="Search order #, AMWB, tracking, recipient"
+                aria-label="Search Vine Hub records"
+                leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+              />
             </div>
-
-            {data?.hasMore && (
-              <div className="flex justify-center pt-1">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  loading={loadingOlder}
-                  onClick={() => void handleLoadOlder()}
-                >
-                  Load older items
-                </Button>
-              </div>
-            )}
-          </>
+          </div>
         )}
 
-        {/* Unknown Scanned Secondary Section */}
-        <section aria-label="Unknown scanned parcels" className="flex flex-col gap-3 pt-4 border-t border-line">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Package className="w-5 h-5 text-warning" aria-hidden="true" />
-              <h2 className="sv-h2 text-ink m-0">
-                Unknown Scanned ({unknownLogs.length})
-              </h2>
-            </div>
-            <Link
-              to="/vine-scan-receiver"
-              className="sv-label text-accent no-underline inline-flex items-center gap-1"
-            >
-              <span>Open Receiver</span>
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            </Link>
-          </div>
-
-          {unknownLogs.length === 0 ? (
-            <Card className="p-4">
-              <p className="sv-label text-ink-secondary m-0">
-                No unmatched parcels in the Unknown Tray.
-              </p>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {unknownLogs.map((log) => (
-                <Card key={log.id} className="p-4 flex flex-col gap-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Chip tone="warning">
-                      {log.memberCode ? `Member ${log.memberCode}` : 'Unassigned'}
-                    </Chip>
-                    <span className="sv-micro text-ink-secondary tabular-nums">
-                      {formatDateTime(log.receivedAt)}
-                    </span>
-                  </div>
-                  {log.scanCode && (
-                    <span className="sv-label font-semibold text-ink tabular-nums">
-                      Code: {log.scanCode}
-                    </span>
-                  )}
-                  {log.notes && (
-                    <p className="sv-label text-ink-secondary m-0">{log.notes}</p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
-                      onClick={() => {
-                        setAssignTarget(log);
-                        setAssignMember(
-                          log.memberCode === 'B' || log.memberCode === 'C'
-                            ? log.memberCode
-                            : 'A',
-                        );
-                        setAssignAmwb(log.scanCode ?? '');
-                        setAssignOrderNo('');
-                        setAssignTitle(log.notes ?? '');
-                        setAssignMarkReceived(true);
-                      }}
-                    >
-                      Save as Expected
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      loading={busyId === log.id}
-                      leftIcon={<Trash2 className="w-4 h-4 text-danger" aria-hidden="true" />}
-                      onClick={() => void handleDeleteUnknown(log)}
-                    >
-                      Delete
-                    </Button>
+        {/* Item Tabs Content */}
+        {activeTab !== 'UNKNOWN' &&
+          (isLoading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
+              {[0, 1, 2, 3].map((idx) => (
+                <Card key={idx} className="p-4 flex gap-3">
+                  <Skeleton variant="card" className="w-20 h-20 shrink-0" />
+                  <div className="flex-1 flex flex-col gap-2">
+                    <Skeleton variant="heading" />
+                    <Skeleton variant="text" />
                   </div>
                 </Card>
               ))}
             </div>
-          )}
-        </section>
+          ) : isError ? (
+            <EmptyState
+              title="Unable to load Vine Hub records"
+              description={
+                error instanceof Error ? error.message : 'Please retry loading.'
+              }
+              action={{
+                label: 'Retry',
+                onClick: () => void refetch(),
+              }}
+            />
+          ) : items.length === 0 ? (
+            <EmptyState
+              title="No parcels in this view"
+              description="Adjust filters or wait for new inbound Amazon shipment emails."
+            />
+          ) : (
+            <>
+              <div className="flex flex-col gap-3">
+                {items.map((item, idx) => {
+                  const isBusy = busyId === item.id;
+                  const isPublished = Boolean(item.publishedProductId);
+                  const isCompleted =
+                    item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
+
+                  return (
+                    <motion.div
+                      key={item.id}
+                      {...fadeProps}
+                      transition={{
+                        duration: 0.2,
+                        delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.025,
+                      }}
+                    >
+                      <Card className="p-4 flex flex-col sm:flex-row gap-4 relative">
+                        <div className="w-24 h-24 rounded-[var(--r-md)] overflow-hidden bg-canvas border border-line shrink-0">
+                          <img
+                            src={item.productImageUrl || DEFAULT_PRODUCT_IMAGE}
+                            alt={item.productTitle}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0 flex flex-col gap-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Chip tone="info">Member {item.memberCode}</Chip>
+                              <Chip
+                                tone={
+                                  item.status === 'RECEIVED'
+                                    ? 'success'
+                                    : item.status === 'SENT'
+                                      ? 'warning'
+                                      : isCompleted
+                                        ? 'neutral'
+                                        : 'info'
+                                }
+                              >
+                                {item.status === 'RECEIVED'
+                                  ? 'Received at Hub'
+                                  : item.status === 'SENT'
+                                    ? 'Sent (Pending Approval)'
+                                    : isCompleted
+                                      ? 'Completed'
+                                      : 'In Delivery'}
+                              </Chip>
+                              {isPublished && (
+                                <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
+                                  {item.status === 'RECEIVED'
+                                    ? 'Published ✓'
+                                    : 'Hidden on handover'}
+                                </Chip>
+                              )}
+                            </div>
+
+                            <div className="relative">
+                              <button
+                                type="button"
+                                className="sv-icon-btn"
+                                aria-label={`More actions for order ${item.orderNumber}`}
+                                onClick={() =>
+                                  setMenuOpenId((prev) =>
+                                    prev === item.id ? null : item.id,
+                                  )
+                                }
+                              >
+                                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                              {menuOpenId === item.id && (
+                                <Card className="absolute right-0 top-full mt-1 z-20 p-1.5 min-w-36 shadow-lg">
+                                  <button
+                                    type="button"
+                                    onClick={() => openDeleteItemModal(item)}
+                                    className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-danger sv-label font-medium cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                    <span>Delete</span>
+                                  </button>
+                                </Card>
+                              )}
+                            </div>
+                          </div>
+
+                          <h2 className="sv-body font-semibold text-ink m-0">
+                            {item.productTitle}
+                          </h2>
+
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
+                            <span className="sv-micro tabular-nums">
+                              Order: {item.orderNumber}
+                            </span>
+                            {item.amwb && (
+                              <span className="sv-micro tabular-nums">
+                                AMWB: {item.amwb}
+                              </span>
+                            )}
+                            {item.trackingId && (
+                              <span className="sv-micro tabular-nums">
+                                Tracking: {item.trackingId}
+                              </span>
+                            )}
+                            {item.expectedDate && (
+                              <span className="sv-micro">
+                                Expected: {item.expectedDate}
+                              </span>
+                            )}
+                            {item.receivedAt && (
+                              <span className="sv-micro tabular-nums">
+                                Received: {formatDateTime(item.receivedAt)}
+                              </span>
+                            )}
+                            {item.sentAt && (
+                              <span className="sv-micro tabular-nums">
+                                Sent: {formatDateTime(item.sentAt)}
+                              </span>
+                            )}
+                            {(item.sentToName || item.sentToMemberCode) && (
+                              <span className="sv-micro">
+                                Handed Over To: {formatHandover(item)}
+                              </span>
+                            )}
+                            {item.approvedAt && (
+                              <span className="sv-micro tabular-nums">
+                                Approved: {formatDateTime(item.approvedAt)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {item.status === 'EXPECTED' && (
+                              <span title="Available after Received">
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled
+                                  leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
+                                >
+                                  Publish to Fixed Store
+                                </Button>
+                              </span>
+                            )}
+
+                            {item.status === 'RECEIVED' && !isPublished && (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                loading={isBusy}
+                                leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => void handlePublish(item)}
+                              >
+                                Publish to Fixed Store
+                              </Button>
+                            )}
+
+                            {item.status === 'RECEIVED' && isPublished && item.publishedProductId && (
+                              <>
+                                <Link
+                                  to={`/admin/products/${item.publishedProductId}/edit`}
+                                  className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-1.5"
+                                >
+                                  <span>Edit Product</span>
+                                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </Link>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  loading={isBusy}
+                                  onClick={() => void handleUnpublish(item)}
+                                >
+                                  Unpublish
+                                </Button>
+                              </>
+                            )}
+
+                            {item.status === 'RECEIVED' && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                loading={isBusy}
+                                leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => void handleAdminMarkSent(item)}
+                              >
+                                Mark Sent / Gone
+                              </Button>
+                            )}
+
+                            {item.status === 'SENT' && (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="primary"
+                                  size="sm"
+                                  loading={isBusy}
+                                  leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
+                                  onClick={() => void handleApproveSent(item)}
+                                >
+                                  Approve Handover ✓
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={isBusy}
+                                  leftIcon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
+                                  onClick={() => {
+                                    setRejectTarget(item);
+                                    setRejectReason('');
+                                  }}
+                                >
+                                  Reject / Revert
+                                </Button>
+                              </>
+                            )}
+
+                            {isCompleted && item.publishedProductId && (
+                              <Link
+                                to={`/admin/products/${item.publishedProductId}/edit`}
+                                className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1"
+                              >
+                                <span>View Product</span>
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      </Card>
+                    </motion.div>
+                  );
+                })}
+              </div>
+
+              {data?.hasMore && (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    loading={loadingOlder}
+                    onClick={() => void handleLoadOlder()}
+                  >
+                    Load older items
+                  </Button>
+                </div>
+              )}
+            </>
+          ))}
+
+        {/* Unknown Scanned Section */}
+        {(activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
+          <section
+            aria-label="Unknown scanned parcels"
+            className="flex flex-col gap-3 pt-4 border-t border-line"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Package className="w-5 h-5 text-warning" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">
+                  Unknown Scanned ({unknownLogs.length})
+                </h2>
+              </div>
+              <Link
+                to="/vine-scan-receiver"
+                className="sv-label text-accent no-underline inline-flex items-center gap-1"
+              >
+                <span>Open Receiver</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+
+            {unknownLogs.length === 0 ? (
+              <Card className="p-4">
+                <p className="sv-label text-ink-secondary m-0">
+                  No unmatched parcels in the Unknown Tray.
+                </p>
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {unknownLogs.map((log) => (
+                  <Card key={log.id} className="p-4 flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Chip tone="warning">
+                        {log.memberCode ? `Member ${log.memberCode}` : 'Unassigned'}
+                      </Chip>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        {formatDateTime(log.receivedAt)}
+                      </span>
+                    </div>
+                    {log.scanCode && (
+                      <span className="sv-label font-semibold text-ink tabular-nums">
+                        Code: {log.scanCode}
+                      </span>
+                    )}
+                    {log.notes && (
+                      <p className="sv-label text-ink-secondary m-0">{log.notes}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
+                        onClick={() => {
+                          setAssignTarget(log);
+                          setAssignMember(
+                            log.memberCode === 'B' || log.memberCode === 'C'
+                              ? log.memberCode
+                              : 'A',
+                          );
+                          setAssignAmwb(log.scanCode ?? '');
+                          setAssignOrderNo('');
+                          setAssignTitle(log.notes ?? '');
+                          setAssignMarkReceived(true);
+                        }}
+                      >
+                        Save as Expected
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        leftIcon={<Trash2 className="w-4 h-4 text-danger" aria-hidden="true" />}
+                        onClick={() => openDeleteLogModal(log)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </main>
+
+      {/* Reject / Revert Sent Modal */}
+      <BottomSheet
+        open={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title="Reject / Revert Handover"
+        variant="modal"
+      >
+        {rejectTarget && (
+          <form onSubmit={(e) => void handleRejectSubmit(e)} className="flex flex-col gap-3">
+            <p className="sv-label text-ink-secondary m-0">
+              Revert Order {rejectTarget.orderNumber} back to Received at Hub.
+            </p>
+            <Input
+              type="text"
+              label="Reason / Note (Optional)"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="e.g. Wrong recipient marked"
+            />
+            <Button
+              type="submit"
+              variant="danger"
+              size="lg"
+              fullWidth
+              loading={busyId === rejectTarget.id}
+            >
+              Revert to Received
+            </Button>
+          </form>
+        )}
+      </BottomSheet>
+
+      {/* Explicit Confirmation Delete Modal */}
+      <BottomSheet
+        open={Boolean(deleteItemTarget || deleteLogTarget)}
+        onClose={closeDeleteModal}
+        title="Confirm Delete"
+        variant="modal"
+      >
+        <form onSubmit={(e) => void handleConfirmDelete(e)} className="flex flex-col gap-4">
+          <div className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-1">
+            {deleteItemTarget ? (
+              <>
+                <span className="sv-label font-semibold text-ink">
+                  {deleteItemTarget.productTitle}
+                </span>
+                <span className="sv-micro text-ink-secondary tabular-nums">
+                  Order: {deleteItemTarget.orderNumber} · Member{' '}
+                  {deleteItemTarget.memberCode}
+                </span>
+              </>
+            ) : deleteLogTarget ? (
+              <>
+                <span className="sv-label font-semibold text-ink">
+                  Unknown Log Entry
+                </span>
+                <span className="sv-micro text-ink-secondary tabular-nums">
+                  {deleteLogTarget.scanCode || deleteLogTarget.notes || 'No code'}
+                </span>
+              </>
+            ) : null}
+          </div>
+
+          {deleteItemTarget?.publishedProductId && (
+            <label className="inline-flex items-start gap-2 sv-label text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteHideProduct}
+                onChange={(e) => setDeleteHideProduct(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Also hide published Fixed Store product (soft hide only — order
+                history preserved)
+              </span>
+            </label>
+          )}
+
+          <Input
+            type="text"
+            label="Reason (Optional)"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+            placeholder="Duplicate email / cancelled parcel"
+          />
+
+          <Input
+            type="text"
+            label="Type DELETE to confirm"
+            value={deleteConfirmText}
+            onChange={(e) => setDeleteConfirmText(e.target.value)}
+            placeholder="DELETE"
+          />
+
+          <label className="inline-flex items-center gap-2 sv-label text-ink cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deleteConfirmChecked}
+              onChange={(e) => setDeleteConfirmChecked(e.target.checked)}
+            />
+            <span>I confirm deleting this record from Vine Hub</span>
+          </label>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={deleting}
+              onClick={closeDeleteModal}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              loading={deleting}
+              disabled={!isDeleteConfirmed || deleting}
+            >
+              Confirm Delete
+            </Button>
+          </div>
+        </form>
+      </BottomSheet>
 
       {/* Manual Assign Unknown Log Modal */}
       <BottomSheet

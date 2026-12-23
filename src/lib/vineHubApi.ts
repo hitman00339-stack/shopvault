@@ -1,7 +1,12 @@
 import { API_BASE_URL } from './apiClient';
 
 export type VineMemberCode = 'A' | 'B' | 'C';
-export type VineStatus = 'EXPECTED' | 'RECEIVED' | 'HANDED_OVER';
+export type VineStatus =
+  | 'EXPECTED'
+  | 'RECEIVED'
+  | 'SENT'
+  | 'COMPLETED'
+  | 'HANDED_OVER';
 
 export interface VineExpectedItem {
   id: string;
@@ -17,6 +22,13 @@ export interface VineExpectedItem {
   amwb: string | null;
   status: VineStatus;
   receivedAt: string | null;
+  sentAt: string | null;
+  sentBy: string | null;
+  sentToName: string | null;
+  sentToPhone: string | null;
+  sentToMemberCode: string | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
   handedOverAt: string | null;
   publishedProductId: string | null;
   publishedAt: string | null;
@@ -44,6 +56,8 @@ export interface VineExpectedResponse {
   hasMore: boolean;
   counters: {
     toReceive: number;
+    received: number;
+    sentPending: number;
     receivedToday: number;
   };
 }
@@ -55,12 +69,16 @@ export interface VineAdminListResponse {
   counters: {
     inDelivery: number;
     receivedAtHub: number;
+    sentPendingApproval: number;
+    completed: number;
     handedOver: number;
     unknown: number;
   };
   grouped: {
     inDelivery: VineExpectedItem[];
     receivedAtHub: VineExpectedItem[];
+    sentPendingApproval: VineExpectedItem[];
+    completed: VineExpectedItem[];
     handedOver: VineExpectedItem[];
   };
   unknownLogs: VineUnknownLog[];
@@ -200,6 +218,58 @@ export function markVineParcelReceived(
   });
 }
 
+export function markVineParcelSent(
+  pin: string,
+  id: string,
+  payload?: {
+    sentBy?: string;
+    sentToName?: string;
+    sentToPhone?: string;
+    sentToMemberCode?: VineMemberCode | '';
+    note?: string;
+  },
+  role: 'receiver' | 'admin' = 'receiver',
+): Promise<VineExpectedItem> {
+  return vineFetch<VineExpectedItem>(`/api/vine-hub/mark-sent/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    pinHeader: role === 'admin' ? 'x-vine-admin-pin' : 'x-vine-receiver-pin',
+    pin,
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export function approveVineSent(
+  pin: string,
+  id: string,
+  approvedBy = 'Admin',
+): Promise<VineExpectedItem> {
+  return vineFetch<VineExpectedItem>(
+    `/api/vine-hub/approve-sent/${encodeURIComponent(id)}`,
+    {
+      method: 'POST',
+      pinHeader: 'x-vine-admin-pin',
+      pin,
+      body: JSON.stringify({ approvedBy }),
+    },
+  );
+}
+
+export function rejectVineSent(
+  pin: string,
+  id: string,
+  reason?: string,
+): Promise<VineExpectedItem> {
+  return vineFetch<VineExpectedItem>(
+    `/api/vine-hub/reject-sent/${encodeURIComponent(id)}`,
+    {
+      method: 'POST',
+      pinHeader: 'x-vine-admin-pin',
+      pin,
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
 export function reportVineUnknownParcel(
   pin: string,
   payload: { note?: string; memberCode?: VineMemberCode | ''; scanCode?: string },
@@ -235,17 +305,6 @@ export function fetchVineAdminList(
   });
 }
 
-export function markVineParcelHandedOver(
-  pin: string,
-  id: string,
-): Promise<VineExpectedItem> {
-  return vineFetch<VineExpectedItem>(`/api/vine-hub/handover/${encodeURIComponent(id)}`, {
-    method: 'POST',
-    pinHeader: 'x-vine-admin-pin',
-    pin,
-  });
-}
-
 export function publishVineParcelToFixedStore(
   pin: string,
   id: string,
@@ -274,6 +333,35 @@ export function unpublishVineParcelFromFixedStore(
   );
 }
 
+export function deleteVineItem(
+  pin: string,
+  id: string,
+  options: { confirm: boolean; hideProduct?: boolean },
+): Promise<{ ok: boolean }> {
+  return vineFetch<{ ok: boolean }>(`/api/vine-hub/item/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    pinHeader: 'x-vine-admin-pin',
+    pin,
+    body: JSON.stringify({
+      confirm: options.confirm,
+      hideProduct: Boolean(options.hideProduct),
+    }),
+  });
+}
+
+export function deleteVineLog(
+  pin: string,
+  id: string,
+  confirm: boolean,
+): Promise<{ ok: boolean }> {
+  return vineFetch<{ ok: boolean }>(`/api/vine-hub/log/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    pinHeader: 'x-vine-admin-pin',
+    pin,
+    body: JSON.stringify({ confirm }),
+  });
+}
+
 export function assignVineUnknownLog(
   pin: string,
   logId: string,
@@ -292,20 +380,6 @@ export function assignVineUnknownLog(
       pinHeader: 'x-vine-admin-pin',
       pin,
       body: JSON.stringify(payload),
-    },
-  );
-}
-
-export function deleteVineUnknownLog(
-  pin: string,
-  logId: string,
-): Promise<{ ok: boolean }> {
-  return vineFetch<{ ok: boolean }>(
-    `/api/vine-hub/unknown/${encodeURIComponent(logId)}`,
-    {
-      method: 'DELETE',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
     },
   );
 }

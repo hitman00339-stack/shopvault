@@ -60,6 +60,34 @@ const requireAdminPin = requireVineSecret(
   'Admin PIN',
 );
 
+function requireReceiverOrAdminPin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const receiverExpected = (process.env.VINE_RECEIVER_PIN ?? '').trim();
+  const adminExpected = (process.env.VINE_ADMIN_PIN ?? '').trim();
+  if (!receiverExpected && !adminExpected) {
+    res.status(503).json({ error: 'Vine Hub PINs are not configured on the server.' });
+    return;
+  }
+  const receiverProvided = getHeaderString(req, 'x-vine-receiver-pin');
+  const adminProvided = getHeaderString(req, 'x-vine-admin-pin');
+  if (adminExpected && adminProvided && safeEquals(adminProvided, adminExpected)) {
+    next();
+    return;
+  }
+  if (
+    receiverExpected &&
+    receiverProvided &&
+    safeEquals(receiverProvided, receiverExpected)
+  ) {
+    next();
+    return;
+  }
+  res.status(401).json({ error: 'Invalid Receiver or Admin PIN.' });
+}
+
 // ---------------------------------------------------------------------
 // In-Memory LRU Dedupe for QR/Barcode Scan Endpoint (3s TTL, max 500)
 // ---------------------------------------------------------------------
@@ -107,6 +135,13 @@ const VINE_EXPECTED_SELECT = {
   amwb: true,
   status: true,
   receivedAt: true,
+  sentAt: true,
+  sentBy: true,
+  sentToName: true,
+  sentToPhone: true,
+  sentToMemberCode: true,
+  approvedAt: true,
+  approvedBy: true,
   handedOverAt: true,
   publishedProductId: true,
   publishedAt: true,
@@ -141,6 +176,13 @@ function serializeExpected(row: {
   amwb: string | null;
   status: string;
   receivedAt: Date | null;
+  sentAt: Date | null;
+  sentBy: string | null;
+  sentToName: string | null;
+  sentToPhone: string | null;
+  sentToMemberCode: string | null;
+  approvedAt: Date | null;
+  approvedBy: string | null;
   handedOverAt: Date | null;
   publishedProductId: string | null;
   publishedAt: Date | null;
@@ -162,6 +204,13 @@ function serializeExpected(row: {
     amwb: row.amwb,
     status: row.status,
     receivedAt: row.receivedAt?.toISOString() ?? null,
+    sentAt: row.sentAt?.toISOString() ?? null,
+    sentBy: row.sentBy,
+    sentToName: row.sentToName,
+    sentToPhone: row.sentToPhone,
+    sentToMemberCode: row.sentToMemberCode,
+    approvedAt: row.approvedAt?.toISOString() ?? null,
+    approvedBy: row.approvedBy,
     handedOverAt: row.handedOverAt?.toISOString() ?? null,
     publishedProductId: row.publishedProductId,
     publishedAt: row.publishedAt?.toISOString() ?? null,
@@ -1022,45 +1071,56 @@ router.get(
       const validStatus =
         rawStatus === 'EXPECTED' ||
         rawStatus === 'RECEIVED' ||
+        rawStatus === 'SENT' ||
+        rawStatus === 'COMPLETED' ||
         rawStatus === 'HANDED_OVER'
           ? rawStatus
           : undefined;
 
       const where: Record<string, unknown> = {};
       if (memberFilter) where.memberCode = memberFilter;
-      if (validStatus) where.status = validStatus;
+      if (validStatus === 'COMPLETED') {
+        where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
+      } else if (validStatus) {
+        where.status = validStatus;
+      }
 
       const orderBy =
         validStatus === 'EXPECTED'
           ? [{ expectedDate: 'asc' as const }, { createdAt: 'asc' as const }]
-          : [{ receivedAt: 'desc' as const }, { createdAt: 'desc' as const }];
+          : validStatus === 'SENT'
+            ? [{ sentAt: 'desc' as const }, { updatedAt: 'desc' as const }]
+            : [{ receivedAt: 'desc' as const }, { createdAt: 'desc' as const }];
 
       const startOfToday = new Date();
       startOfToday.setHours(0, 0, 0, 0);
 
-      const [rows, total, toReceive, receivedToday] = await Promise.all([
-        prisma.vineExpected.findMany({
-          where,
-          select: VINE_EXPECTED_SELECT,
-          orderBy,
-          take: limit,
-          skip,
-        }),
-        prisma.vineExpected.count({ where }),
-        prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
-        prisma.vineExpected.count({
-          where: {
-            status: 'RECEIVED',
-            receivedAt: { gte: startOfToday },
-          },
-        }),
-      ]);
+      const [rows, total, toReceive, received, sentPending, receivedToday] =
+        await Promise.all([
+          prisma.vineExpected.findMany({
+            where,
+            select: VINE_EXPECTED_SELECT,
+            orderBy,
+            take: limit,
+            skip,
+          }),
+          prisma.vineExpected.count({ where }),
+          prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
+          prisma.vineExpected.count({ where: { status: 'RECEIVED' } }),
+          prisma.vineExpected.count({ where: { status: 'SENT' } }),
+          prisma.vineExpected.count({
+            where: {
+              status: { in: ['RECEIVED', 'SENT', 'COMPLETED', 'HANDED_OVER'] },
+              receivedAt: { gte: startOfToday },
+            },
+          }),
+        ]);
 
       res.json({
         items: rows.map(serializeExpected),
         total,
         hasMore: skip + rows.length < total,
-        counters: { toReceive, receivedToday },
+        counters: { toReceive, received, sentPending, receivedToday },
       });
     } catch (err) {
       console.error('Vine expected list error:', err);
@@ -1097,7 +1157,7 @@ router.post(
 
       const parsed = extractScanTokens(rawCode);
       const candidates = await prisma.vineExpected.findMany({
-        where: { status: { not: 'HANDED_OVER' } },
+        where: { status: { in: ['EXPECTED', 'RECEIVED'] } },
         select: VINE_EXPECTED_SELECT,
         orderBy: [{ createdAt: 'asc' }],
         take: 250,
@@ -1283,7 +1343,252 @@ router.post(
 );
 
 // ---------------------------------------------------------------------
-// 5. POST /api/vine-hub/handover/:id (Admin PIN)
+// 5a. POST /api/vine-hub/mark-sent/:id (Receiver or Admin PIN)
+//     Moves RECEIVED -> SENT (pending Admin approval); auto-hides Fixed product
+// ---------------------------------------------------------------------
+
+router.post(
+  '/mark-sent/:id',
+  requireReceiverOrAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as {
+        sentBy?: string;
+        sentToName?: string;
+        sentToPhone?: string;
+        sentToMemberCode?: string;
+        note?: string;
+      };
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+
+      // Idempotent if already marked SENT
+      if (existing.status === 'SENT') {
+        res.json(serializeExpected(existing));
+        return;
+      }
+      if (existing.status !== 'RECEIVED') {
+        res.status(400).json({
+          error: 'Only received parcels can be marked Sent / Gone.',
+        });
+        return;
+      }
+
+      const isAdminCaller = Boolean(
+        process.env.VINE_ADMIN_PIN?.trim() &&
+          getHeaderString(req, 'x-vine-admin-pin') &&
+          safeEquals(
+            getHeaderString(req, 'x-vine-admin-pin'),
+            process.env.VINE_ADMIN_PIN.trim(),
+          ),
+      );
+      const sentBy =
+        (typeof body.sentBy === 'string' && body.sentBy.trim()
+          ? body.sentBy.trim().slice(0, 80)
+          : getHeaderString(req, 'x-vine-actor').slice(0, 80)) ||
+        (isAdminCaller ? 'Admin' : 'Receiver');
+
+      const sentToMemberCode = normalizeMemberCode(body.sentToMemberCode);
+      const sentToName =
+        typeof body.sentToName === 'string' && body.sentToName.trim()
+          ? body.sentToName.trim().slice(0, 120)
+          : sentToMemberCode
+            ? `Member ${sentToMemberCode}`
+            : `Member ${existing.memberCode}`;
+      const sentToPhone =
+        typeof body.sentToPhone === 'string' && body.sentToPhone.trim()
+          ? body.sentToPhone.trim().slice(0, 24)
+          : null;
+      const now = new Date();
+
+      const updated = await prisma.$transaction(async (tx) => {
+        // Auto-hide from Fixed Store if previously published; keep publishedProductId for traceability
+        if (existing.publishedProductId) {
+          await tx.product.updateMany({
+            where: { id: existing.publishedProductId },
+            data: { isVisible: false },
+          });
+        }
+        const row = await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            status: 'SENT',
+            sentAt: now,
+            sentBy,
+            sentToName,
+            sentToPhone,
+            sentToMemberCode,
+          },
+          select: VINE_EXPECTED_SELECT,
+        });
+        if (typeof body.note === 'string' && body.note.trim()) {
+          await tx.vineReceivedLog.create({
+            data: {
+              expectedId: row.id,
+              orderNumber: row.orderNumber,
+              memberCode: row.memberCode,
+              productTitle: row.productTitle,
+              productImageUrl: row.productImageUrl,
+              receivedBy: sentBy,
+              receivedAt: now,
+              isUnknown: false,
+              notes: `Marked Sent: ${body.note.trim().slice(0, 280)}`,
+            },
+          });
+        }
+        return row;
+      });
+
+      res.json(serializeExpected(updated));
+    } catch (err) {
+      console.error('Vine mark-sent error:', err);
+      res.status(500).json({ error: 'Failed to mark parcel Sent / Gone.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 5b. POST /api/vine-hub/approve-sent/:id (Admin PIN)
+//     Moves SENT -> COMPLETED
+// ---------------------------------------------------------------------
+
+router.post(
+  '/approve-sent/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as { approvedBy?: string };
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      if (existing.status === 'COMPLETED') {
+        res.json(serializeExpected(existing));
+        return;
+      }
+      if (existing.status !== 'SENT') {
+        res.status(400).json({
+          error: 'Only Sent parcels awaiting approval can be approved.',
+        });
+        return;
+      }
+
+      const now = new Date();
+      const approvedBy =
+        typeof body.approvedBy === 'string' && body.approvedBy.trim()
+          ? body.approvedBy.trim().slice(0, 80)
+          : 'Admin';
+
+      const updated = await prisma.vineExpected.update({
+        where: { id: existing.id },
+        data: {
+          status: 'COMPLETED',
+          approvedAt: now,
+          approvedBy,
+          handedOverAt: existing.sentAt ?? now,
+        },
+        select: VINE_EXPECTED_SELECT,
+      });
+
+      res.json(serializeExpected(updated));
+    } catch (err) {
+      console.error('Vine approve-sent error:', err);
+      res.status(500).json({ error: 'Failed to approve sent parcel.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 5c. POST /api/vine-hub/reject-sent/:id (Admin PIN)
+//     Reverts SENT -> RECEIVED and logs rejection reason
+// ---------------------------------------------------------------------
+
+router.post(
+  '/reject-sent/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as { reason?: string; note?: string };
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      if (existing.status !== 'SENT') {
+        res.status(400).json({
+          error: 'Only Sent parcels awaiting approval can be reverted.',
+        });
+        return;
+      }
+
+      const reason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 300)
+          : typeof body.note === 'string' && body.note.trim()
+            ? body.note.trim().slice(0, 300)
+            : 'Reverted by Admin';
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const row = await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            status: 'RECEIVED',
+            sentAt: null,
+            sentBy: null,
+            sentToName: null,
+            sentToPhone: null,
+            sentToMemberCode: null,
+            approvedAt: null,
+            approvedBy: null,
+            handedOverAt: null,
+          },
+          select: VINE_EXPECTED_SELECT,
+        });
+        await tx.vineReceivedLog.create({
+          data: {
+            expectedId: row.id,
+            orderNumber: row.orderNumber,
+            memberCode: row.memberCode,
+            productTitle: row.productTitle,
+            productImageUrl: row.productImageUrl,
+            receivedBy: 'Admin',
+            receivedAt: new Date(),
+            isUnknown: false,
+            notes: `Sent rejected/reverted: ${reason}`,
+          },
+        });
+        return row;
+      });
+
+      res.json(serializeExpected(updated));
+    } catch (err) {
+      console.error('Vine reject-sent error:', err);
+      res.status(500).json({ error: 'Failed to revert sent parcel.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 5d. POST /api/vine-hub/handover/:id (Legacy Admin PIN handover)
 // ---------------------------------------------------------------------
 
 router.post(
@@ -1385,6 +1690,8 @@ router.get(
       const validStatus =
         rawStatus === 'EXPECTED' ||
         rawStatus === 'RECEIVED' ||
+        rawStatus === 'SENT' ||
+        rawStatus === 'COMPLETED' ||
         rawStatus === 'HANDED_OVER'
           ? rawStatus
           : undefined;
@@ -1392,7 +1699,11 @@ router.get(
 
       const where: Record<string, unknown> = {};
       if (memberFilter) where.memberCode = memberFilter;
-      if (validStatus) where.status = validStatus;
+      if (validStatus === 'COMPLETED') {
+        where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
+      } else if (validStatus) {
+        where.status = validStatus;
+      }
       if (q) {
         where.OR = [
           { orderNumber: { contains: q, mode: 'insensitive' } },
@@ -1400,6 +1711,7 @@ router.get(
           { amwb: { contains: q, mode: 'insensitive' } },
           { trackingId: { contains: q, mode: 'insensitive' } },
           { shipmentId: { contains: q, mode: 'insensitive' } },
+          { sentToName: { contains: q, mode: 'insensitive' } },
         ];
       }
 
@@ -1408,7 +1720,8 @@ router.get(
         total,
         inDelivery,
         receivedAtHub,
-        handedOver,
+        sentPendingApproval,
+        completed,
         unknownCount,
         unknownLogs,
       ] = await Promise.all([
@@ -1422,7 +1735,10 @@ router.get(
         prisma.vineExpected.count({ where }),
         prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
         prisma.vineExpected.count({ where: { status: 'RECEIVED' } }),
-        prisma.vineExpected.count({ where: { status: 'HANDED_OVER' } }),
+        prisma.vineExpected.count({ where: { status: 'SENT' } }),
+        prisma.vineExpected.count({
+          where: { status: { in: ['COMPLETED', 'HANDED_OVER'] } },
+        }),
         prisma.vineReceivedLog.count({ where: { isUnknown: true } }),
         prisma.vineReceivedLog.findMany({
           where: { isUnknown: true },
@@ -1440,13 +1756,21 @@ router.get(
         counters: {
           inDelivery,
           receivedAtHub,
-          handedOver,
+          sentPendingApproval,
+          completed,
+          handedOver: completed,
           unknown: unknownCount,
         },
         grouped: {
           inDelivery: items.filter((i) => i.status === 'EXPECTED'),
           receivedAtHub: items.filter((i) => i.status === 'RECEIVED'),
-          handedOver: items.filter((i) => i.status === 'HANDED_OVER'),
+          sentPendingApproval: items.filter((i) => i.status === 'SENT'),
+          completed: items.filter(
+            (i) => i.status === 'COMPLETED' || i.status === 'HANDED_OVER',
+          ),
+          handedOver: items.filter(
+            (i) => i.status === 'COMPLETED' || i.status === 'HANDED_OVER',
+          ),
         },
         unknownLogs: unknownLogs.map((l) => ({
           ...l,
@@ -1542,7 +1866,107 @@ router.post(
   },
 );
 
-// Helper: Admin deletes an unknown tray log
+// ---------------------------------------------------------------------
+// 10. DELETE /api/vine-hub/item/:id (Admin PIN, requires confirm=true)
+// ---------------------------------------------------------------------
+
+router.delete(
+  '/item/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as {
+        confirm?: unknown;
+        hideProduct?: unknown;
+        deleteProduct?: unknown;
+      };
+      const isConfirmed =
+        body.confirm === true ||
+        String(req.query.confirm ?? '').toLowerCase() === 'true';
+      if (!isConfirmed) {
+        res.status(400).json({
+          error: 'Explicit confirmation (confirm=true) is required to delete.',
+        });
+        return;
+      }
+
+      const shouldHideProduct =
+        body.hideProduct === true ||
+        body.deleteProduct === true ||
+        String(req.query.hideProduct ?? '').toLowerCase() === 'true' ||
+        String(req.query.deleteProduct ?? '').toLowerCase() === 'true';
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: { id: true, publishedProductId: true },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Vine item not found.' });
+        return;
+      }
+
+      await prisma.$transaction(async (tx) => {
+        // Soft-hide ShopVault Product only — never hard-delete to protect order history
+        if (shouldHideProduct && existing.publishedProductId) {
+          await tx.product.updateMany({
+            where: { id: existing.publishedProductId },
+            data: { isVisible: false },
+          });
+        }
+        await tx.vineReceivedLog.deleteMany({
+          where: { expectedId: existing.id },
+        });
+        await tx.vineExpected.delete({ where: { id: existing.id } });
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Vine delete item error:', err);
+      res.status(500).json({ error: 'Failed to delete Vine item.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 11. DELETE /api/vine-hub/log/:id (Admin PIN, requires confirm=true)
+// ---------------------------------------------------------------------
+
+router.delete(
+  '/log/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as { confirm?: unknown };
+      const isConfirmed =
+        body.confirm === true ||
+        String(req.query.confirm ?? '').toLowerCase() === 'true';
+      if (!isConfirmed) {
+        res.status(400).json({
+          error: 'Explicit confirmation (confirm=true) is required to delete.',
+        });
+        return;
+      }
+
+      const log = await prisma.vineReceivedLog.findUnique({
+        where: { id },
+        select: { id: true },
+      });
+      if (!log) {
+        res.status(404).json({ error: 'Log entry not found.' });
+        return;
+      }
+      await prisma.vineReceivedLog.delete({ where: { id: log.id } });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Vine delete log error:', err);
+      res.status(500).json({ error: 'Failed to delete log entry.' });
+    }
+  },
+);
+
+// Helper: Admin deletes an unknown tray log (legacy alias)
 router.delete(
   '/unknown/:logId',
   requireAdminPin,

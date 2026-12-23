@@ -342,8 +342,15 @@ model VineExpected {
   amwb               String?
   qrPayload          String?
   rawEmailSnippet    String?
-  status             String    @default("EXPECTED") // EXPECTED | RECEIVED | HANDED_OVER
+  status             String    @default("EXPECTED") // EXPECTED | RECEIVED | SENT | COMPLETED | HANDED_OVER
   receivedAt         DateTime?
+  sentAt             DateTime?
+  sentBy             String?
+  sentToName         String?
+  sentToPhone        String?
+  sentToMemberCode   String?
+  approvedAt         DateTime?
+  approvedBy         String?
   handedOverAt       DateTime?
   publishedProductId String?
   publishedAt        DateTime?
