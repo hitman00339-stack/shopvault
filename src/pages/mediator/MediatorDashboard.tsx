@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -13,6 +13,7 @@ import {
   Plus,
   Scale,
   Sparkles,
+  Tag,
   Target,
   Wallet,
 } from 'lucide-react';
@@ -24,9 +25,11 @@ import {
   BentoStagger,
   BentoTile,
   MiniSparkline,
+  MorphingCTA,
   SplitTextReveal,
   TiltCard,
 } from '../../components/motion';
+import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { FixedStoreBanner } from '../../components/shop/FixedStoreDiscovery';
 import {
   Button,
@@ -54,12 +57,6 @@ import { useAuth } from '../../context/AuthContext';
 import { queryKeys } from '../../lib/queryClient';
 import { formatINR } from '../../lib/utils';
 
-const BuyNowSheet = lazy(() =>
-  import('../../components/shop/BuyNowSheet').then((m) => ({
-    default: m.BuyNowSheet,
-  })),
-);
-
 export function MediatorDashboard() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -80,8 +77,8 @@ export function MediatorDashboard() {
   });
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
-    queryKey: queryKeys.mediatorProducts,
-    queryFn: () => fetchMediatorProducts({ take: 100 }),
+    queryKey: [...queryKeys.mediatorProducts, 'normal'],
+    queryFn: () => fetchMediatorProducts({ take: 100, catalogType: 'NORMAL' }),
   });
 
   const { data: overdueOrders = [] } = useQuery({
@@ -214,17 +211,25 @@ export function MediatorDashboard() {
     [assignedOrders],
   );
 
+  const handlePlaceOrderForUser = () => {
+    if (normalDeals.length === 0) {
+      navigate('/mediator/shop');
+      return;
+    }
+    setOrderSheetOpen(true);
+  };
+
   const quickActions = [
     {
       key: 'place-order',
-      label: 'Place New Order',
-      caption: 'Browse live normal deals',
+      label: 'Place Order for User',
+      caption: 'Submit normal deal order',
       toneClass: 'sv-bento-action--accent',
       iconClass: 'sv-task-icon--order',
       icon: <Plus className="w-5 h-5" aria-hidden="true" />,
       badge: normalDeals.length > 0 ? `${normalDeals.length} live` : undefined,
       badgeTone: 'success' as ChipTone,
-      to: '/mediator/shop',
+      onClick: handlePlaceOrderForUser,
     },
     {
       key: 'fixed-store',
@@ -240,7 +245,7 @@ export function MediatorDashboard() {
             ? `${fixedCount} items`
             : undefined,
       badgeTone: (quotedRequestsCount > 0 ? 'purple' : 'info') as ChipTone,
-      to: '/mediator/fixed-store',
+      onClick: () => navigate('/mediator/fixed-store'),
     },
     {
       key: 'verify-queue',
@@ -254,7 +259,7 @@ export function MediatorDashboard() {
           ? `${stats.pendingQueueCount} pending`
           : 'All clear',
       badgeTone: (stats.pendingQueueCount > 0 ? 'warning' : 'success') as ChipTone,
-      to: '/mediator/queue',
+      onClick: () => navigate('/mediator/queue'),
     },
     {
       key: 'pending-reviews',
@@ -266,7 +271,7 @@ export function MediatorDashboard() {
       badge:
         overdueOrders.length > 0 ? `${overdueOrders.length} overdue` : 'Clear',
       badgeTone: (overdueOrders.length > 0 ? 'warning' : 'success') as ChipTone,
-      to: '/mediator/overdue-reviews',
+      onClick: () => navigate('/mediator/overdue-reviews'),
     },
   ];
 
@@ -296,13 +301,35 @@ export function MediatorDashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
+            <MorphingCTA
+              stateKey="mediator-place-order"
+              label="+ Place Order for User"
+              loadingLabel="Opening..."
+              icon={<Plus className="w-4 h-4" aria-hidden="true" />}
               variant="primary"
               size="md"
-              leftIcon={<Target className="w-4 h-4" aria-hidden="true" />}
-              onClick={() => navigate('/mediator/fixed-store')}
+              fullWidth={false}
+              disabled={productsLoading && normalDeals.length === 0}
+              onClick={handlePlaceOrderForUser}
               className="rounded-full sv-btn-lift"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              leftIcon={<Tag className="w-4 h-4 text-accent" aria-hidden="true" />}
+              onClick={() => navigate('/mediator/shop')}
+              className="rounded-full"
+            >
+              Shop Deals{normalDeals.length > 0 ? ` (${normalDeals.length})` : ''}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              leftIcon={<Target className="w-4 h-4 text-accent" aria-hidden="true" />}
+              onClick={() => navigate('/mediator/fixed-store')}
+              className="rounded-full"
             >
               Fixed Store{fixedCount > 0 ? ` (${fixedCount})` : ''}
             </Button>
@@ -475,7 +502,7 @@ export function MediatorDashboard() {
               <BentoTile key={action.key} className="flex">
                 <button
                   type="button"
-                  onClick={() => navigate(action.to)}
+                  onClick={action.onClick}
                   className={`sv-bento-action ${action.toneClass}`}
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
@@ -598,23 +625,25 @@ export function MediatorDashboard() {
       </div>
       </AuroraMeshBackground>
 
-      {orderSheetOpen && (
-        <Suspense fallback={null}>
-          <BuyNowSheet
-            open={orderSheetOpen}
-            product={null}
-            products={normalDeals}
-            onClose={() => setOrderSheetOpen(false)}
-            onSubmitted={(created, msg) => {
-              queryClient.setQueryData<OrderSubmission[]>(
-                queryKeys.mediatorOrders,
-                (prev = []) => [created, ...prev],
-              );
-              setToast(msg);
-            }}
-          />
-        </Suspense>
-      )}
+      <BuyNowSheet
+        open={orderSheetOpen}
+        product={null}
+        products={normalDeals}
+        onClose={() => setOrderSheetOpen(false)}
+        onSubmitted={(created, msg) => {
+          queryClient.setQueryData<OrderSubmission[]>(
+            queryKeys.mediatorOrders,
+            (prev = []) => [created, ...prev.filter((o) => o.id !== created.id)],
+          );
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.mediatorOrders,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.mediatorProducts,
+          });
+          setToast(msg);
+        }}
+      />
 
       <DealDetailModal
         open={Boolean(inspectOrder)}

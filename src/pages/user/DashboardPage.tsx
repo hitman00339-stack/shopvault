@@ -22,6 +22,7 @@ import {
   BentoStagger,
   BentoTile,
   MiniSparkline,
+  MorphingCTA,
   SplitTextReveal,
   TiltCard,
 } from '../../components/motion';
@@ -131,8 +132,8 @@ export function DashboardPage() {
   const shouldReduceMotion = useReducedMotion();
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
-    queryKey: queryKeys.products,
-    queryFn: () => fetchProducts({ take: 100 }),
+    queryKey: [...queryKeys.products, 'normal'],
+    queryFn: () => fetchProducts({ take: 100, catalogType: 'NORMAL' }),
   });
 
   const { data: orders = [], isLoading: ordersLoading } = useQuery({
@@ -593,13 +594,24 @@ export function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
+            <MorphingCTA
+              stateKey="user-explore-deals"
+              label={`Browse Deals · ${activeDeals.length}`}
+              icon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
               variant="primary"
               size="md"
+              fullWidth={false}
               onClick={() => navigate('/user/discover')}
               className="rounded-full sv-btn-lift"
+            />
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={handleCreateOrderClick}
+              leftIcon={<Plus className="w-4 h-4 text-accent" aria-hidden="true" />}
+              className="rounded-full sv-btn-lift"
             >
-              Explore Deals · {activeDeals.length}
+              Place Order
             </Button>
             <Button
               variant="secondary"

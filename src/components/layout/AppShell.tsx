@@ -142,7 +142,7 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
     },
     {
       to: '/mediator/shop',
-      label: 'Shop Deals',
+      label: 'Place Order · Deals',
       shortLabel: 'Deals',
       icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
@@ -298,11 +298,10 @@ const MEDIATOR_MOBILE_TABS: NavItem[] = [
     icon: <ClipboardList className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
-    to: '/mediator/overdue-reviews',
-    label: 'Pending Reviews',
-    shortLabel: 'Overdue',
-    badgeKey: 'overdue',
-    icon: <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    to: '/mediator/shop',
+    label: 'Place Order · Deals',
+    shortLabel: 'Deals',
+    icon: <Tag className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
     to: '/mediator/queue',
@@ -421,15 +420,15 @@ export function AppShell({ variant, children }: AppShellProps) {
     queryFn: () =>
       variant === 'mediator'
         ? fetchMediatorProductsPaginated({
-            page: 1,
-            limit: 1,
-            catalogType: 'FIXED',
-          })
+          page: 1,
+          limit: 1,
+          catalogType: 'FIXED',
+        })
         : fetchProductsPaginated({
-            page: 1,
-            limit: 1,
-            catalogType: 'FIXED',
-          }),
+          page: 1,
+          limit: 1,
+          catalogType: 'FIXED',
+        }),
     enabled: Boolean(session) && (variant === 'user' || variant === 'mediator'),
     staleTime: 10 * 60 * 1000,
   });
@@ -680,11 +679,10 @@ export function AppShell({ variant, children }: AppShellProps) {
                   end={item.end}
                   title={railCollapsed ? item.label : undefined}
                   className={({ isActive }) =>
-                    `sv-sidebar-item ${
-                      isNavItemActive(item, isActive)
-                        ? 'sv-sidebar-item--active'
-                        : ''
-                    } ${railCollapsed ? 'justify-center px-0' : ''}`.trim()
+                    `sv-sidebar-item ${isNavItemActive(item, isActive)
+                      ? 'sv-sidebar-item--active'
+                      : ''
+                      } ${railCollapsed ? 'justify-center px-0' : ''}`.trim()
                   }
                 >
                   <span className="relative inline-flex shrink-0">
@@ -825,7 +823,7 @@ export function AppShell({ variant, children }: AppShellProps) {
             )}
 
             <Link
-              to="/user/discover"
+              to={variant === 'mediator' ? '/mediator/shop' : '/user/discover'}
               className="sv-icon-btn"
               aria-label="Search deals"
             >
@@ -883,9 +881,8 @@ export function AppShell({ variant, children }: AppShellProps) {
             }
             animate={shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
             transition={{ duration: 0.24, ease: [0.2, 0.8, 0.2, 1] }}
-            className={`sv-main-inner sv-page-enter ${
-              variant === 'user' ? 'sv-main-inner--user' : ''
-            }`.trim()}
+            className={`sv-main-inner sv-page-enter ${variant === 'user' ? 'sv-main-inner--user' : ''
+              }`.trim()}
           >
             {children}
           </motion.div>
@@ -907,9 +904,8 @@ export function AppShell({ variant, children }: AppShellProps) {
               to={item.to}
               end={item.end}
               className={({ isActive }) =>
-                `sv-bottom-tab ${
-                  isNavItemActive(item, isActive) ? 'sv-bottom-tab--active' : ''
-                }`.trim()
+                `sv-bottom-tab ${isNavItemActive(item, isActive) ? 'sv-bottom-tab--active' : ''
+                  }`.trim()
               }
             >
               <span className="relative inline-flex items-center justify-center">
