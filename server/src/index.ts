@@ -40,6 +40,10 @@ app.use(
     credentials: true,
   }),
 );
+app.use(
+  '/api/vine-hub/resend-webhook',
+  express.raw({ type: '*/*', limit: '2mb' }),
+);
 app.use(express.json({ limit: '6mb' }));
 app.use('/uploads', express.static(uploadsDir));
 

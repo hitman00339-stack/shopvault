@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import { Router, type NextFunction, type Request, type Response } from 'express';
+import express, { Router, type NextFunction, type Request, type Response } from 'express';
+import { Resend } from 'resend';
 import { prisma } from '../prisma';
 
 const router = Router();
@@ -771,6 +772,104 @@ function extractScanTokens(rawCode: string): {
 }
 
 // ---------------------------------------------------------------------
+// Shared Inbound Email Parser & Upsert Helper
+// ---------------------------------------------------------------------
+
+interface InboundVineEmailInput {
+  to?: unknown;
+  from?: unknown;
+  subject?: unknown;
+  text?: unknown;
+  html?: unknown;
+}
+
+type InboundVineEmailResult =
+  | { ok: true; skipped: true }
+  | { ok: true; orderNumber: string; memberCode: 'A' | 'B' | 'C' };
+
+async function processInboundVineEmail(
+  body: InboundVineEmailInput,
+): Promise<InboundVineEmailResult> {
+  const memberCode = resolveMemberFromToField(body.to) ?? 'A';
+  const subject = typeof body.subject === 'string' ? body.subject : '';
+  const rawText =
+    typeof body.text === 'string' ? body.text.slice(0, MAX_EMAIL_HTML_BYTES) : '';
+  const rawHtml =
+    typeof body.html === 'string' ? body.html.slice(0, MAX_EMAIL_HTML_BYTES) : '';
+  const text = rawText.trim() || stripTags(rawHtml);
+
+  const orderNumber =
+    extractOrderNumber(text, rawHtml) ?? extractOrderNumber(subject, '');
+  if (!orderNumber) {
+    return { ok: true, skipped: true };
+  }
+
+  const productTitle = extractProductTitles(subject, text, rawHtml);
+  const productImageUrl = extractFirstProductImageUrl(rawHtml, productTitle);
+  const expectedDate = extractExpectedDate(text);
+  const recipient = extractRecipient(text);
+  const ids = extractHiddenIdentifiers(text, rawHtml, orderNumber);
+
+  let shipmentId = ids.shipmentId;
+  let trackingId = ids.trackingId;
+  let amwb = ids.amwb;
+
+  if (ids.trackUrl && (!shipmentId || !trackingId || !amwb)) {
+    const enriched = await safelyEnrichFromTrackUrl(ids.trackUrl, orderNumber);
+    shipmentId = shipmentId || enriched.shipmentId;
+    trackingId = trackingId || enriched.trackingId;
+    amwb = amwb || enriched.amwb;
+  }
+
+  const rawEmailSnippet = text.replace(/\s+/g, ' ').trim().slice(0, 600) || null;
+
+  const existing = await prisma.vineExpected.findUnique({
+    where: { orderNumber },
+    select: VINE_EXPECTED_SELECT,
+  });
+
+  if (existing) {
+    // Fill missing fields only; NEVER overwrite RECEIVED / HANDED_OVER status
+    await prisma.vineExpected.update({
+      where: { id: existing.id },
+      data: {
+        productTitle:
+          existing.productTitle && existing.productTitle !== 'Amazon Vine Parcel'
+            ? existing.productTitle
+            : productTitle,
+        productImageUrl: existing.productImageUrl || productImageUrl,
+        expectedDate: existing.expectedDate || expectedDate,
+        recipient: existing.recipient || recipient,
+        shipmentId: existing.shipmentId || shipmentId,
+        trackingId: existing.trackingId || trackingId,
+        amwb: existing.amwb || amwb,
+        qrPayload: ids.trackUrl || undefined,
+        rawEmailSnippet: rawEmailSnippet || undefined,
+      },
+    });
+  } else {
+    await prisma.vineExpected.create({
+      data: {
+        memberCode,
+        orderNumber,
+        productTitle,
+        productImageUrl,
+        expectedDate,
+        recipient,
+        shipmentId,
+        trackingId,
+        amwb,
+        qrPayload: ids.trackUrl,
+        rawEmailSnippet,
+        status: 'EXPECTED',
+      },
+    });
+  }
+
+  return { ok: true, orderNumber, memberCode };
+}
+
+// ---------------------------------------------------------------------
 // 1. POST /api/vine-hub/inbound-email
 // ---------------------------------------------------------------------
 
@@ -779,93 +878,128 @@ router.post(
   requireInboundSecret,
   async (req: Request, res: Response): Promise<void> => {
     try {
-      const body = req.body as {
-        to?: unknown;
-        from?: unknown;
-        subject?: unknown;
-        text?: unknown;
-        html?: unknown;
+      const result = await processInboundVineEmail(
+        (req.body ?? {}) as InboundVineEmailInput,
+      );
+      res.status(200).json(result);
+    } catch (err) {
+      console.error('Vine inbound-email error:', err);
+      res.status(500).json({ error: 'Failed to process inbound Vine email.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 1b. POST /api/vine-hub/resend-webhook (Svix-verified raw payload)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/resend-webhook',
+  express.raw({ type: '*/*', limit: '2mb' }),
+  async (req: Request, res: Response): Promise<void> => {
+    const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET ?? '').trim();
+    if (!webhookSecret) {
+      console.error('RESEND_WEBHOOK_SECRET is not configured.');
+      res.status(503).json({ error: 'Resend webhook secret is not configured.' });
+      return;
+    }
+
+    const svixId = getHeaderString(req, 'svix-id');
+    const svixTimestamp = getHeaderString(req, 'svix-timestamp');
+    const svixSignature = getHeaderString(req, 'svix-signature');
+    const rawPayload = Buffer.isBuffer(req.body)
+      ? req.body.toString('utf8')
+      : typeof req.body === 'string'
+        ? req.body
+        : '';
+
+    if (!rawPayload || !svixId || !svixTimestamp || !svixSignature) {
+      res.status(400).json({ error: 'Invalid webhook signature' });
+      return;
+    }
+
+    const resendClient = new Resend(process.env.RESEND_API_KEY?.trim() || undefined);
+
+    let event: {
+      type?: string;
+      data?: {
+        email_id?: string;
+        to?: string[] | string;
+        from?: string;
+        subject?: string;
       };
+    };
 
-      const memberCode = resolveMemberFromToField(body.to) ?? 'A';
-      const subject = typeof body.subject === 'string' ? body.subject : '';
-      const rawText = typeof body.text === 'string' ? body.text.slice(0, MAX_EMAIL_HTML_BYTES) : '';
-      const rawHtml = typeof body.html === 'string' ? body.html.slice(0, MAX_EMAIL_HTML_BYTES) : '';
-      const text = rawText.trim() || stripTags(rawHtml);
+    try {
+      event = resendClient.webhooks.verify({
+        payload: rawPayload,
+        headers: {
+          id: svixId,
+          timestamp: svixTimestamp,
+          signature: svixSignature,
+        },
+        webhookSecret,
+      }) as typeof event;
+    } catch {
+      res.status(400).json({ error: 'Invalid webhook signature' });
+      return;
+    }
 
-      const orderNumber = extractOrderNumber(text, rawHtml) ?? extractOrderNumber(subject, '');
-      if (!orderNumber) {
+    if (event?.type !== 'email.received') {
+      res.status(200).json({ ok: true, ignored: true });
+      return;
+    }
+
+    const eventData = event.data ?? {};
+    const emailId =
+      typeof eventData.email_id === 'string' ? eventData.email_id.trim() : '';
+    if (!emailId) {
+      console.error('Vine Resend webhook missing email_id.');
+      res.status(200).json({ ok: true, skipped: true });
+      return;
+    }
+
+    const apiKey = (process.env.RESEND_API_KEY ?? '').trim();
+    if (!apiKey) {
+      console.error('RESEND_API_KEY is missing; cannot fetch received email content.');
+      res.status(200).json({ ok: true, skipped: true });
+      return;
+    }
+
+    try {
+      const { data: emailContent, error: fetchError } =
+        await resendClient.emails.receiving.get(emailId);
+      if (fetchError || !emailContent) {
+        console.error('Resend receiving.get failed:', fetchError ?? 'Empty response');
         res.status(200).json({ ok: true, skipped: true });
         return;
       }
 
-      const productTitle = extractProductTitles(subject, text, rawHtml);
-      const productImageUrl = extractFirstProductImageUrl(rawHtml, productTitle);
-      const expectedDate = extractExpectedDate(text);
-      const recipient = extractRecipient(text);
-      const ids = extractHiddenIdentifiers(text, rawHtml, orderNumber);
+      const toCandidates = [
+        ...(Array.isArray(emailContent.to) ? emailContent.to : []),
+        ...(Array.isArray(emailContent.received_for)
+          ? emailContent.received_for
+          : []),
+        ...(Array.isArray(eventData.to)
+          ? eventData.to
+          : typeof eventData.to === 'string'
+            ? [eventData.to]
+            : []),
+      ];
 
-      let shipmentId = ids.shipmentId;
-      let trackingId = ids.trackingId;
-      let amwb = ids.amwb;
-
-      if (ids.trackUrl && (!shipmentId || !trackingId || !amwb)) {
-        const enriched = await safelyEnrichFromTrackUrl(ids.trackUrl, orderNumber);
-        shipmentId = shipmentId || enriched.shipmentId;
-        trackingId = trackingId || enriched.trackingId;
-        amwb = amwb || enriched.amwb;
-      }
-
-      const rawEmailSnippet = text.replace(/\s+/g, ' ').trim().slice(0, 600) || null;
-
-      const existing = await prisma.vineExpected.findUnique({
-        where: { orderNumber },
-        select: VINE_EXPECTED_SELECT,
+      await processInboundVineEmail({
+        to: toCandidates,
+        from: emailContent.from ?? eventData.from ?? '',
+        subject: emailContent.subject ?? eventData.subject ?? '',
+        html: emailContent.html ?? '',
+        text: emailContent.text ?? '',
       });
 
-      if (existing) {
-        // Fill missing fields only; NEVER overwrite RECEIVED / HANDED_OVER status
-        await prisma.vineExpected.update({
-          where: { id: existing.id },
-          data: {
-            productTitle:
-              existing.productTitle &&
-              existing.productTitle !== 'Amazon Vine Parcel'
-                ? existing.productTitle
-                : productTitle,
-            productImageUrl: existing.productImageUrl || productImageUrl,
-            expectedDate: existing.expectedDate || expectedDate,
-            recipient: existing.recipient || recipient,
-            shipmentId: existing.shipmentId || shipmentId,
-            trackingId: existing.trackingId || trackingId,
-            amwb: existing.amwb || amwb,
-            qrPayload: ids.trackUrl || undefined,
-            rawEmailSnippet: rawEmailSnippet || undefined,
-          },
-        });
-      } else {
-        await prisma.vineExpected.create({
-          data: {
-            memberCode,
-            orderNumber,
-            productTitle,
-            productImageUrl,
-            expectedDate,
-            recipient,
-            shipmentId,
-            trackingId,
-            amwb,
-            qrPayload: ids.trackUrl,
-            rawEmailSnippet,
-            status: 'EXPECTED',
-          },
-        });
-      }
-
-      res.status(200).json({ ok: true, orderNumber, memberCode });
+      res.status(200).json({ ok: true });
     } catch (err) {
-      console.error('Vine inbound-email error:', err);
-      res.status(500).json({ error: 'Failed to process inbound Vine email.' });
+      console.error('Vine Resend webhook processing error:', err);
+      // Return 200 to avoid endless Resend retries on transient parse/fetch failures
+      res.status(200).json({ ok: true });
     }
   },
 );

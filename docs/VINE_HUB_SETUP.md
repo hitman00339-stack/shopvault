@@ -14,6 +14,8 @@ Add these three environment variables to your backend host (e.g., Render / `serv
 VINE_INBOUND_SECRET="random-long-secret-for-email-webhook"
 VINE_RECEIVER_PIN="pin-for-hub-receiver-phone"
 VINE_ADMIN_PIN="separate-pin-for-vine-admin"
+RESEND_API_KEY="re_..."
+RESEND_WEBHOOK_SECRET="whsec_..."
 ```
 
 All endpoints fail closed with `503` if their env var is missing, and return `401` on invalid secrets/PINs.
