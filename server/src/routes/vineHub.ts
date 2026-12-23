@@ -863,6 +863,25 @@ async function safelyEnrichFromTrackUrl(
 // QR / Barcode Token Normalization & Multi-Field Matching
 // ---------------------------------------------------------------------
 
+function collectJsonTokens(value: unknown, addTok: (v: unknown) => void, depth = 0): void {
+  if (depth > 5 || value === null || value === undefined) return;
+  if (typeof value === 'string' || typeof value === 'number') {
+    addTok(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectJsonTokens(item, addTok, depth + 1);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collectJsonTokens(entry, addTok, depth + 1);
+    }
+  }
+}
+
 function extractScanTokens(rawCode: string): {
   normalized: string;
   orderNumber: string | null;
@@ -889,24 +908,28 @@ function extractScanTokens(rawCode: string): {
     if (digitsOnly.length >= 4 && digitsOnly.length <= 24) {
       tokenSet.add(digitsOnly);
     }
+    for (const run of s.matchAll(/\d{4,}/g)) {
+      tokenSet.add(run[0]);
+    }
   };
 
   addTok(normalized);
   addTok(compact);
 
-  // JSON QR payloads
-  if (normalized.startsWith('{') && normalized.endsWith('}')) {
+  // Recursive JSON QR payloads
+  if (
+    (normalized.startsWith('{') && normalized.endsWith('}')) ||
+    (normalized.startsWith('[') && normalized.endsWith(']'))
+  ) {
     try {
-      const parsed = JSON.parse(normalized) as Record<string, unknown>;
-      for (const value of Object.values(parsed)) {
-        addTok(value);
-      }
+      const parsed = JSON.parse(normalized) as unknown;
+      collectJsonTokens(parsed, addTok);
     } catch {
       // Ignore invalid JSON
     }
   }
 
-  // URL query parameters
+  // URL query parameters & path segments
   if (/^https?:\/\//i.test(normalized)) {
     try {
       const u = new URL(normalized);
@@ -917,7 +940,7 @@ function extractScanTokens(rawCode: string): {
     }
   }
 
-  // Pipe / comma / semicolon / whitespace / slash / colon delimited chunks
+  // Delimited chunks (keep alnum tokens len >= 4 and digit runs len >= 4)
   for (const part of normalized.split(/[|,;:/\s=&?#]+/)) {
     addTok(part);
   }
@@ -942,6 +965,36 @@ function extractScanTokens(rawCode: string): {
     last4Digits: Array.from(last4Set),
     tokens: Array.from(tokenSet),
   };
+}
+
+function extractStoredRefTokens(item: {
+  qrPayload?: string | null;
+  rawEmailSnippet?: string | null;
+}): string[] {
+  const blob = `${item.qrPayload ?? ''}\n${item.rawEmailSnippet ?? ''}`;
+  if (!blob.trim()) return [];
+  const refs = new Set<string>();
+  for (const m of blob.matchAll(
+    /(?:packageId|package_id|sellerRef|seller_ref|refId|referenceId|fnsku)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{5,40})/gi,
+  )) {
+    refs.add(m[1].toLowerCase());
+  }
+  return Array.from(refs);
+}
+
+function sortByExpectedDateAsc<
+  T extends { expectedDate: string | null; createdAt: Date },
+>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aTime = a.expectedDate ? Date.parse(a.expectedDate) : Number.NaN;
+    const bTime = b.expectedDate ? Date.parse(b.expectedDate) : Number.NaN;
+    const aValid = Number.isFinite(aTime);
+    const bValid = Number.isFinite(bTime);
+    if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+    if (aValid && !bValid) return -1;
+    if (!aValid && bValid) return 1;
+    return a.createdAt.getTime() - b.createdAt.getTime();
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -1438,8 +1491,36 @@ router.get(
             ? [{ sentAt: 'desc' as const }, { updatedAt: 'desc' as const }]
             : [{ receivedAt: 'desc' as const }, { createdAt: 'desc' as const }];
 
+      const includeToday =
+        String(req.query.receivedToday ?? req.query.includeToday ?? '').trim() === '1' ||
+        String(req.query.receivedToday ?? req.query.includeToday ?? '').toLowerCase() === 'true';
+
       const startOfToday = new Date();
       startOfToday.setHours(0, 0, 0, 0);
+
+      if (includeToday) {
+        const todayRows = await prisma.vineExpected.findMany({
+          where: {
+            status: { in: ['RECEIVED', 'SENT', 'COMPLETED', 'HANDED_OVER'] },
+            receivedAt: { gte: startOfToday },
+          },
+          select: VINE_EXPECTED_SELECT,
+          orderBy: [{ receivedAt: 'desc' }],
+          take: Math.min(20, limit),
+        });
+        res.json({
+          items: todayRows.map(serializeExpected),
+          total: todayRows.length,
+          hasMore: false,
+          counters: {
+            toReceive: 0,
+            received: 0,
+            sentPending: 0,
+            receivedToday: todayRows.length,
+          },
+        });
+        return;
+      }
 
       const [rows, total, toReceive, received, sentPending, receivedToday] =
         await Promise.all([
@@ -1476,11 +1557,11 @@ router.get(
 );
 
 // ---------------------------------------------------------------------
-// In-Memory LRU Scan Session Store (10m TTL, max 300 sessions)
+// In-Memory LRU Scan Session Store (10m TTL, max 500 sessions)
 // ---------------------------------------------------------------------
 
 const SCAN_SESSION_TTL_MS = 10 * 60 * 1000;
-const SCAN_SESSION_MAX = 300;
+const SCAN_SESSION_MAX = 500;
 
 interface VineScanSession {
   id: string;
@@ -1493,8 +1574,18 @@ interface VineScanSession {
 
 const scanSessions = new Map<string, VineScanSession>();
 
+function sweepExpiredScanSessions(now = Date.now()): void {
+  for (const [key, session] of scanSessions.entries()) {
+    if (now - session.updatedAt > SCAN_SESSION_TTL_MS) {
+      scanSessions.delete(key);
+    }
+  }
+}
+
 function getOrCreateScanSession(rawSessionId?: string): VineScanSession {
   const now = Date.now();
+  sweepExpiredScanSessions(now);
+
   const cleanId =
     typeof rawSessionId === 'string' && rawSessionId.trim()
       ? rawSessionId.trim().slice(0, 80)
@@ -1531,6 +1622,12 @@ function getOrCreateScanSession(rawSessionId?: string): VineScanSession {
 // 3. POST /api/vine-hub/scan-match (Receiver PIN + session token union)
 // ---------------------------------------------------------------------
 
+const VINE_SCAN_SELECT = {
+  ...VINE_EXPECTED_SELECT,
+  qrPayload: true,
+  rawEmailSnippet: true,
+} as const;
+
 router.post(
   '/scan-match',
   requireReceiverPin,
@@ -1546,6 +1643,8 @@ router.post(
         return;
       }
 
+      sweepExpiredScanSessions();
+
       const pin = getHeaderString(req, 'x-vine-receiver-pin');
       const dedupeKey = `${pin}:${rawSessionId || 'nosess'}:${rawCode.toLowerCase()}`;
       const cached = getScanCache(dedupeKey);
@@ -1556,7 +1655,7 @@ router.post(
 
       const session = getOrCreateScanSession(rawSessionId || undefined);
       const parsed = extractScanTokens(rawCode);
-      if (!session.rawCodes.includes(rawCode) && session.rawCodes.length < 30) {
+      if (!session.rawCodes.includes(rawCode) && session.rawCodes.length < 40) {
         session.rawCodes.push(rawCode);
       }
       if (parsed.orderNumber) {
@@ -1571,7 +1670,7 @@ router.post(
 
       const allItems = await prisma.vineExpected.findMany({
         where: { status: { in: ['EXPECTED', 'RECEIVED'] } },
-        select: VINE_EXPECTED_SELECT,
+        select: VINE_SCAN_SELECT,
         orderBy: [{ createdAt: 'asc' }],
         take: 250,
       });
@@ -1599,28 +1698,31 @@ router.post(
         const amwbLower = (item.amwb ?? '').trim().toLowerCase();
         const shipLower = (item.shipmentId ?? '').trim().toLowerCase();
         const trackLower = (item.trackingId ?? '').trim().toLowerCase();
+        const sellerRefs = extractStoredRefTokens(item);
+        const recipientLower = (item.recipient ?? '').trim().toLowerCase();
+        const pincodeHits = recipientLower.match(/\b[1-9]\d{5}\b/g) ?? [];
 
         let score = 0;
-        let matchedBy = 'TOKEN';
+        let matchedBy = 'ORDER_LAST4';
 
-        // Priority 1: Exact Order Number
+        // Priority a: Exact Order Number
         if (
           orderNumbersLower.includes(ordLower) ||
           combinedNorm.includes(ordLower) ||
           (ordDigits.length >= 15 && combinedCompact.includes(ordDigits))
         ) {
           score = 100;
-          matchedBy = 'ORDER_NO';
+          matchedBy = 'ORDER';
         }
 
-        // Priority 2: Exact trackingId / AMWB / shipmentId
+        // Priority c: Exact/contains AMWB, Tracking ID, Shipment ID, packageId/sellerRef
         if (
           score < 95 &&
           trackLower &&
           (tokensLower.includes(trackLower) || combinedNorm.includes(trackLower))
         ) {
           score = 95;
-          matchedBy = 'TRACKING_ID';
+          matchedBy = 'TRACKING';
         }
         if (
           score < 94 &&
@@ -1636,31 +1738,86 @@ router.post(
           (tokensLower.includes(shipLower) || combinedNorm.includes(shipLower))
         ) {
           score = 90;
-          matchedBy = 'SHIPMENT_ID';
+          matchedBy = 'SHIPMENT';
+        }
+        if (
+          score < 88 &&
+          sellerRefs.length > 0 &&
+          sellerRefs.some(
+            (ref) => tokensLower.includes(ref) || combinedNorm.includes(ref),
+          )
+        ) {
+          score = 88;
+          matchedBy = 'SELLER_REF';
         }
 
-        // Priority 3: Any extracted token partially matches stored IDs
+        // Priority d: Any token equals/contains stored IDs
         if (score === 0) {
           for (const tok of tokensLower) {
             if (tok.length < 5) continue;
             if (
-              (trackLower && (trackLower.includes(tok) || tok.includes(trackLower))) ||
-              (amwbLower && (amwbLower.includes(tok) || tok.includes(amwbLower))) ||
-              (shipLower && (shipLower.includes(tok) || tok.includes(shipLower))) ||
-              ordLower.includes(tok) ||
-              ordDigits.includes(tok)
+              trackLower &&
+              (trackLower.includes(tok) || tok.includes(trackLower))
             ) {
+              score = 76;
+              matchedBy = 'TRACKING';
+              break;
+            }
+            if (
+              amwbLower &&
+              (amwbLower.includes(tok) || tok.includes(amwbLower))
+            ) {
+              score = 75;
+              matchedBy = 'AMWB';
+              break;
+            }
+            if (
+              shipLower &&
+              (shipLower.includes(tok) || tok.includes(shipLower))
+            ) {
+              score = 74;
+              matchedBy = 'SHIPMENT';
+              break;
+            }
+            if (
+              sellerRefs.length > 0 &&
+              sellerRefs.some((ref) => ref.includes(tok) || tok.includes(ref))
+            ) {
+              score = 72;
+              matchedBy = 'SELLER_REF';
+              break;
+            }
+            if (ordLower.includes(tok) || ordDigits.includes(tok)) {
               score = 70;
-              matchedBy = 'TOKEN';
+              matchedBy = 'ORDER';
               break;
             }
           }
         }
 
-        // Priority 4: Last 4 digits match (>=4 digits)
+        // Priority b: Order last 4 digits
         if (score === 0 && last4.length === 4 && last4List.includes(last4)) {
-          score = 50;
-          matchedBy = 'LAST4';
+          score = 60;
+          matchedBy = 'ORDER_LAST4';
+        }
+
+        // Priority e: Recipient pincode/city + any token
+        if (score === 0 && recipientLower) {
+          const pinMatched = pincodeHits.some((pinCode) =>
+            tokensLower.includes(pinCode) || combinedCompact.includes(pinCode),
+          );
+          const cityTokenMatched =
+            pinMatched &&
+            tokensLower.some(
+              (tok) =>
+                tok.length >= 4 &&
+                !/^\d+$/.test(tok) &&
+                recipientLower.includes(tok),
+            );
+          if (pinMatched && (cityTokenMatched || tokensLower.length >= 2)) {
+            score = 45;
+            matchedBy = 'PINCODE_MATCH';
+          }
         }
 
         if (score > 0) {
@@ -1672,26 +1829,42 @@ router.post(
 
       scored.sort((a, b) => b.score - a.score);
 
-      const pendingExpected = allItems.filter((i) => i.status === 'EXPECTED');
+      const pendingExpected = sortByExpectedDateAsc(
+        allItems.filter((i) => i.status === 'EXPECTED'),
+      );
+      const tokensCount = session.tokens.size;
       let payload: Record<string, unknown>;
 
       if (scored.length > 0) {
         const bestScore = scored[0].score;
         const tiedBest = scored.filter((s) => s.score === bestScore);
-        payload = {
-          matched: true,
-          sessionId: session.id,
-          matchedBy: scored[0].matchedBy,
-          item: serializeExpected(scored[0].item),
-          candidates:
-            tiedBest.length > 1
-              ? tiedBest.slice(0, 10).map((s) => serializeExpected(s.item))
-              : [],
-        };
+        if (tiedBest.length > 1) {
+          const topCandidates = sortByExpectedDateAsc(
+            tiedBest.map((s) => s.item),
+          ).slice(0, 5);
+          payload = {
+            matched: true,
+            sessionId: session.id,
+            tokensCount,
+            matchedBy: scored[0].matchedBy,
+            item: serializeExpected(topCandidates[0]),
+            candidates: topCandidates.map(serializeExpected),
+          };
+        } else {
+          payload = {
+            matched: true,
+            sessionId: session.id,
+            tokensCount,
+            matchedBy: scored[0].matchedBy,
+            item: serializeExpected(scored[0].item),
+            candidates: [],
+          };
+        }
       } else {
         payload = {
           matched: false,
           sessionId: session.id,
+          tokensCount,
           matchedBy: null,
           candidates: pendingExpected.slice(0, 10).map(serializeExpected),
           singleCandidate:

@@ -241,9 +241,24 @@ export function fetchVineExpected(
   });
 }
 
+export function fetchVineReceivedToday(
+  pin: string,
+  limit = 20,
+): Promise<VineExpectedResponse> {
+  return vineFetch<VineExpectedResponse>(
+    `/api/vine-hub/expected?receivedToday=1&limit=${Math.min(20, Math.max(1, limit))}`,
+    {
+      method: 'GET',
+      pinHeader: 'x-vine-receiver-pin',
+      pin,
+    },
+  );
+}
+
 export interface VineScanMatchResponse {
   matched: boolean;
   sessionId?: string;
+  tokensCount?: number;
   matchedBy?: string | null;
   item?: VineExpectedItem;
   candidates?: VineExpectedItem[];
