@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   Copy,
   Edit3,
@@ -21,6 +25,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   Table,
@@ -44,12 +49,13 @@ import {
   sanitizeExternalUrl,
 } from '../../lib/constants';
 import { useCategories } from '../../hooks/useCategories';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import { queryKeys } from '../../lib/queryClient';
 
 export function FixedCatalogPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [limit, setLimit] = useState(24);
+  const PAGE_SIZE = 24;
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [sharing, setSharing] = useState(false);
@@ -64,15 +70,24 @@ export function FixedCatalogPage() {
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   const {
-    data,
+    data: catalogPages,
     isLoading,
     isError,
     error,
-  } = useQuery({
-    queryKey: queryKeys.adminFixedCatalog(limit, 0),
-    queryFn: () => fetchAdminFixedCatalog({ take: limit, skip: 0 }),
+    hasNextPage: hasMore,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['admin', 'fixed-catalog', 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchAdminFixedCatalog({ take: PAGE_SIZE, skip: pageParam }),
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.hasMore) return undefined;
+      const loaded = allPages.reduce((sum, p) => sum + p.products.length, 0);
+      return loaded;
+    },
     staleTime: 10 * 60 * 1000,
-    placeholderData: (prev) => prev,
   });
 
   const { data: settingsData } = useQuery({
@@ -93,7 +108,13 @@ export function FixedCatalogPage() {
   }, [settingsData?.telegramChannelUrl]);
 
   const { categoryPills } = useCategories();
-  const products = data?.products ?? [];
+  const products = useMemo(
+    () =>
+      dedupeById(
+        catalogPages?.pages.flatMap((page) => page.products) ?? [],
+      ),
+    [catalogPages],
+  );
   const visibleProducts = useMemo(() => {
     if (selectedCategory === 'All') return products;
     return products.filter(
@@ -102,8 +123,8 @@ export function FixedCatalogPage() {
         selectedCategory.trim().toLowerCase(),
     );
   }, [products, selectedCategory]);
-  const totalCount = data?.totalCount ?? products.length;
-  const hasMore = Boolean(data?.hasMore);
+  const totalCount =
+    catalogPages?.pages[0]?.totalCount ?? products.length;
 
   const prefetchFormDependencies = () => {
     void queryClient.prefetchQuery({
@@ -732,17 +753,13 @@ export function FixedCatalogPage() {
               })}
             </div>
 
-            {hasMore && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setLimit((prev) => Math.min(prev + 24, 200))}
-                >
-                  Load More Fixed Products
-                </Button>
-              </div>
-            )}
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasMore)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={products.length}
+              variant={viewMode === 'table' ? 'list' : 'grid'}
+            />
           </>
         )}
       </div>

@@ -1,6 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -30,12 +35,14 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   Table,
   Toast,
   type TableColumn,
 } from '../../components/ui';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type Brand,
@@ -337,11 +344,34 @@ export function DashboardPage() {
     ],
   );
 
-  const { data: allDoneOrders = [], isLoading: allDoneLoading } = useQuery({
-    queryKey: queryKeys.adminCompletedOrders(allDoneQueryFilters),
-    queryFn: () => fetchCompletedAdminOrders(allDoneQueryFilters),
+  const ALL_DONE_PAGE_SIZE = 50;
+
+  const {
+    data: allDonePages,
+    isLoading: allDoneLoading,
+    hasNextPage: allDoneHasNextPage,
+    isFetchingNextPage: allDoneFetchingNextPage,
+    fetchNextPage: fetchNextAllDonePage,
+  } = useInfiniteQuery({
+    queryKey: [...queryKeys.adminCompletedOrders(allDoneQueryFilters), 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchCompletedAdminOrders({
+        ...allDoneQueryFilters,
+        take: ALL_DONE_PAGE_SIZE,
+        skip: pageParam,
+      }),
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= ALL_DONE_PAGE_SIZE
+        ? allPages.reduce((sum, page) => sum + page.length, 0)
+        : undefined,
     placeholderData: (prev) => prev,
   });
+
+  const allDoneOrders = useMemo(
+    () => dedupeById(allDonePages?.pages.flatMap((page) => page) ?? []),
+    [allDonePages],
+  );
 
   const overdueQueryFilters = useMemo(
     () => ({
@@ -3623,6 +3653,15 @@ export function DashboardPage() {
                       })}
                     </tbody>
                   </table>
+                  <div className="px-4 py-2">
+                    <InfiniteScrollSentinel
+                      hasMore={Boolean(allDoneHasNextPage)}
+                      isFetchingNextPage={allDoneFetchingNextPage}
+                      onLoadMore={() => void fetchNextAllDonePage()}
+                      itemCount={visibleAllDoneOrders.length}
+                      variant="list"
+                    />
+                  </div>
                 </div>
               )}
             </section>

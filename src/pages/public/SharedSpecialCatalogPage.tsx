@@ -1,6 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { Lock, Moon, Sparkles, Sun } from 'lucide-react';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
@@ -17,6 +21,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Logo,
   Skeleton,
   Toast,
@@ -31,6 +36,7 @@ import {
 } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
 import { queryKeys } from '../../lib/queryClient';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import { useTheme } from '../../lib/theme';
 
 const BuyNowSheet = lazy(() =>
@@ -55,7 +61,7 @@ export function SharedSpecialCatalogPage() {
   const viewerRole =
     session?.role === 'mediator' ? 'mediator' : ('user' as const);
 
-  const [limit, setLimit] = useState(24);
+  const PAGE_SIZE = 24;
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [buyTarget, setBuyTarget] = useState<{
     product: Product;
@@ -64,21 +70,35 @@ export function SharedSpecialCatalogPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
-  useEffect(() => {
-    setLimit(24);
-  }, [shareId]);
-
   const {
-    data: catalog,
+    data: catalogPages,
     isLoading,
     isError,
     error,
     refetch,
-  } = useQuery({
-    queryKey: [...queryKeys.specialCatalog(shareId), limit],
-    queryFn: () => fetchSharedSpecialCatalog(shareId, { take: limit, skip: 0 }),
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: [...queryKeys.specialCatalog(shareId), 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchSharedSpecialCatalog(shareId, { take: PAGE_SIZE, skip: pageParam }),
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.hasMore) return undefined;
+      return allPages.reduce((sum, p) => sum + p.products.length, 0);
+    },
     enabled: Boolean(shareId),
   });
+
+  const catalog = catalogPages?.pages[0]
+    ? {
+        ...catalogPages.pages[0],
+        products: dedupeById(
+          catalogPages.pages.flatMap((page) => page.products),
+        ),
+      }
+    : undefined;
 
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
@@ -342,18 +362,13 @@ export function SharedSpecialCatalogPage() {
               })}
             </BentoStagger>
 
-            {catalog.hasMore && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setLimit((prev) => prev + 24)}
-                >
-                  Load More Items
-                </Button>
-              </div>
-            )}
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={catalog.products.length}
+              variant="grid"
+            />
           </>
         )}
       </main>

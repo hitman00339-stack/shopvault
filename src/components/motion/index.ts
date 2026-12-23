@@ -1,3 +1,9 @@
+export {
+  AnimatedNumber,
+  MiniSparkline,
+  type AnimatedNumberProps,
+  type MiniSparklineProps,
+} from './AnimatedNumber';
 export { AuroraMeshBackground, type AuroraMeshBackgroundProps } from './AuroraMeshBackground';
 export { BentoStagger, BentoTile, type BentoStaggerProps, type BentoTileProps } from './BentoStagger';
 export { DualImageCrossfade, type DualImageCrossfadeProps } from './DualImageCrossfade';

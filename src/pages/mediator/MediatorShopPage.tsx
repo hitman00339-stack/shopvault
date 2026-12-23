@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, Lock, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import {
+  CatalogSegmentTabs,
+  FixedStoreBanner,
+} from '../../components/shop/FixedStoreDiscovery';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import {
@@ -11,16 +14,17 @@ import {
   MagneticCursor,
 } from '../../components/motion';
 import {
-  Button,
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   Toast,
 } from '../../components/ui';
 import { matchesProductCategory } from '../../data/categories';
 import { useCategories } from '../../hooks/useCategories';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import type { DealCategory, OrderSubmission, Product } from '../../data/products';
 import {
   fetchMediatorProductsPaginated,
@@ -43,7 +47,7 @@ export function MediatorShopPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
 
-  const [normalLimit, setNormalLimit] = useState(24);
+  const PAGE_SIZE = 24;
   const { categoryPills: productCategories } = useCategories();
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryFilter>('ALL');
@@ -96,39 +100,60 @@ export function MediatorShopPage() {
     setBuySheetOpen(true);
   };
 
-  // Main Mediator shop strictly fetches NORMAL direct-buy deals only
+  // Main Mediator shop strictly fetches NORMAL direct-buy deals only with infinite scroll
   const {
-    data: normalPage,
+    data: normalPages,
     isLoading,
     isError,
     error,
     refetch,
-  } = useQuery({
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
     queryKey: [
       ...queryKeys.mediatorProducts,
       'normal-shop',
       selectedProductCategory,
-      normalLimit,
+      'infinite',
     ],
-    queryFn: () =>
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
       fetchMediatorProductsPaginated({
-        page: 1,
-        limit: normalLimit,
+        page: pageParam,
+        limit: PAGE_SIZE,
         catalogType: 'NORMAL',
         category:
           selectedProductCategory === 'All'
             ? undefined
             : selectedProductCategory,
       }),
-    placeholderData: (prev) => prev,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
   });
+
+  const { data: fixedCountData } = useQuery({
+    queryKey: [...queryKeys.mediatorProducts, 'fixed-store-count'],
+    queryFn: () =>
+      fetchMediatorProductsPaginated({
+        page: 1,
+        limit: 1,
+        catalogType: 'FIXED',
+      }),
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const fixedCount = fixedCountData?.total ?? 0;
 
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
     queryFn: () => fetchMyPriceRequests({ take: 50 }),
   });
 
-  const products = normalPage?.items ?? [];
+  const products = useMemo(
+    () => dedupeById(normalPages?.pages.flatMap((p) => p.items) ?? []),
+    [normalPages],
+  );
 
   // Defense in depth: exclude Fixed/Request items from main shop feed
   const filteredProducts = useMemo(() => {
@@ -164,38 +189,18 @@ export function MediatorShopPage() {
       <AuroraMeshBackground className="relative">
         <MagneticCursor />
         <div className="relative z-10 flex flex-col gap-4 pb-20 md:pb-8">
-          {/* Separate Entry Card for Fixed Store (Price on Request) */}
-          <Link
+          <CatalogSegmentTabs
+            activeTab="shop"
+            shopTo="/mediator/shop"
+            fixedTo="/mediator/fixed-store"
+            fixedCount={fixedCount}
+          />
+
+          <FixedStoreBanner
             to="/mediator/fixed-store"
-            className="no-underline block"
-            aria-label="Open Fixed Store — Request Price"
-          >
-            <Card className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 border-line hover:bg-canvas transition-colors">
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="sv-task-icon sv-task-icon--deals shrink-0">
-                  <Lock className="w-4 h-4 text-accent" aria-hidden="true" />
-                </span>
-                <div className="flex flex-col min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="sv-body font-semibold text-ink">
-                      Fixed Store • Price on Request
-                    </span>
-                    <Chip tone="info">Request Price</Chip>
-                    {myRequests.length > 0 && (
-                      <Chip tone="success">{myRequests.length} Quotes</Chip>
-                    )}
-                  </div>
-                  <span className="sv-micro text-ink-secondary">
-                    Separate catalog — tap to request private mediator quotes
-                  </span>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 sv-label font-semibold text-accent shrink-0">
-                <span>Open</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </span>
-            </Card>
-          </Link>
+            availableCount={fixedCount}
+            quotesCount={myRequests.length}
+          />
 
           <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 min-w-0">
@@ -253,10 +258,7 @@ export function MediatorShopPage() {
                 <button
                   key={cat}
                   type="button"
-                  onClick={() => {
-                    setSelectedProductCategory(cat);
-                    setNormalLimit(24);
-                  }}
+                  onClick={() => setSelectedProductCategory(cat)}
                   aria-pressed={active}
                   className={`sv-category-pill ${
                     active ? 'sv-category-pill--active' : ''
@@ -348,20 +350,13 @@ export function MediatorShopPage() {
                 </AnimatePresence>
               </motion.div>
 
-              {normalPage?.hasMore && normalLimit < 100 && (
-                <div className="flex justify-center pt-1">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      setNormalLimit((prev) => Math.min(prev + 24, 100))
-                    }
-                  >
-                    Load More Deals
-                  </Button>
-                </div>
-              )}
+              <InfiniteScrollSentinel
+                hasMore={Boolean(hasNextPage)}
+                isFetchingNextPage={isFetchingNextPage}
+                onLoadMore={() => void fetchNextPage()}
+                itemCount={products.length}
+                variant="grid"
+              />
             </>
           )}
         </div>

@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   CheckCircle2,
   Copy,
@@ -17,10 +21,12 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   type ChipTone,
 } from '../ui';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type PriceRequest,
@@ -132,23 +138,39 @@ export function AdminPriceRequestsSection({
 
   const queryStatusParam = statusFilter === 'ALL' ? undefined : statusFilter;
 
+  const REQUESTS_PAGE_SIZE = 24;
+
   const {
-    data: requests = [],
+    data: requestsPages,
     isLoading,
     isError,
     error,
     refetch,
     isFetching,
-  } = useQuery({
-    queryKey: queryKeys.adminPriceRequests(statusFilter),
-    queryFn: () =>
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: [...queryKeys.adminPriceRequests(statusFilter), 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
       fetchAdminPriceRequests({
         status: queryStatusParam,
-        take: 100,
+        take: REQUESTS_PAGE_SIZE,
+        skip: pageParam,
       }),
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= REQUESTS_PAGE_SIZE
+        ? allPages.reduce((sum, page) => sum + page.length, 0)
+        : undefined,
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
   });
+
+  const requests = useMemo(
+    () => dedupeById(requestsPages?.pages.flatMap((page) => page) ?? []),
+    [requestsPages],
+  );
 
   const filteredRequests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -760,6 +782,14 @@ export function AdminPriceRequestsSection({
             );
           })}
         </div>
+
+        <InfiniteScrollSentinel
+          hasMore={Boolean(hasNextPage)}
+          isFetchingNextPage={isFetchingNextPage}
+          onLoadMore={() => void fetchNextPage()}
+          itemCount={filteredRequests.length}
+          variant="list"
+        />
         </>
       )}
 

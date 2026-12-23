@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
-  ArrowRight,
   Bookmark,
   Clock,
   ExternalLink,
   LayoutGrid,
   List,
-  Lock,
   MapPin,
   SlidersHorizontal,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import {
+  CatalogSegmentTabs,
+  FixedStoreBanner,
+} from '../../components/shop/FixedStoreDiscovery';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { SourceBadge } from '../../components/shop/SourceBadge';
@@ -27,6 +29,7 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   Table,
@@ -35,6 +38,7 @@ import {
 } from '../../components/ui';
 import { matchesProductCategory } from '../../data/categories';
 import { useCategories } from '../../hooks/useCategories';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
 import type { OrderSubmission, Product } from '../../data/products';
 import {
@@ -94,37 +98,51 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     loadRecentProductIds(),
   );
 
-  const [normalLimit, setNormalLimit] = useState(24);
+  const PAGE_SIZE = 24;
   const [selectedProductCategory, setSelectedProductCategory] =
     useState<string>('All');
   const { categoryPills: productCategories } = useCategories();
 
-  // Main Discover feed strictly fetches NORMAL direct-buy deals only
+  // Main Discover feed strictly fetches NORMAL direct-buy deals only with infinite scroll
   const {
-    data: normalPage,
+    data: normalPages,
     isLoading: productsLoading,
     isError: productsError,
     error: productsErrorObj,
     refetch: refetchProducts,
-  } = useQuery({
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
     queryKey: [
       ...queryKeys.products,
       'discover-normal',
       selectedProductCategory,
-      normalLimit,
+      'infinite',
     ],
-    queryFn: () =>
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
       fetchProductsPaginated({
-        page: 1,
-        limit: normalLimit,
+        page: pageParam,
+        limit: PAGE_SIZE,
         catalogType: 'NORMAL',
         category:
           selectedProductCategory === 'All'
             ? undefined
             : selectedProductCategory,
       }),
-    placeholderData: (prev) => prev,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
   });
+
+  const { data: fixedCountData } = useQuery({
+    queryKey: [...queryKeys.products, 'fixed-store-count'],
+    queryFn: () =>
+      fetchProductsPaginated({ page: 1, limit: 1, catalogType: 'FIXED' }),
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const fixedCount = fixedCountData?.total ?? 0;
 
   const { data: myRequests = [] } = useQuery({
     queryKey: queryKeys.myPriceRequests,
@@ -136,7 +154,10 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     queryFn: () => fetchUserOrders({ take: 100 }),
   });
 
-  const products = normalPage?.items ?? [];
+  const products = useMemo(
+    () => dedupeById(normalPages?.pages.flatMap((p) => p.items) ?? []),
+    [normalPages],
+  );
   const loading = productsLoading && products.length === 0 ? true : ordersLoading;
   const productsErrorMessage =
     productsErrorObj instanceof Error && productsErrorObj.message
@@ -452,38 +473,18 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       <AuroraMeshBackground className="relative">
         <MagneticCursor />
         <div className="sv-shop-container relative z-10 mx-auto flex flex-col gap-3 sm:gap-4">
-          {/* Separate Entry Card for Fixed Store (Price on Request) */}
-          <Link
+          <CatalogSegmentTabs
+            activeTab="shop"
+            shopTo="/user/discover"
+            fixedTo="/user/fixed-store"
+            fixedCount={fixedCount}
+          />
+
+          <FixedStoreBanner
             to="/user/fixed-store"
-            className="no-underline block"
-            aria-label="Open Fixed Store — Price on Request"
-          >
-            <Card className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 border-line hover:bg-canvas transition-colors">
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="sv-task-icon sv-task-icon--deals shrink-0">
-                  <Lock className="w-4 h-4 text-accent" aria-hidden="true" />
-                </span>
-                <div className="flex flex-col min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="sv-body font-semibold text-ink">
-                      Fixed Store • Price on Request
-                    </span>
-                    <Chip tone="info">Request Price</Chip>
-                    {myRequests.length > 0 && (
-                      <Chip tone="success">{myRequests.length} Quotes</Chip>
-                    )}
-                  </div>
-                  <span className="sv-micro text-ink-secondary">
-                    Separate catalog — tap to browse private quote items
-                  </span>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 sv-label font-semibold text-accent shrink-0">
-                <span>Open</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </span>
-            </Card>
-          </Link>
+            availableCount={fixedCount}
+            quotesCount={myRequests.length}
+          />
 
           {/* Top Row: Deal Category Pills + Compact Search/Filter/View Controls */}
           <section
@@ -622,10 +623,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                       <button
                         key={cat}
                         type="button"
-                        onClick={() => {
-                          setSelectedProductCategory(cat);
-                          setNormalLimit(24);
-                        }}
+                        onClick={() => setSelectedProductCategory(cat)}
                         aria-pressed={active}
                         className={`sv-category-pill ${
                           active ? 'sv-category-pill--active' : ''
@@ -728,20 +726,13 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                       </AnimatePresence>
                     </motion.div>
 
-                    {normalPage?.hasMore && normalLimit < 100 && (
-                      <div className="flex justify-center pt-2">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() =>
-                            setNormalLimit((prev) => Math.min(prev + 24, 100))
-                          }
-                        >
-                          Load More Deals
-                        </Button>
-                      </div>
-                    )}
+                    <InfiniteScrollSentinel
+                      hasMore={Boolean(hasNextPage)}
+                      isFetchingNextPage={isFetchingNextPage}
+                      onLoadMore={() => void fetchNextPage()}
+                      itemCount={products.length}
+                      variant="grid"
+                    />
                   </>
                 ) : (
                   <>

@@ -2401,4 +2401,319 @@
     animation: none !important;
     opacity: 0;
   }
+  .sv-gradient-title {
+    animation: none !important;
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    color: var(--ink) !important;
+  }
+}
+
+/* Infinite scroll bottom sentinel & skeleton wrapper */
+.sv-infinite-sentinel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-8) 0 var(--space-4);
+}
+
+/* Prominent Fixed Store Bento Discovery Banner */
+.sv-fixed-banner {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-16) var(--space-20);
+  border-radius: var(--r-lg);
+  border: var(--hairline) solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(65% 110% at 6% 12%, color-mix(in srgb, var(--accent) 14%, transparent) 0%, transparent 72%),
+    radial-gradient(55% 100% at 96% 90%, color-mix(in srgb, var(--info) 12%, transparent) 0%, transparent 70%);
+  box-shadow: var(--elev-1);
+  color: var(--ink);
+  text-decoration: none;
+  min-height: var(--tap-mobile);
+  transition: transform var(--dur-press) var(--ease-press),
+    box-shadow var(--dur-press) var(--ease-press),
+    border-color var(--dur-press) var(--ease-press);
+}
+
+@media (hover: hover) {
+  .sv-fixed-banner:hover {
+    transform: translateY(calc(var(--hairline) * -2));
+    box-shadow: var(--elev-2);
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  }
+}
+
+.sv-fixed-banner:active {
+  transform: scale(0.985);
+}
+
+[data-theme="dark"] .sv-fixed-banner {
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(70% 115% at 6% 10%, color-mix(in srgb, var(--accent) 22%, transparent) 0%, transparent 72%),
+    radial-gradient(60% 105% at 96% 90%, color-mix(in srgb, var(--info) 18%, transparent) 0%, transparent 70%);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.sv-fixed-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-48);
+  height: var(--space-48);
+  border-radius: var(--r-md);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border: var(--hairline) solid color-mix(in srgb, var(--accent) 22%, transparent);
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .sv-fixed-banner-icon {
+  background-color: var(--success-soft);
+}
+
+/* Segmented Catalog Switch Tabs (Shop Deals | Fixed Store) */
+.sv-catalog-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--tap-mobile);
+  padding: 0 var(--space-16);
+  border-radius: var(--r-full);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-label);
+  font-weight: 600;
+  line-height: var(--lh-label);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--dur-chip) var(--ease-press),
+    color var(--dur-chip) var(--ease-press),
+    border-color var(--dur-chip) var(--ease-press),
+    transform var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-catalog-seg-tab {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-catalog-seg-tab--active {
+  background-color: var(--ink);
+  color: var(--on-accent);
+  border-color: var(--ink);
+}
+
+[data-theme="dark"] .sv-catalog-seg-tab--active {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+
+.sv-catalog-seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-8);
+  min-height: var(--space-20);
+  border-radius: var(--r-full);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-micro);
+  font-weight: 700;
+}
+
+.sv-catalog-seg-tab--active .sv-catalog-seg-count {
+  background-color: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  color: var(--on-accent);
+}
+
+/* Dashboard Hero Animated Gradient Heading */
+@keyframes sv-gradient-shift {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.sv-gradient-title {
+  background-image: linear-gradient(
+    90deg,
+    var(--ink) 0%,
+    var(--accent) 48%,
+    var(--info) 85%,
+    var(--ink) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: sv-gradient-shift 6s ease-in-out infinite;
+}
+
+[data-theme="dark"] .sv-gradient-title {
+  background-image: linear-gradient(
+    90deg,
+    var(--ink) 0%,
+    var(--accent) 48%,
+    var(--info) 85%,
+    var(--ink) 100%
+  );
+}
+
+/* Dashboard Alert / Status Pill Strip */
+.sv-alert-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--space-8);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: var(--space-4);
+}
+
+.sv-alert-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.sv-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--tap-mobile);
+  padding: 0 var(--space-16);
+  border-radius: var(--r-full);
+  border: var(--hairline) solid var(--line);
+  font-size: var(--text-label);
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform var(--dur-press) var(--ease-press),
+    box-shadow var(--dur-press) var(--ease-press);
+}
+
+@media (min-width: 768px) {
+  .sv-alert-pill {
+    min-height: var(--tap-desktop);
+  }
+}
+
+.sv-alert-pill:active {
+  transform: scale(0.97);
+}
+
+.sv-alert-pill--warning {
+  background-color: var(--warning-soft);
+  color: var(--warning);
+}
+
+.sv-alert-pill--info {
+  background-color: var(--info-soft);
+  color: var(--info);
+}
+
+.sv-alert-pill--success {
+  background-color: var(--success-soft);
+  color: var(--success);
+}
+
+/* Compact KPI Sparkline */
+.sv-sparkline {
+  width: calc(var(--space-64) + var(--space-8));
+  height: var(--space-24);
+  flex-shrink: 0;
+}
+
+/* Quick Actions Bento Grid Tile */
+.sv-bento-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+  width: 100%;
+  min-height: calc(var(--space-64) + var(--space-48));
+  padding: var(--space-16);
+  border-radius: var(--r-lg);
+  border: var(--hairline) solid var(--line);
+  background-color: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--elev-1);
+  transition: transform var(--dur-press) var(--ease-press),
+    box-shadow var(--dur-press) var(--ease-press),
+    border-color var(--dur-press) var(--ease-press);
+}
+
+@media (hover: hover) {
+  .sv-bento-action:hover {
+    transform: translateY(calc(var(--hairline) * -2));
+    box-shadow: var(--elev-2);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  }
+}
+
+.sv-bento-action:active {
+  transform: scale(0.98);
+}
+
+.sv-bento-action--accent {
+  background-image: linear-gradient(
+    135deg,
+    var(--success-soft) 0%,
+    var(--surface) 78%
+  );
+}
+
+.sv-bento-action--info {
+  background-image: linear-gradient(
+    135deg,
+    var(--info-soft) 0%,
+    var(--surface) 78%
+  );
+}
+
+.sv-bento-action--warning {
+  background-image: linear-gradient(
+    135deg,
+    var(--warning-soft) 0%,
+    var(--surface) 78%
+  );
+}
+
+.sv-bento-action--danger {
+  background-image: linear-gradient(
+    135deg,
+    var(--danger-soft) 0%,
+    var(--surface) 78%
+  );
+}
+
+/* Dashboard Safe Padding Clearance above Mobile Bottom Nav */
+.sv-dashboard-pb {
+  padding-bottom: calc(var(--bottom-bar-height) + var(--space-24) + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 768px) {
+  .sv-dashboard-pb {
+    padding-bottom: var(--space-32);
+  }
 }

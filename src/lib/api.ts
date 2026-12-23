@@ -1583,6 +1583,8 @@ export async function fetchCompletedAdminOrders(filters?: {
   startDate?: string;
   endDate?: string;
   search?: string;
+  take?: number;
+  skip?: number;
 }): Promise<OrderSubmission[]> {
   if (!getAuthToken()) return [];
   const params = new URLSearchParams();
@@ -1592,6 +1594,8 @@ export async function fetchCompletedAdminOrders(filters?: {
   if (filters?.startDate) params.set('startDate', filters.startDate);
   if (filters?.endDate) params.set('endDate', filters.endDate);
   if (filters?.search) params.set('search', filters.search);
+  if (typeof filters?.take === 'number') params.set('take', String(filters.take));
+  if (typeof filters?.skip === 'number') params.set('skip', String(filters.skip));
   const qs = params.toString();
   const orders = await apiClient<OrderSubmission[]>(
     qs ? `/api/orders/admin/completed?${qs}` : '/api/orders/admin/completed',

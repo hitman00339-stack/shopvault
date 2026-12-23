@@ -35,7 +35,9 @@ import {
   fetchAdminOverdueReviews,
   fetchAdminPriceRequests,
   fetchMediatorOverdueReviews,
+  fetchMediatorProductsPaginated,
   fetchMyNotifications,
+  fetchProductsPaginated,
   markAllNotificationsRead,
   markNotificationRead,
   type InAppNotification,
@@ -50,7 +52,7 @@ interface NavItem {
   label: string;
   shortLabel: string;
   end?: boolean;
-  badgeKey?: 'overdue' | 'requests';
+  badgeKey?: 'overdue' | 'requests' | 'fixed';
   icon: ReactNode;
 }
 
@@ -66,6 +68,7 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       to: '/user/fixed-store',
       label: 'Fixed Store',
       shortLabel: 'Fixed',
+      badgeKey: 'fixed',
       icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
@@ -147,6 +150,7 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       to: '/mediator/fixed-store',
       label: 'Fixed Store',
       shortLabel: 'Fixed',
+      badgeKey: 'fixed',
       icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
@@ -252,6 +256,13 @@ const USER_MOBILE_TABS: NavItem[] = [
     label: 'Available Deals',
     shortLabel: 'Shop',
     icon: <Compass className="w-5 h-5 shrink-0" aria-hidden="true" />,
+  },
+  {
+    to: '/user/fixed-store',
+    label: 'Fixed Store',
+    shortLabel: 'Fixed',
+    badgeKey: 'fixed',
+    icon: <Sparkles className="w-5 h-5 shrink-0" aria-hidden="true" />,
   },
   {
     to: '/user/orders',
@@ -400,6 +411,29 @@ export function AppShell({ variant, children }: AppShellProps) {
     refetchInterval: 60000,
   });
 
+  const { data: fixedStoreCountData } = useQuery({
+    queryKey: [
+      ...(variant === 'mediator'
+        ? queryKeys.mediatorProducts
+        : queryKeys.products),
+      'fixed-store-count',
+    ],
+    queryFn: () =>
+      variant === 'mediator'
+        ? fetchMediatorProductsPaginated({
+            page: 1,
+            limit: 1,
+            catalogType: 'FIXED',
+          })
+        : fetchProductsPaginated({
+            page: 1,
+            limit: 1,
+            catalogType: 'FIXED',
+          }),
+    enabled: Boolean(session) && (variant === 'user' || variant === 'mediator'),
+    staleTime: 10 * 60 * 1000,
+  });
+
   const overdueBadgeCount =
     variant === 'admin'
       ? adminOverdueList.length
@@ -408,6 +442,10 @@ export function AppShell({ variant, children }: AppShellProps) {
         : 0;
   const requestsBadgeCount =
     variant === 'admin' ? adminPendingRequests.length : 0;
+  const fixedBadgeCount =
+    variant === 'user' || variant === 'mediator'
+      ? fixedStoreCountData?.total ?? 0
+      : 0;
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -623,7 +661,9 @@ export function AppShell({ variant, children }: AppShellProps) {
                 ? overdueBadgeCount
                 : item.badgeKey === 'requests'
                   ? requestsBadgeCount
-                  : 0;
+                  : item.badgeKey === 'fixed'
+                    ? fixedBadgeCount
+                    : 0;
             return (
               <motion.div
                 key={item.to}
@@ -856,7 +896,11 @@ export function AppShell({ variant, children }: AppShellProps) {
       <nav className="sv-bottom-bar sv-glass" aria-label="Bottom tab navigation">
         {bottomTabs.map((item) => {
           const badgeCount =
-            item.badgeKey === 'overdue' ? overdueBadgeCount : 0;
+            item.badgeKey === 'overdue'
+              ? overdueBadgeCount
+              : item.badgeKey === 'fixed'
+                ? fixedBadgeCount
+                : 0;
           return (
             <NavLink
               key={item.to}

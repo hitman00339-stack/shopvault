@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { CheckCircle2, Clock, IndianRupee, Layers } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -13,11 +13,13 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  InfiniteScrollSentinel,
   Skeleton,
   Table,
   Toast,
   type TableColumn,
 } from '../../components/ui';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import {
   DEFAULT_PRODUCT_IMAGE,
   withQuotedOrderPricing,
@@ -76,10 +78,29 @@ export function OrdersPage() {
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
-  const { data: orders = [], isLoading: ordersLoading } = useQuery({
-    queryKey: queryKeys.userOrders,
-    queryFn: () => fetchUserOrders({ take: 100 }),
+  const ORDERS_PAGE_SIZE = 100;
+
+  const {
+    data: ordersPages,
+    isLoading: ordersLoading,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: [...queryKeys.userOrders, 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchUserOrders({ take: ORDERS_PAGE_SIZE, skip: pageParam }),
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= ORDERS_PAGE_SIZE
+        ? allPages.reduce((sum, page) => sum + page.length, 0)
+        : undefined,
   });
+
+  const orders = useMemo(
+    () => dedupeById(ordersPages?.pages.flatMap((page) => page) ?? []),
+    [ordersPages],
+  );
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.products,
@@ -178,6 +199,7 @@ export function OrdersPage() {
         queryKeys.userOrders,
         (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
       );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userOrders });
       setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
     } catch (err) {
@@ -766,6 +788,13 @@ export function OrdersPage() {
                 );
               })}
             </div>
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={orders.length}
+              variant="list"
+            />
               </>
             )}
 

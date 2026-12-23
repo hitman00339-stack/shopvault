@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, Clock, IndianRupee, Layers, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -12,11 +12,13 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  InfiniteScrollSentinel,
   Skeleton,
   Table,
   Toast,
   type TableColumn,
 } from '../../components/ui';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 import {
   DEFAULT_PRODUCT_IMAGE,
   type OrderSubmission,
@@ -91,15 +93,31 @@ export function MyOrdersPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
+  const MEDIATOR_ORDERS_PAGE_SIZE = 100;
+
   const {
-    data: orders = [],
+    data: ordersPages,
     isLoading: ordersLoading,
     isError: ordersError,
     refetch: refetchOrders,
-  } = useQuery({
-    queryKey: queryKeys.mediatorOrders,
-    queryFn: () => fetchMediatorOrders({ take: 100 }),
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
+    queryKey: [...queryKeys.mediatorOrders, 'infinite'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      fetchMediatorOrders({ take: MEDIATOR_ORDERS_PAGE_SIZE, skip: pageParam }),
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= MEDIATOR_ORDERS_PAGE_SIZE
+        ? allPages.reduce((sum, page) => sum + page.length, 0)
+        : undefined,
   });
+
+  const orders = useMemo(
+    () => dedupeById(ordersPages?.pages.flatMap((page) => page) ?? []),
+    [ordersPages],
+  );
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.mediatorProducts,
@@ -184,6 +202,7 @@ export function MyOrdersPage() {
         queryKeys.mediatorOrders,
         (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
       );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mediatorOrders });
       setToastTone('success');
       setToast('Refund requested. Funds will return to your saved bank account.');
     } catch (err) {
@@ -682,6 +701,13 @@ export function MyOrdersPage() {
                 );
               })}
             </div>
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={visibleOrders.length}
+              variant="list"
+            />
               </>
             )}
 
@@ -710,6 +736,9 @@ export function MyOrdersPage() {
                 queryKeys.mediatorOrders,
                 (prev = []) => prev.map((o) => (o.id === updated.id ? updated : o)),
               );
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.mediatorOrders,
+              });
               setToastTone('success');
               setToast(msg);
             }}

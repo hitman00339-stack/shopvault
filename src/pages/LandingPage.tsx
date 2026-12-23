@@ -1,19 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, ChevronRight, Lock, Moon, Sun } from 'lucide-react';
+import { ChevronRight, Lock, Moon, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
+import {
+  CatalogSegmentTabs,
+  FixedStoreBanner,
+} from '../components/shop/FixedStoreDiscovery';
 import { BuyNowSheet } from '../components/shop/BuyNowSheet';
 import {
   AuroraMeshBackground,
   MagneticCursor,
   SplitTextReveal,
 } from '../components/motion';
-import { Button, Card, Chip, EmptyState, Logo, Skeleton, Toast } from '../components/ui';
+import {
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  InfiniteScrollSentinel,
+  Logo,
+  Skeleton,
+  Toast,
+} from '../components/ui';
 import type { DealCategory, Product } from '../data/products';
 import { matchesProductCategory } from '../data/categories';
 import { useCategories } from '../hooks/useCategories';
+import { dedupeById } from '../hooks/useInfiniteScroll';
 import { fetchProductsPaginated } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
@@ -35,13 +49,15 @@ const CATEGORY_PILLS: Array<{ id: CategoryTab; label: string }> = [
   { id: 'EMPTY_BOX', label: 'Empty Boxes' },
 ];
 
+const PAGE_SIZE = 24;
+
 export function LandingPage() {
+  const queryClient = useQueryClient();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>('ALL');
   const [selectedProductCategory, setSelectedProductCategory] =
     useState<string>('All');
-  const [limit, setLimit] = useState(24);
   const { categoryPills: productCategories } = useCategories();
   const [buyProduct, setBuyProduct] = useState<Product | null>(null);
   const [buySheetOpen, setBuySheetOpen] = useState(false);
@@ -79,34 +95,51 @@ export function LandingPage() {
 
   const isLoggedIn = Boolean(getAuthToken());
 
-  // Main landing feed strictly serves NORMAL direct-buy deals only
+  // Main landing feed strictly serves NORMAL direct-buy deals only with infinite scroll
   const {
-    data: normalPage,
+    data: normalPages,
     isLoading,
     isError,
     error,
     refetch,
-  } = useQuery({
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
     queryKey: [
       ...queryKeys.products,
       'landing-normal',
       selectedProductCategory,
-      limit,
+      'infinite',
     ],
-    queryFn: () =>
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
       fetchProductsPaginated({
-        page: 1,
-        limit,
+        page: pageParam,
+        limit: PAGE_SIZE,
         catalogType: 'NORMAL',
         category:
           selectedProductCategory === 'All'
             ? undefined
             : selectedProductCategory,
       }),
-    placeholderData: (prev) => prev,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
   });
 
-  const products = normalPage?.items ?? [];
+  const { data: fixedCountData } = useQuery({
+    queryKey: [...queryKeys.products, 'fixed-store-count'],
+    queryFn: () =>
+      fetchProductsPaginated({ page: 1, limit: 1, catalogType: 'FIXED' }),
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const fixedCount = fixedCountData?.total ?? 0;
+
+  const products = useMemo(
+    () => dedupeById(normalPages?.pages.flatMap((p) => p.items) ?? []),
+    [normalPages],
+  );
   const loading = isLoading && products.length === 0;
   const errorMessage =
     error instanceof Error && error.message
@@ -136,6 +169,8 @@ export function LandingPage() {
       return matchesProductCategory(p, selectedProductCategory);
     });
   }, [liveOffers, selectedCategory, selectedProductCategory]);
+
+  const totalLiveCount = normalPages?.pages[0]?.total ?? liveOffers.length;
 
   return (
     <AuroraMeshBackground className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
@@ -201,39 +236,18 @@ export function LandingPage() {
             />
           </div>
           <Chip tone="neutral" className="shrink-0 self-start sm:self-center">
-            {liveOffers.length} Live Drops
+            {totalLiveCount} Live Drops
           </Chip>
         </section>
 
-        {/* Separate Clickable Entry to Fixed Store (Price on Request) */}
-        <Link
-          to="/fixed-store"
-          className="no-underline block"
-          aria-label="Open Fixed Store — Price on Request"
-        >
-          <Card className="p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 border-line hover:bg-canvas transition-colors">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="sv-task-icon sv-task-icon--deals shrink-0">
-                <Lock className="w-4 h-4 text-accent" aria-hidden="true" />
-              </span>
-              <div className="flex flex-col min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="sv-body font-semibold text-ink">
-                    Fixed Store • Price on Request
-                  </span>
-                  <Chip tone="info">Request Price</Chip>
-                </div>
-                <span className="sv-micro text-ink-secondary">
-                  Browse our separate private-quote catalog
-                </span>
-              </div>
-            </div>
-            <span className="inline-flex items-center gap-1 sv-label font-semibold text-accent shrink-0">
-              <span>Explore</span>
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </span>
-          </Card>
-        </Link>
+        <CatalogSegmentTabs
+          activeTab="shop"
+          shopTo="/"
+          fixedTo="/fixed-store"
+          fixedCount={fixedCount}
+        />
+
+        <FixedStoreBanner to="/fixed-store" availableCount={fixedCount} />
 
         <section id="live-offers" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -289,10 +303,7 @@ export function LandingPage() {
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => {
-                      setSelectedProductCategory(cat);
-                      setLimit(24);
-                    }}
+                    onClick={() => setSelectedProductCategory(cat)}
                     aria-pressed={active}
                     className={`sv-category-pill ${
                       active ? 'sv-category-pill--active' : ''
@@ -433,17 +444,14 @@ export function LandingPage() {
             </motion.div>
           )}
 
-          {!loading && normalPage?.hasMore && limit < 100 && (
-            <div className="flex justify-center pt-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
-              >
-                Load More Deals
-              </Button>
-            </div>
+          {!loading && (
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={products.length}
+              variant="grid"
+            />
           )}
         </section>
       </main>
@@ -458,6 +466,7 @@ export function LandingPage() {
           setBuyProduct(null);
         }}
         onSubmitted={(_order, message) => {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.userOrders });
           setToastTone('success');
           setToast(message);
         }}

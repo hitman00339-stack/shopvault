@@ -1,15 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   Lock,
   Moon,
+  Search,
   Sparkles,
   Sun,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { CatalogSegmentTabs } from '../../components/shop/FixedStoreDiscovery';
 import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import {
   AuroraMeshBackground,
@@ -22,6 +24,8 @@ import {
   Card,
   Chip,
   EmptyState,
+  InfiniteScrollSentinel,
+  Input,
   Logo,
   Skeleton,
   Toast,
@@ -34,6 +38,8 @@ import type {
   Product,
 } from '../../data/products';
 import { useCategories } from '../../hooks/useCategories';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
+import { useDebounce } from '../../lib/useDebounce';
 import {
   createPriceRequest,
   fetchMediatorProductsPaginated,
@@ -79,9 +85,11 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
   const viewerRole: 'user' | 'mediator' =
     mode === 'mediator' || session?.role === 'mediator' ? 'mediator' : 'user';
 
+  const PAGE_SIZE = 24;
   const { categoryPills } = useCategories();
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [limit, setLimit] = useState(24);
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [requestingId, setRequestingId] = useState<string | null>(null);
   const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const [quotesDrawerOpen, setQuotesDrawerOpen] = useState(false);
@@ -116,24 +124,28 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
         : 'Back to Home';
 
   const {
-    data: pageData,
+    data: catalogPages,
     isLoading,
     isError,
     error,
     refetch,
-  } = useQuery({
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useInfiniteQuery({
     queryKey: [
       ...(mode === 'mediator'
         ? queryKeys.mediatorProducts
         : queryKeys.products),
       'fixed-store',
       selectedCategory,
-      limit,
+      'infinite',
     ],
-    queryFn: () => {
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => {
       const params = {
-        page: 1,
-        limit,
+        page: pageParam,
+        limit: PAGE_SIZE,
         catalogType: 'FIXED' as const,
         category: selectedCategory === 'All' ? undefined : selectedCategory,
       };
@@ -141,7 +153,8 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
         ? fetchMediatorProductsPaginated(params)
         : fetchProductsPaginated(params);
     },
-    placeholderData: (prev) => prev,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
   });
 
   const { data: myRequests = [] } = useQuery({
@@ -155,14 +168,26 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
     [myRequests],
   );
 
+  const totalFixedItems = catalogPages?.pages[0]?.total ?? 0;
+
+  const allItems = useMemo(
+    () => dedupeById(catalogPages?.pages.flatMap((p) => p.items) ?? []),
+    [catalogPages],
+  );
+
   const items = useMemo(() => {
-    const raw = pageData?.items ?? [];
-    return raw.filter((p) => {
+    const q = debouncedSearch.trim().toLowerCase();
+    return allItems.filter((p) => {
       if (p.status === 'paused') return false;
       if (p.catalogType !== 'FIXED' && p.pricingMode !== 'REQUEST') return false;
-      return matchesProductCategory(p, selectedCategory);
+      if (!matchesProductCategory(p, selectedCategory)) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
+      );
     });
-  }, [pageData, selectedCategory]);
+  }, [allItems, selectedCategory, debouncedSearch]);
 
   const preloadProduct = (product: Product) => {
     if (!isLoggedIn) return;
@@ -248,44 +273,61 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Private Quote</span>
             </Chip>
-            {pageData && (
-              <Chip tone="info">{pageData.total} items</Chip>
+            {catalogPages?.pages[0] && (
+              <Chip tone="info">{totalFixedItems} items</Chip>
             )}
           </div>
           <SplitTextReveal
             as="h1"
-            text="ShopVault Fixed Store"
+            text="Fixed Store — Price on Request"
             className="sv-h1 text-ink m-0"
           />
           <p className="sv-body text-ink-secondary m-0">
-            Price on Request — request a private quote
+            Request private offers — pick &amp; request, admin quotes, buy
           </p>
         </header>
 
-        <div
-          role="group"
-          aria-label="Filter Fixed Store by category"
-          className="sv-filter-strip"
-        >
-          {categoryPills.map((cat) => {
-            const active = selectedCategory === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setSelectedCategory(cat);
-                  setLimit(24);
-                }}
-                className={`sv-category-pill ${
-                  active ? 'sv-category-pill--active' : ''
-                }`.trim()}
-              >
-                <span>{cat}</span>
-              </button>
-            );
-          })}
+        <CatalogSegmentTabs
+          activeTab="fixed"
+          shopTo={backHref}
+          fixedTo={mode === 'public' ? '/fixed-store' : `/${mode}/fixed-store`}
+          fixedCount={totalFixedItems}
+        />
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="w-full sm:w-64 shrink-0">
+            <Input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onClear={() => setSearch('')}
+              placeholder="Search Fixed Store..."
+              aria-label="Search Fixed Store products"
+              leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+            />
+          </div>
+          <div
+            role="group"
+            aria-label="Filter Fixed Store by category"
+            className="sv-filter-strip flex-1 min-w-0"
+          >
+            {categoryPills.map((cat) => {
+              const active = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`sv-category-pill ${
+                    active ? 'sv-category-pill--active' : ''
+                  }`.trim()}
+                >
+                  <span>{cat}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {isLoading && items.length === 0 ? (
@@ -383,18 +425,13 @@ export function FixedStorePage({ mode }: FixedStorePageProps) {
               })}
             </div>
 
-            {pageData?.hasMore && limit < 100 && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
-                >
-                  Load More Fixed Items
-                </Button>
-              </div>
-            )}
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasNextPage)}
+              isFetchingNextPage={isFetchingNextPage}
+              onLoadMore={() => void fetchNextPage()}
+              itemCount={allItems.length}
+              variant="grid"
+            />
           </>
         )}
       </div>

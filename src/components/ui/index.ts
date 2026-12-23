@@ -5,6 +5,10 @@ export { Card, type CardProps } from './Card';
 export { Chip, type ChipProps, type ChipTone } from './Chip';
 export { ConfirmSheet, type ConfirmSheetProps } from './ConfirmSheet';
 export { EmptyState, type EmptyStateAction, type EmptyStateProps } from './EmptyState';
+export {
+  InfiniteScrollSentinel,
+  type InfiniteScrollSentinelProps,
+} from './InfiniteScrollSentinel';
 export { Input, type InputProps, type InputSize } from './Input';
 export { Logo, type LogoProps, type LogoSize } from './Logo';
 export { OtpInput, type OtpInputProps } from './OtpInput';

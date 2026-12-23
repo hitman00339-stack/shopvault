@@ -1,6 +1,10 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import {
   Download,
   Edit3,
@@ -24,6 +28,7 @@ import {
   Chip,
   ConfirmSheet,
   EmptyState,
+  InfiniteScrollSentinel,
   Input,
   Skeleton,
   Table,
@@ -38,12 +43,13 @@ import {
   deleteProduct,
   fetchAdminFixedCatalogPdfData,
   fetchBrands,
-  fetchProducts,
+  fetchProductsPaginated,
   formatINR,
   toggleProductVisibility,
   updateProduct,
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
+import { dedupeById } from '../../hooks/useInfiniteScroll';
 
 const ExportSheet = lazy(() =>
   import('../../components/admin/ExportSheet').then((m) => ({
@@ -98,7 +104,7 @@ export function ProductsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
-  const [limit, setLimit] = useState(24);
+  const PAGE_SIZE = 24;
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('All');
   const [sharingSpecial, setSharingSpecial] = useState(false);
   const [sharingFixed, setSharingFixed] = useState(false);
@@ -123,16 +129,35 @@ export function ProductsPage() {
         ? 'FIXED'
         : undefined;
 
-  const { data: products = [], isLoading: productsLoading } = useQuery({
-    queryKey: queryKeys.adminProducts(catalogFilter, limit),
-    queryFn: () =>
-      fetchProducts({
-        take: limit,
+  const adminProductsInfiniteKey = [
+    ...queryKeys.adminProducts(catalogFilter, PAGE_SIZE),
+    'infinite',
+  ] as const;
+
+  const {
+    data: productsData,
+    isLoading: productsLoading,
+    hasNextPage: hasMoreProducts,
+    isFetchingNextPage: isFetchingNextProducts,
+    fetchNextPage: fetchNextProducts,
+  } = useInfiniteQuery({
+    queryKey: adminProductsInfiniteKey,
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      fetchProductsPaginated({
+        page: pageParam,
+        limit: PAGE_SIZE,
         ...(apiCatalogParam ? { catalogType: apiCatalogParam } : {}),
       }),
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.page + 1 : undefined,
     staleTime: 10 * 60 * 1000,
-    placeholderData: (prev) => prev,
   });
+
+  const products = useMemo(
+    () => dedupeById(productsData?.pages.flatMap((page) => page.items) ?? []),
+    [productsData],
+  );
 
   const prefetchFormDependencies = () => {
     void queryClient.prefetchQuery({
@@ -245,14 +270,28 @@ export function ProductsPage() {
     });
   }, [products, filter, query]);
 
+  const updateInfiniteProductCache = (updater: (items: Product[]) => Product[]) => {
+    queryClient.setQueryData<
+      InfiniteData<{ items: Product[]; total: number; page: number; hasMore: boolean }>
+    >(adminProductsInfiniteKey, (prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        pages: prev.pages.map((page) => ({
+          ...page,
+          items: updater(page.items),
+        })),
+      };
+    });
+  };
+
   const handleToggleVisibility = async (product: Product) => {
     const currentlyVisible = product.isVisible !== false;
     const nextVisible = !currentlyVisible;
     try {
       const updated = await toggleProductVisibility(product.id, nextVisible);
-      queryClient.setQueryData<Product[]>(
-        queryKeys.adminProducts(catalogFilter, limit),
-        (prev = []) => prev.map((p) => (p.id === updated.id ? updated : p)),
+      updateInfiniteProductCache((items) =>
+        items.map((p) => (p.id === updated.id ? updated : p)),
       );
       setToast(
         nextVisible
@@ -278,9 +317,8 @@ export function ProductsPage() {
         ...product,
         status: nextStatus,
       });
-      queryClient.setQueryData<Product[]>(
-        queryKeys.adminProducts(catalogFilter, limit),
-        (prev = []) => prev.map((p) => (p.id === updated.id ? updated : p)),
+      updateInfiniteProductCache((items) =>
+        items.map((p) => (p.id === updated.id ? updated : p)),
       );
       setToast(
         nextStatus === 'paused'
@@ -297,10 +335,7 @@ export function ProductsPage() {
   const handleDelete = async (id: string) => {
     try {
       await deleteProduct(id);
-      queryClient.setQueryData<Product[]>(
-        queryKeys.adminProducts(catalogFilter, limit),
-        (prev = []) => prev.filter((p) => p.id !== id),
-      );
+      updateInfiniteProductCache((items) => items.filter((p) => p.id !== id));
       setToast('Product removed from catalog.');
     } catch (err) {
       setToast(
@@ -605,10 +640,7 @@ export function ProductsPage() {
                   key={cf}
                   interactive
                   active={catalogFilter === cf}
-                  onClick={() => {
-                    setCatalogFilter(cf);
-                    setLimit(24);
-                  }}
+                  onClick={() => setCatalogFilter(cf)}
                 >
                   {cf}
                 </Chip>
@@ -793,17 +825,13 @@ export function ProductsPage() {
                 </Card>
               ))}
             </div>
-            {products.length >= limit && limit < 100 && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setLimit((prev) => Math.min(prev + 24, 100))}
-                >
-                  Load More Products
-                </Button>
-              </div>
-            )}
+            <InfiniteScrollSentinel
+              hasMore={Boolean(hasMoreProducts)}
+              isFetchingNextPage={isFetchingNextProducts}
+              onLoadMore={() => void fetchNextProducts()}
+              itemCount={products.length}
+              variant="list"
+            />
           </>
         )}
       </div>
