@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
-import { getHomeRouteForRole, useAuth } from '../../context/AuthContext';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import {
+  buildLoginRedirectPath,
+  getHomeRouteForRole,
+  useAuth,
+} from '../../context/AuthContext';
 import { Button, EmptyState, Logo } from '../ui';
 
 const ADMIN_ENABLED = true;
@@ -11,6 +15,7 @@ export interface RequireAdminProps {
 
 export function RequireAdmin({ children }: RequireAdminProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, isLoading } = useAuth();
 
   if (isLoading && !user) {
@@ -30,7 +35,12 @@ export function RequireAdmin({ children }: RequireAdminProps) {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return (
+      <Navigate
+        to={buildLoginRedirectPath(location.pathname, location.search)}
+        replace
+      />
+    );
   }
 
   if ((user.role ?? '').trim().toLowerCase() !== 'admin') {

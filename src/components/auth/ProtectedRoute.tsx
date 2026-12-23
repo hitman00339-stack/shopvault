@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
-import { Navigate } from 'react-router-dom';
-import { getHomeRouteForRole, useAuth } from '../../context/AuthContext';
+import { Navigate, useLocation } from 'react-router-dom';
+import {
+  buildLoginRedirectPath,
+  getHomeRouteForRole,
+  useAuth,
+} from '../../context/AuthContext';
 import { Logo } from '../ui';
 
 export interface ProtectedRouteProps {
@@ -12,6 +16,7 @@ export function ProtectedRoute({
   children,
   allowedRoles,
 }: ProtectedRouteProps) {
+  const location = useLocation();
   const { user, isLoading } = useAuth();
 
   if (isLoading && !user) {
@@ -31,7 +36,12 @@ export function ProtectedRoute({
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return (
+      <Navigate
+        to={buildLoginRedirectPath(location.pathname, location.search)}
+        replace
+      />
+    );
   }
 
   if (allowedRoles && allowedRoles.length > 0) {

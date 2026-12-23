@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Link,
+  Navigate,
   useLocation,
   useNavigate,
   useSearchParams,
@@ -19,7 +20,10 @@ import {
   Sun,
 } from 'lucide-react';
 import { Button, Input, Logo, OtpInput } from '../components/ui';
-import { getHomeRouteForRole, useAuth } from '../context/AuthContext';
+import {
+  resolveSafePostLoginRedirect,
+  useAuth,
+} from '../context/AuthContext';
 import { loginWithPassword, sendOtp, verifyOtp } from '../lib/api';
 import {
   SERVER_WAKEUP_MESSAGE,
@@ -40,10 +44,11 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { setUser } = useAuth();
+  const { user, isLoading, setUser } = useAuth();
   const { theme, toggle } = useTheme();
   const shouldReduceMotion = useReducedMotion();
 
+  const redirectParam = searchParams.get('redirect');
   const prefillState = location.state as LoginLocationState | null;
   const initialEmail =
     prefillState?.prefillEmail ?? searchParams.get('email') ?? '';
@@ -104,7 +109,9 @@ export function LoginPage() {
     try {
       const session = await loginWithPassword({ email: trimmed, password });
       setUser(session);
-      navigate(getHomeRouteForRole(session.role), { replace: true });
+      navigate(resolveSafePostLoginRedirect(redirectParam, session.role), {
+        replace: true,
+      });
     } catch (err) {
       applyCaughtError(err, 'Invalid email or password.');
     } finally {
@@ -161,7 +168,9 @@ export function LoginPage() {
     try {
       const session = await verifyOtp({ email: trimmed, otp });
       setUser(session);
-      navigate(getHomeRouteForRole(session.role), { replace: true });
+      navigate(resolveSafePostLoginRedirect(redirectParam, session.role), {
+        replace: true,
+      });
     } catch (err) {
       applyCaughtError(err, 'Invalid or expired OTP code.');
     } finally {
@@ -190,6 +199,15 @@ export function LoginPage() {
         animate: { opacity: 1, y: 0 },
         exit: { opacity: 0, y: -6 },
       };
+
+  if (!isLoading && user) {
+    return (
+      <Navigate
+        to={resolveSafePostLoginRedirect(redirectParam, user.role)}
+        replace
+      />
+    );
+  }
 
   return (
     <div className="sv-auth-split">

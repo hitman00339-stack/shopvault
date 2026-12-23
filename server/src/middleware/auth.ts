@@ -17,12 +17,19 @@ function getJwtSecret(): string {
   return process.env.JWT_SECRET || 'shapvault-super-secret-key';
 }
 
+function getJwtExpiresIn(): jwt.SignOptions['expiresIn'] {
+  const configured = process.env.JWT_EXPIRES_IN?.trim();
+  return (configured || '30d') as jwt.SignOptions['expiresIn'];
+}
+
 export function signToken(payload: AuthPayload): string {
   const normalizedPayload: AuthPayload = {
     ...payload,
     role: payload.role.toLowerCase() as 'user' | 'mediator' | 'admin',
   };
-  return jwt.sign(normalizedPayload, getJwtSecret(), { expiresIn: '7d' });
+  return jwt.sign(normalizedPayload, getJwtSecret(), {
+    expiresIn: getJwtExpiresIn(),
+  });
 }
 
 export function signSignupVerificationToken(email: string): string {

@@ -1,9 +1,9 @@
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
-const TOKEN_KEY = 'sv_auth_token';
+export const TOKEN_KEY = 'sv_auth_token';
 export const USER_KEY = 'sv_auth_user';
-const LEGACY_USER_KEY = 'sv_auth_session';
+export const AUTH_EXPIRED_EVENT = 'sv-auth-expired';
 
 export function getAuthToken(): string | null {
   try {
@@ -29,14 +29,74 @@ export function clearAuthToken(): void {
   }
 }
 
+export function getStoredUser<T>(): T | null {
+  try {
+    const raw = window.localStorage.getItem(USER_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredUser<T>(user: T): void {
+  try {
+    window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function saveStoredSession<T>(token: string, user: T): void {
+  setAuthToken(token);
+  setStoredUser(user);
+}
+
 export function clearStoredAuthStorage(): void {
   clearAuthToken();
   try {
     window.localStorage.removeItem(USER_KEY);
-    window.localStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // Ignore storage errors
   }
+}
+
+function isProtectedAppPath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/user') ||
+    pathname.startsWith('/mediator') ||
+    pathname.startsWith('/admin')
+  );
+}
+
+function handleProtectedAuthFailure(): void {
+  clearStoredAuthStorage();
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+  const { pathname, search } = window.location;
+  if (isProtectedAppPath(pathname)) {
+    const redirectTarget = encodeURIComponent(`${pathname}${search}`);
+    window.location.replace(`/login?redirect=${redirectTarget}`);
+  }
+}
+
+function shouldClearSessionForResponse(
+  path: string,
+  status: number,
+  message: string,
+): boolean {
+  if (status === 401) return true;
+  if (status !== 403) return false;
+  if (path.startsWith('/api/auth/me')) return true;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('account not verified') ||
+    lower.includes('authentication required') ||
+    lower.includes('authentication token') ||
+    lower.includes('invalid or expired') ||
+    lower.includes('account disabled') ||
+    lower.includes('account suspended')
+  );
 }
 
 export function resolveAssetUrl(url: string): string {
@@ -148,6 +208,11 @@ export async function apiClient<T>(
       : await response.text();
 
     if (!response.ok) {
+      const message =
+        typeof payload === 'object' && payload !== null && 'error' in payload
+          ? String((payload as { error: unknown }).error)
+          : `Request failed with status ${response.status}`;
+
       const isPublicAuthAttempt =
         path.startsWith('/api/auth/login') ||
         path.startsWith('/api/auth/signup') ||
@@ -158,15 +223,11 @@ export async function apiClient<T>(
       if (
         token &&
         !isPublicAuthAttempt &&
-        (response.status === 401 || response.status === 403)
+        shouldClearSessionForResponse(path, response.status, message)
       ) {
-        clearStoredAuthStorage();
+        handleProtectedAuthFailure();
       }
 
-      const message =
-        typeof payload === 'object' && payload !== null && 'error' in payload
-          ? String((payload as { error: unknown }).error)
-          : `Request failed with status ${response.status}`;
       throw new ApiHttpError(response.status, message);
     }
 

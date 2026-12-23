@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { buildLoginRedirectPath, useAuth } from '../../context/AuthContext';
 import { Button, EmptyState, Logo } from '../ui';
 
 export interface RequireMediatorProps {
@@ -10,6 +10,7 @@ export interface RequireMediatorProps {
 
 export function RequireMediator({ children }: RequireMediatorProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, isLoading, refreshUser, logout } = useAuth();
 
   const isMediator = (user?.role ?? '').trim().toUpperCase() === 'MEDIATOR';
@@ -18,22 +19,17 @@ export function RequireMediator({ children }: RequireMediatorProps) {
   const isRejected = mediatorStatus === 'REJECTED';
 
   useEffect(() => {
-    if (!isLoading && !isApproved) {
+    if (!isLoading && user && !isApproved) {
       void refreshUser(false);
     }
-  }, [isLoading, isApproved, refreshUser]);
+  }, [isLoading, user, isApproved, refreshUser]);
 
   const handleRefreshSession = () => {
     logout();
-    try {
-      window.localStorage.clear();
-    } catch {
-      // Ignore storage access restrictions
-    }
     navigate('/login', { replace: true });
   };
 
-  if (isLoading && !isApproved) {
+  if (isLoading && !user) {
     return (
       <div
         className="min-h-dvh bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6"
@@ -46,6 +42,15 @@ export function RequireMediator({ children }: RequireMediatorProps) {
           Checking mediator approval status...
         </span>
       </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <Navigate
+        to={buildLoginRedirectPath(location.pathname, location.search)}
+        replace
+      />
     );
   }
 

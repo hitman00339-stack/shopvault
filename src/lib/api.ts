@@ -16,11 +16,13 @@ import type {
 } from '../data/products';
 import {
   apiClient,
+  ApiHttpError,
   clearStoredAuthStorage,
   getAuthToken,
+  getStoredUser,
   resolveAssetUrl,
-  setAuthToken,
-  USER_KEY,
+  saveStoredSession,
+  setStoredUser,
 } from './apiClient';
 
 import { formatINR } from './utils';
@@ -55,7 +57,6 @@ interface AuthResponse {
   user: AuthSession;
 }
 
-const LEGACY_USER_KEY = 'sv_auth_session';
 const SAVED_KEY = 'sv_saved_products';
 const RECENT_KEY = 'sv_recent_products';
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
@@ -217,31 +218,15 @@ export function discountPercent(actual: number, offer: number): number {
 }
 
 export function loadSession(): AuthSession | null {
-  try {
-    const raw = window.localStorage.getItem(USER_KEY);
-    if (raw) {
-      return JSON.parse(raw) as AuthSession;
-    }
-    const legacyRaw = window.localStorage.getItem(LEGACY_USER_KEY);
-    if (legacyRaw) {
-      const parsed = JSON.parse(legacyRaw) as AuthSession;
-      window.localStorage.setItem(USER_KEY, JSON.stringify(parsed));
-      window.localStorage.removeItem(LEGACY_USER_KEY);
-      return parsed;
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return null;
+  return getStoredUser<AuthSession>();
 }
 
-export function saveSession(session: AuthSession): void {
-  try {
-    window.localStorage.setItem(USER_KEY, JSON.stringify(session));
-    window.localStorage.removeItem(LEGACY_USER_KEY);
-  } catch {
-    // Ignore storage quota errors
-  }
+export function saveSession(token: string, session: AuthSession): void {
+  saveStoredSession(token, session);
+}
+
+export function updateStoredUser(session: AuthSession): void {
+  setStoredUser(session);
 }
 
 export function clearSession(): void {
@@ -280,8 +265,7 @@ export async function loginUser(input: {
       password: input.password,
     }),
   });
-  setAuthToken(data.token);
-  saveSession(data.user);
+  saveSession(data.token, data.user);
   return data.user;
 }
 
@@ -296,8 +280,7 @@ export async function loginWithPassword(input: {
       password: input.password,
     }),
   });
-  setAuthToken(data.token);
-  saveSession(data.user);
+  saveSession(data.token, data.user);
   return data.user;
 }
 
@@ -324,8 +307,7 @@ export async function signupUser(input: {
         : {}),
     }),
   });
-  setAuthToken(data.token);
-  saveSession(data.user);
+  saveSession(data.token, data.user);
   return data.user;
 }
 
@@ -391,8 +373,7 @@ export async function verifyOtp(input: {
     if (!data.token) {
       throw new Error('Account signup incomplete. Please complete registration first.');
     }
-    setAuthToken(data.token);
-    saveSession(data.user);
+    saveSession(data.token, data.user);
   }
   return data.user;
 }
@@ -408,18 +389,27 @@ export async function setAccountPassword(input: {
       password: input.password,
     }),
   });
-  setAuthToken(data.token);
-  saveSession(data.user);
+  saveSession(data.token, data.user);
   return data.user;
 }
 
 export async function fetchCurrentUser(): Promise<AuthSession | null> {
-  if (!getAuthToken()) return null;
+  const token = getAuthToken();
+  if (!token) return null;
   try {
-    const data = await apiClient<{ user: AuthSession }>('/api/auth/me');
-    saveSession(data.user);
+    const data = await apiClient<{ token?: string; user: AuthSession }>(
+      '/api/auth/me',
+      { timeout: 15000 },
+    );
+    saveSession(data.token || token, data.user);
     return data.user;
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof ApiHttpError &&
+      (err.status === 401 || err.status === 403)
+    ) {
+      return null;
+    }
     return loadSession();
   }
 }
@@ -435,7 +425,7 @@ export async function updateBankDetails(input: {
     method: 'PUT',
     body: JSON.stringify(input),
   });
-  saveSession(data.user);
+  updateStoredUser(data.user);
   return data.user;
 }
 
@@ -447,7 +437,7 @@ export async function applyToBecomeMediator(): Promise<{
     '/api/users/apply-mediator',
     { method: 'POST' },
   );
-  saveSession(data.user);
+  updateStoredUser(data.user);
   return data;
 }
 
