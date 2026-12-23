@@ -62,6 +62,16 @@ const FixedStorePage = lazy(() =>
     default: m.FixedStorePage,
   })),
 );
+const VineReceiverPage = lazy(() =>
+  import('./pages/vine/VineReceiverPage').then((m) => ({
+    default: m.VineReceiverPage,
+  })),
+);
+const VineAdminPage = lazy(() =>
+  import('./pages/vine/VineAdminPage').then((m) => ({
+    default: m.VineAdminPage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -130,6 +140,22 @@ export function App() {
             element={
               <Suspense fallback={<RouteSkeletonFallback />}>
                 <FixedStorePage mode="public" />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/vine-scan-receiver"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <VineReceiverPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/vine-admin"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <VineAdminPage />
               </Suspense>
             }
           />

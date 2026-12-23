@@ -1,0 +1,1552 @@
+import crypto from 'crypto';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { prisma } from '../prisma';
+
+const router = Router();
+
+// ---------------------------------------------------------------------
+// Security & Constant-Time PIN / Secret Verification
+// ---------------------------------------------------------------------
+
+function safeEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length || b.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getHeaderString(req: Request, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  if (Array.isArray(val)) return (val[0] ?? '').trim();
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function requireVineSecret(
+  envKey: 'VINE_INBOUND_SECRET' | 'VINE_RECEIVER_PIN' | 'VINE_ADMIN_PIN',
+  headerName: string,
+  label: string,
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const expected = (process.env[envKey] ?? '').trim();
+    if (!expected) {
+      res.status(503).json({
+        error: `${label} is not configured on the server (${envKey}).`,
+      });
+      return;
+    }
+    const provided = getHeaderString(req, headerName);
+    if (!provided || !safeEquals(provided, expected)) {
+      res.status(401).json({ error: `Invalid ${label}.` });
+      return;
+    }
+    next();
+  };
+}
+
+const requireInboundSecret = requireVineSecret(
+  'VINE_INBOUND_SECRET',
+  'x-vine-secret',
+  'Vine inbound secret',
+);
+const requireReceiverPin = requireVineSecret(
+  'VINE_RECEIVER_PIN',
+  'x-vine-receiver-pin',
+  'Receiver PIN',
+);
+const requireAdminPin = requireVineSecret(
+  'VINE_ADMIN_PIN',
+  'x-vine-admin-pin',
+  'Admin PIN',
+);
+
+// ---------------------------------------------------------------------
+// In-Memory LRU Dedupe for QR/Barcode Scan Endpoint (3s TTL, max 500)
+// ---------------------------------------------------------------------
+
+const SCAN_DEDUPE_TTL_MS = 3000;
+const SCAN_DEDUPE_MAX = 500;
+const scanCache = new Map<string, { ts: number; result: unknown }>();
+
+function getScanCache(key: string): unknown | undefined {
+  const hit = scanCache.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.ts > SCAN_DEDUPE_TTL_MS) {
+    scanCache.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order (LRU)
+  scanCache.delete(key);
+  scanCache.set(key, hit);
+  return hit.result;
+}
+
+function setScanCache(key: string, result: unknown): void {
+  if (scanCache.has(key)) scanCache.delete(key);
+  scanCache.set(key, { ts: Date.now(), result });
+  if (scanCache.size > SCAN_DEDUPE_MAX) {
+    const oldestKey = scanCache.keys().next().value;
+    if (oldestKey !== undefined) scanCache.delete(oldestKey);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Helpers: Select, Serialization, Pagination
+// ---------------------------------------------------------------------
+
+const VINE_EXPECTED_SELECT = {
+  id: true,
+  memberCode: true,
+  orderNumber: true,
+  productTitle: true,
+  productImageUrl: true,
+  expectedDate: true,
+  recipient: true,
+  shipmentId: true,
+  trackingId: true,
+  amwb: true,
+  status: true,
+  receivedAt: true,
+  handedOverAt: true,
+  publishedProductId: true,
+  publishedAt: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+const VINE_LOG_SELECT = {
+  id: true,
+  expectedId: true,
+  orderNumber: true,
+  memberCode: true,
+  productTitle: true,
+  productImageUrl: true,
+  receivedBy: true,
+  receivedAt: true,
+  isUnknown: true,
+  scanCode: true,
+  notes: true,
+} as const;
+
+function serializeExpected(row: {
+  id: string;
+  memberCode: string;
+  orderNumber: string;
+  productTitle: string;
+  productImageUrl: string | null;
+  expectedDate: string | null;
+  recipient: string | null;
+  shipmentId: string | null;
+  trackingId: string | null;
+  amwb: string | null;
+  status: string;
+  receivedAt: Date | null;
+  handedOverAt: Date | null;
+  publishedProductId: string | null;
+  publishedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  const digits = row.orderNumber.replace(/\D/g, '');
+  return {
+    id: row.id,
+    memberCode: row.memberCode,
+    orderNumber: row.orderNumber,
+    last4: digits.slice(-4),
+    productTitle: row.productTitle,
+    productImageUrl: row.productImageUrl,
+    expectedDate: row.expectedDate,
+    recipient: row.recipient,
+    shipmentId: row.shipmentId,
+    trackingId: row.trackingId,
+    amwb: row.amwb,
+    status: row.status,
+    receivedAt: row.receivedAt?.toISOString() ?? null,
+    handedOverAt: row.handedOverAt?.toISOString() ?? null,
+    publishedProductId: row.publishedProductId,
+    publishedAt: row.publishedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function parsePagination(query: Request['query']): {
+  limit: number;
+  skip: number;
+} {
+  const rawLimit = Number(query.limit);
+  const rawSkip = Number(query.skip);
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(200, Math.floor(rawLimit))
+      : 50;
+  const skip =
+    Number.isFinite(rawSkip) && rawSkip >= 0 ? Math.floor(rawSkip) : 0;
+  return { limit, skip };
+}
+
+function normalizeMemberCode(input: unknown): 'A' | 'B' | 'C' | null {
+  if (typeof input !== 'string') return null;
+  const clean = input.trim().toUpperCase();
+  if (clean === 'A' || clean === 'B' || clean === 'C') return clean;
+  return null;
+}
+
+// ---------------------------------------------------------------------
+// Inbound Email Parser (capped HTML <= 200KB, safe Amazon track fetch)
+// ---------------------------------------------------------------------
+
+const MAX_EMAIL_HTML_BYTES = 200 * 1024;
+const TRACK_FETCH_TIMEOUT_MS = 6000;
+const TRACK_FETCH_MAX_BYTES = 150 * 1024;
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = parseInt(num, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|tr|li|h[1-6]|td)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .replace(/[ \t\r]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n')
+    .trim();
+}
+
+function resolveMemberFromToField(toField: unknown): 'A' | 'B' | 'C' | null {
+  const raw = Array.isArray(toField)
+    ? toField.map(String).join(', ')
+    : typeof toField === 'string'
+      ? toField
+      : '';
+  const match = raw.toLowerCase().match(/\bvine-([abc])(?:\+[^@\s>]+)?@/);
+  if (!match) return null;
+  const code = match[1].toUpperCase();
+  return code === 'A' || code === 'B' || code === 'C' ? code : null;
+}
+
+function extractOrderNumber(text: string, html: string): string | null {
+  const fromText = text.match(/\b(\d{3}-\d{7}-\d{7})\b/);
+  if (fromText) return fromText[1];
+  const fromHtml = html.match(/\b(\d{3}-\d{7}-\d{7})\b/);
+  return fromHtml ? fromHtml[1] : null;
+}
+
+const GENERIC_TITLE_PATTERNS = [
+  /^track\s+(package|parcel|your\s+package|shipment)$/i,
+  /^(view|manage)\s+(or\s+manage\s+)?(your\s+)?order/i,
+  /^buy\s+it\s+again$/i,
+  /^amazon(\.in|\.com)?$/i,
+  /^shipped$/i,
+  /^dispatched$/i,
+  /^order\s+details$/i,
+  /^shop\s+now$/i,
+  /^learn\s+more$/i,
+  /^see\s+details$/i,
+  /^return\s+or\s+replace/i,
+  /^cancel\s+item/i,
+  /^get\s+product\s+support/i,
+  /^write\s+a\s+product\s+review/i,
+  /^click\s+here/i,
+];
+
+function isValidProductTitleCandidate(title: string): boolean {
+  const clean = title.replace(/\s+/g, ' ').trim();
+  if (clean.length < 4 || clean.length > 500) return false;
+  if (/^https?:\/\//i.test(clean)) return false;
+  if (/\d{3}-\d{7}-\d{7}/.test(clean)) return false;
+  return !GENERIC_TITLE_PATTERNS.some((re) => re.test(clean));
+}
+
+function extractProductTitles(
+  subject: string,
+  text: string,
+  html: string,
+): string {
+  const titles: string[] = [];
+  const addTitle = (raw: string) => {
+    const clean = decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .replace(/^["'\u201C\u201D]+|["'\u201C\u201D]+$/g, '')
+      .trim();
+    if (!isValidProductTitleCandidate(clean)) return;
+    const key = clean.toLowerCase();
+    // Deduplicate exact or prefix/substring overlaps (e.g. image alt + full title anchor)
+    for (let i = 0; i < titles.length; i++) {
+      const existingLower = titles[i].toLowerCase();
+      if (existingLower === key || existingLower.includes(key)) return;
+      if (key.includes(existingLower)) {
+        titles[i] = clean;
+        return;
+      }
+    }
+    titles.push(clean);
+  };
+
+  // 1a. Visible text anchors pointing to Amazon product pages (/dp/ or /gp/product/)
+  const productAnchorRe =
+    /<a[^>]+href=["'][^"']*(?:\/dp\/|\/gp\/product\/)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const anchorAlts: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = productAnchorRe.exec(html)) !== null) {
+    const inner = m[1];
+    const textPart = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (isValidProductTitleCandidate(textPart)) {
+      addTitle(textPart);
+    } else {
+      const altMatch = inner.match(/\balt=["']([^"']{6,})["']/i);
+      if (altMatch) anchorAlts.push(altMatch[1]);
+    }
+  }
+  if (titles.length === 0) {
+    for (const alt of anchorAlts) addTitle(alt);
+  }
+
+  // 2. Product image alt attributes on Amazon image CDN (if anchors gave nothing)
+  if (titles.length === 0) {
+    const imgAltRe =
+      /<img[^>]+src=["'][^"']*(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|images-eu\.ssl-images-amazon\.com)[^"']*["'][^>]*>/gi;
+    while ((m = imgAltRe.exec(html)) !== null) {
+      const tag = m[0];
+      if (/(logo|sprite|pixel|spacer|badge|icon|prime)/i.test(tag)) continue;
+      const altMatch = tag.match(/\balt=["']([^"']{6,})["']/i);
+      if (altMatch) addTitle(altMatch[1]);
+    }
+  }
+
+  // 3. Subject fallback after "Shipped:" / "Dispatched:" / "Out for delivery:"
+  if (titles.length === 0 && subject.trim()) {
+    const cleanedSubject = subject.trim();
+    const afterColon = cleanedSubject.match(
+      /(?:shipped|dispatched|out for delivery|arriving|delivered)\s*[:\-–]\s*(.+)$/i,
+    );
+    if (afterColon && isValidProductTitleCandidate(afterColon[1])) {
+      addTitle(afterColon[1].replace(/\s+and\s+\d+\s+more\s+item(?:s)?\.?$/i, '').trim());
+    } else {
+      const orderOf = cleanedSubject.match(
+        /your\s+amazon(?:\.in|\.com)?\s+order\s+of\s+(.+)$/i,
+      );
+      if (orderOf) {
+        addTitle(
+          orderOf[1]
+            .replace(/\s+(?:has\s+been\s+dispatched|has\s+shipped|is\s+out\s+for\s+delivery).*$/i, '')
+            .trim(),
+        );
+      } else {
+        addTitle(cleanedSubject);
+      }
+    }
+  }
+
+  // 4. Plain-text fallback near "Shipped" / "Qty"
+  if (titles.length === 0 && text.trim()) {
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 6 && l.length <= 240);
+    const qtyIdx = lines.findIndex((l) => /\bqty\s*[:\-]?\s*\d+/i.test(l));
+    if (qtyIdx > 0 && isValidProductTitleCandidate(lines[qtyIdx - 1])) {
+      addTitle(lines[qtyIdx - 1]);
+    }
+  }
+
+  return titles.length > 0 ? titles.join(' + ') : 'Amazon Vine Parcel';
+}
+
+const AMAZON_CDN_HOSTS = [
+  'm.media-amazon.com',
+  'images-na.ssl-images-amazon.com',
+  'images-eu.ssl-images-amazon.com',
+  'images-fe.ssl-images-amazon.com',
+];
+
+const EXCLUDED_IMG_PATTERNS =
+  /(logo|sprite|pixel|spacer|1x1|transparent|nav-|header|footer|social|facebook|twitter|instagram|youtube|smiley|smile|prime[-_]?logo|badge|button|arrow|icon|rating|star|banner|qr[-_]?code|barcode)/i;
+
+function upgradeAmazonImageSize(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return rawUrl;
+    const upgradedPath = parsed.pathname.replace(
+      /\._(?:SL\d+|SX\d+|SY\d+|SS\d+|UL\d+|SR\d+,\d+|AC_US\d+|AC_SR\d+,\d+|AC_UL\d+|AC_SX\d+|AC_SY\d+|CR\d+,\d+,\d+,\d+)_/gi,
+      '._SL1500_',
+    );
+    // Avoid doubling ._SL1500_._SL1500_
+    parsed.pathname = upgradedPath.replace(/(\._SL1500_)+/gi, '._SL1500_');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function extractFirstProductImageUrl(
+  html: string,
+  productTitle: string,
+): string | null {
+  if (!html) return null;
+
+  const titleTokens = productTitle
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 4)
+    .slice(0, 8);
+
+  const imgRe = /<img\b[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  let bestUrl: string | null = null;
+  let bestScore = -1;
+
+  while ((match = imgRe.exec(html)) !== null) {
+    const tag = match[0];
+    const index = match.index;
+    const srcMatch =
+      tag.match(/\bsrc=["']([^"']+)["']/i) ??
+      tag.match(/\bdata-src=["']([^"']+)["']/i);
+    if (!srcMatch) continue;
+
+    const url = decodeHtmlEntities(srcMatch[1]).trim();
+    if (!url || /^data:/i.test(url) || !/^https?:\/\//i.test(url)) continue;
+
+    let hostname = '';
+    try {
+      hostname = new URL(url).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+
+    const isAmazonCdn = AMAZON_CDN_HOSTS.some(
+      (host) => hostname === host || hostname.endsWith(`.${host}`),
+    );
+    if (!isAmazonCdn) continue;
+    if (EXCLUDED_IMG_PATTERNS.test(url)) continue;
+
+    const altMatch = tag.match(/\balt=["']([^"']*)["']/i);
+    const alt = altMatch ? decodeHtmlEntities(altMatch[1]).trim() : '';
+    if (alt && EXCLUDED_IMG_PATTERNS.test(alt)) continue;
+
+    // Exclude tiny tracking pixels via explicit width/height attributes
+    const widthMatch = tag.match(/\bwidth=["']?(\d+)/i);
+    const heightMatch = tag.match(/\bheight=["']?(\d+)/i);
+    if (
+      (widthMatch && Number(widthMatch[1]) <= 24) ||
+      (heightMatch && Number(heightMatch[1]) <= 24)
+    ) {
+      continue;
+    }
+
+    let score = 1;
+    if (/\/images\/I\//i.test(url)) score += 6;
+    if (/\/images\/P\//i.test(url)) score += 4;
+    if (alt && titleTokens.length > 0) {
+      const altLower = alt.toLowerCase();
+      if (titleTokens.some((tok) => altLower.includes(tok))) score += 5;
+    }
+    const windowStart = Math.max(0, index - 350);
+    const windowEnd = Math.min(html.length, index + tag.length + 350);
+    const nearby = html.slice(windowStart, windowEnd);
+    if (/\/dp\/|\/gp\/product\//i.test(nearby)) score += 4;
+    if (titleTokens.length > 0) {
+      const nearbyLower = nearby.toLowerCase();
+      if (titleTokens.some((tok) => nearbyLower.includes(tok))) score += 3;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = upgradeAmazonImageSize(url);
+    }
+  }
+
+  return bestUrl;
+}
+
+function extractExpectedDate(text: string): string | null {
+  const patterns = [
+    /(?:expected\s+by|arriving(?:\s+on|\s+by)?|delivery\s+estimate\s*:?)\s*([A-Za-z0-9, \-\/]{4,48})/i,
+    /(?:estimated\s+delivery\s*:?)\s*([A-Za-z0-9, \-\/]{4,48})/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) {
+      const cleaned = m[1].split(/\n|\.|Track|Order/i)[0].trim();
+      if (cleaned.length >= 3 && cleaned.length <= 48) return cleaned;
+    }
+  }
+  return null;
+}
+
+function extractRecipient(text: string): string | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Look after "shipped to" / "delivering to" / "shipping address"
+  const labelIdx = lines.findIndex((l) =>
+    /(?:was sent to|shipped to|delivering to|shipping address)/i.test(l),
+  );
+  if (labelIdx >= 0) {
+    const snippet = lines.slice(labelIdx + 1, labelIdx + 4).join(', ');
+    if (snippet.length >= 4) return snippet.slice(0, 180);
+  }
+
+  // Fallback: line with 6-digit Indian PIN code + surrounding line
+  const pinIdx = lines.findIndex((l) => /\b[1-9]\d{5}\b/.test(l));
+  if (pinIdx >= 0) {
+    const start = Math.max(0, pinIdx - 1);
+    return lines.slice(start, pinIdx + 1).join(', ').slice(0, 180);
+  }
+
+  return null;
+}
+
+interface HiddenIds {
+  shipmentId: string | null;
+  trackingId: string | null;
+  amwb: string | null;
+  trackUrl: string | null;
+}
+
+function isAllowedAmazonTrackUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'amazon.in' ||
+      host.endsWith('.amazon.in') ||
+      host === 'amazon.com' ||
+      host.endsWith('.amazon.com') ||
+      host === 'amzn.in' ||
+      host.endsWith('.amzn.in')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractIdsFromTextBlob(
+  blob: string,
+  orderNumber: string | null,
+): Omit<HiddenIds, 'trackUrl'> {
+  let shipmentId: string | null = null;
+  let trackingId: string | null = null;
+  let amwb: string | null = null;
+
+  const tbaMatch = blob.match(/\b(TBA\d{8,})\b/i);
+  if (tbaMatch) trackingId = tbaMatch[1].toUpperCase();
+
+  if (!trackingId) {
+    const upsMatch = blob.match(/\b(1Z[A-Z0-9]{16})\b/i);
+    if (upsMatch) trackingId = upsMatch[1].toUpperCase();
+  }
+
+  const queryParamPatterns: Array<{
+    key: 'shipmentId' | 'trackingId' | 'amwb';
+    re: RegExp;
+  }> = [
+    { key: 'shipmentId', re: /[?&#"](?:shipmentId|shipment_id|packageId)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
+    { key: 'trackingId', re: /[?&#"](?:trackingId|tracking_id|trackingNumber)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
+    { key: 'amwb', re: /[?&#"](?:amwb|awb|waybill)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,24})/i },
+  ];
+
+  for (const p of queryParamPatterns) {
+    const m = blob.match(p.re);
+    if (!m) continue;
+    if (p.key === 'shipmentId' && !shipmentId) shipmentId = m[1];
+    if (p.key === 'trackingId' && !trackingId) trackingId = m[1];
+    if (p.key === 'amwb' && !amwb) amwb = m[1];
+  }
+
+  const labeledAmwb = blob.match(
+    /(?:amwb|awb|waybill)\s*(?:no\.?|number|#|:|\-)?\s*([0-9]{10,14})/i,
+  );
+  if (labeledAmwb && !amwb) amwb = labeledAmwb[1];
+
+  if (!amwb) {
+    const orderDigits = orderNumber ? orderNumber.replace(/\D/g, '') : '';
+    const twelveDigitMatches = blob.match(/\b(\d{12})\b/g) ?? [];
+    for (const candidate of twelveDigitMatches) {
+      if (orderDigits && orderDigits.includes(candidate)) continue;
+      // Ignore obvious timestamps like 20261223xxxx
+      if (/^20\d{2}[01]\d[0-3]\d/.test(candidate)) continue;
+      amwb = candidate;
+      break;
+    }
+  }
+
+  return { shipmentId, trackingId, amwb };
+}
+
+function extractHiddenIdentifiers(
+  text: string,
+  html: string,
+  orderNumber: string | null,
+): HiddenIds {
+  const combined = `${text}\n${html}`;
+  const base = extractIdsFromTextBlob(combined, orderNumber);
+
+  // Locate Amazon Track parcel / package URL for optional safe enrichment
+  let trackUrl: string | null = null;
+  const anchorRe = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(html)) !== null) {
+    const href = decodeHtmlEntities(m[1]).trim();
+    const label = stripTags(m[2]).toLowerCase();
+    const looksLikeTrack =
+      label.includes('track parcel') ||
+      label.includes('track package') ||
+      label.includes('track shipment') ||
+      /track[-_]?package|ship-track|progress-tracker/i.test(href);
+    if (!looksLikeTrack) continue;
+
+    // Also pull query params from the decoded href directly
+    if (isAllowedAmazonTrackUrl(href)) {
+      const fromHref = extractIdsFromTextBlob(href, orderNumber);
+      if (!base.shipmentId && fromHref.shipmentId) base.shipmentId = fromHref.shipmentId;
+      if (!base.trackingId && fromHref.trackingId) base.trackingId = fromHref.trackingId;
+      if (!base.amwb && fromHref.amwb) base.amwb = fromHref.amwb;
+      if (!trackUrl) trackUrl = href;
+    }
+  }
+
+  return { ...base, trackUrl };
+}
+
+async function safelyEnrichFromTrackUrl(
+  trackUrl: string,
+  orderNumber: string | null,
+): Promise<Omit<HiddenIds, 'trackUrl'>> {
+  if (!isAllowedAmazonTrackUrl(trackUrl)) {
+    return { shipmentId: null, trackingId: null, amwb: null };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TRACK_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(trackUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+      },
+    });
+    if (!res.ok) {
+      return { shipmentId: null, trackingId: null, amwb: null };
+    }
+    // Check final URL too (redirects often carry trackingId / shipmentId)
+    const finalUrlIds = extractIdsFromTextBlob(res.url || '', orderNumber);
+    const reader = res.body?.getReader();
+    let bodyText = '';
+    if (reader) {
+      const decoder = new TextDecoder('utf-8');
+      let totalBytes = 0;
+      while (totalBytes < TRACK_FETCH_MAX_BYTES) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        totalBytes += chunk.value.byteLength;
+        bodyText += decoder.decode(chunk.value, { stream: true });
+      }
+      await reader.cancel().catch(() => {});
+    } else {
+      bodyText = (await res.text()).slice(0, TRACK_FETCH_MAX_BYTES);
+    }
+    const bodyIds = extractIdsFromTextBlob(bodyText, orderNumber);
+    return {
+      shipmentId: finalUrlIds.shipmentId || bodyIds.shipmentId,
+      trackingId: finalUrlIds.trackingId || bodyIds.trackingId,
+      amwb: finalUrlIds.amwb || bodyIds.amwb,
+    };
+  } catch {
+    return { shipmentId: null, trackingId: null, amwb: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------
+// QR / Barcode Token Normalization & Multi-Field Matching
+// ---------------------------------------------------------------------
+
+function extractScanTokens(rawCode: string): {
+  normalized: string;
+  orderNumber: string | null;
+  last4Digits: string[];
+  tokens: string[];
+} {
+  let decoded = rawCode.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw value if percent-encoding is malformed
+  }
+
+  const normalized = decoded.replace(/\s+/g, ' ').trim();
+  const compact = decoded.replace(/\s+/g, '');
+  const orderMatch = normalized.match(/\b(\d{3}-\d{7}-\d{7})\b/);
+  const tokenSet = new Set<string>();
+
+  const addTok = (val: unknown) => {
+    if (typeof val !== 'string' && typeof val !== 'number') return;
+    const s = String(val).trim();
+    if (s.length >= 4 && s.length <= 80) tokenSet.add(s);
+    const digitsOnly = s.replace(/\D/g, '');
+    if (digitsOnly.length >= 4 && digitsOnly.length <= 24) {
+      tokenSet.add(digitsOnly);
+    }
+  };
+
+  addTok(normalized);
+  addTok(compact);
+
+  // JSON QR payloads
+  if (normalized.startsWith('{') && normalized.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(normalized) as Record<string, unknown>;
+      for (const value of Object.values(parsed)) {
+        addTok(value);
+      }
+    } catch {
+      // Ignore invalid JSON
+    }
+  }
+
+  // URL query parameters
+  if (/^https?:\/\//i.test(normalized)) {
+    try {
+      const u = new URL(normalized);
+      u.searchParams.forEach((v) => addTok(v));
+      u.pathname.split('/').forEach((seg) => addTok(seg));
+    } catch {
+      // Ignore invalid URL
+    }
+  }
+
+  // Pipe / comma / semicolon / whitespace / slash / colon delimited chunks
+  for (const part of normalized.split(/[|,;:/\s=&?#]+/)) {
+    addTok(part);
+  }
+
+  // Explicit Amazon order/tracking/waybill regex hits
+  for (const m of normalized.matchAll(/\b(\d{3}-\d{7}-\d{7}|TBA\d{8,}|1Z[A-Z0-9]{16}|\d{10,14})\b/gi)) {
+    addTok(m[1]);
+  }
+
+  const last4Set = new Set<string>();
+  for (const t of tokenSet) {
+    if (/^\d{4}$/.test(t)) last4Set.add(t);
+  }
+  const pureDigits = compact.replace(/\D/g, '');
+  if (pureDigits.length >= 4 && pureDigits.length <= 20) {
+    last4Set.add(pureDigits.slice(-4));
+  }
+
+  return {
+    normalized,
+    orderNumber: orderMatch ? orderMatch[1] : null,
+    last4Digits: Array.from(last4Set),
+    tokens: Array.from(tokenSet),
+  };
+}
+
+// ---------------------------------------------------------------------
+// 1. POST /api/vine-hub/inbound-email
+// ---------------------------------------------------------------------
+
+router.post(
+  '/inbound-email',
+  requireInboundSecret,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = req.body as {
+        to?: unknown;
+        from?: unknown;
+        subject?: unknown;
+        text?: unknown;
+        html?: unknown;
+      };
+
+      const memberCode = resolveMemberFromToField(body.to) ?? 'A';
+      const subject = typeof body.subject === 'string' ? body.subject : '';
+      const rawText = typeof body.text === 'string' ? body.text.slice(0, MAX_EMAIL_HTML_BYTES) : '';
+      const rawHtml = typeof body.html === 'string' ? body.html.slice(0, MAX_EMAIL_HTML_BYTES) : '';
+      const text = rawText.trim() || stripTags(rawHtml);
+
+      const orderNumber = extractOrderNumber(text, rawHtml) ?? extractOrderNumber(subject, '');
+      if (!orderNumber) {
+        res.status(200).json({ ok: true, skipped: true });
+        return;
+      }
+
+      const productTitle = extractProductTitles(subject, text, rawHtml);
+      const productImageUrl = extractFirstProductImageUrl(rawHtml, productTitle);
+      const expectedDate = extractExpectedDate(text);
+      const recipient = extractRecipient(text);
+      const ids = extractHiddenIdentifiers(text, rawHtml, orderNumber);
+
+      let shipmentId = ids.shipmentId;
+      let trackingId = ids.trackingId;
+      let amwb = ids.amwb;
+
+      if (ids.trackUrl && (!shipmentId || !trackingId || !amwb)) {
+        const enriched = await safelyEnrichFromTrackUrl(ids.trackUrl, orderNumber);
+        shipmentId = shipmentId || enriched.shipmentId;
+        trackingId = trackingId || enriched.trackingId;
+        amwb = amwb || enriched.amwb;
+      }
+
+      const rawEmailSnippet = text.replace(/\s+/g, ' ').trim().slice(0, 600) || null;
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { orderNumber },
+        select: VINE_EXPECTED_SELECT,
+      });
+
+      if (existing) {
+        // Fill missing fields only; NEVER overwrite RECEIVED / HANDED_OVER status
+        await prisma.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            productTitle:
+              existing.productTitle &&
+              existing.productTitle !== 'Amazon Vine Parcel'
+                ? existing.productTitle
+                : productTitle,
+            productImageUrl: existing.productImageUrl || productImageUrl,
+            expectedDate: existing.expectedDate || expectedDate,
+            recipient: existing.recipient || recipient,
+            shipmentId: existing.shipmentId || shipmentId,
+            trackingId: existing.trackingId || trackingId,
+            amwb: existing.amwb || amwb,
+            qrPayload: ids.trackUrl || undefined,
+            rawEmailSnippet: rawEmailSnippet || undefined,
+          },
+        });
+      } else {
+        await prisma.vineExpected.create({
+          data: {
+            memberCode,
+            orderNumber,
+            productTitle,
+            productImageUrl,
+            expectedDate,
+            recipient,
+            shipmentId,
+            trackingId,
+            amwb,
+            qrPayload: ids.trackUrl,
+            rawEmailSnippet,
+            status: 'EXPECTED',
+          },
+        });
+      }
+
+      res.status(200).json({ ok: true, orderNumber, memberCode });
+    } catch (err) {
+      console.error('Vine inbound-email error:', err);
+      res.status(500).json({ error: 'Failed to process inbound Vine email.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 2. GET /api/vine-hub/expected (Receiver PIN)
+// ---------------------------------------------------------------------
+
+router.get(
+  '/expected',
+  requireReceiverPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { limit, skip } = parsePagination(req.query);
+      const memberFilter = normalizeMemberCode(req.query.member);
+      const rawStatus =
+        typeof req.query.status === 'string'
+          ? req.query.status.trim().toUpperCase()
+          : '';
+      const validStatus =
+        rawStatus === 'EXPECTED' ||
+        rawStatus === 'RECEIVED' ||
+        rawStatus === 'HANDED_OVER'
+          ? rawStatus
+          : undefined;
+
+      const where: Record<string, unknown> = {};
+      if (memberFilter) where.memberCode = memberFilter;
+      if (validStatus) where.status = validStatus;
+
+      const orderBy =
+        validStatus === 'EXPECTED'
+          ? [{ expectedDate: 'asc' as const }, { createdAt: 'asc' as const }]
+          : [{ receivedAt: 'desc' as const }, { createdAt: 'desc' as const }];
+
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+
+      const [rows, total, toReceive, receivedToday] = await Promise.all([
+        prisma.vineExpected.findMany({
+          where,
+          select: VINE_EXPECTED_SELECT,
+          orderBy,
+          take: limit,
+          skip,
+        }),
+        prisma.vineExpected.count({ where }),
+        prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
+        prisma.vineExpected.count({
+          where: {
+            status: 'RECEIVED',
+            receivedAt: { gte: startOfToday },
+          },
+        }),
+      ]);
+
+      res.json({
+        items: rows.map(serializeExpected),
+        total,
+        hasMore: skip + rows.length < total,
+        counters: { toReceive, receivedToday },
+      });
+    } catch (err) {
+      console.error('Vine expected list error:', err);
+      res.status(500).json({ error: 'Failed to load expected Vine parcels.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 3. POST /api/vine-hub/scan-match (Receiver PIN + 3s LRU dedupe)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/scan-match',
+  requireReceiverPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const rawCode =
+        typeof (req.body as { code?: unknown })?.code === 'string'
+          ? (req.body as { code: string }).code.trim()
+          : '';
+      if (!rawCode) {
+        res.status(400).json({ error: 'Scan code is required.' });
+        return;
+      }
+
+      const pin = getHeaderString(req, 'x-vine-receiver-pin');
+      const dedupeKey = `${pin}:${rawCode.toLowerCase()}`;
+      const cached = getScanCache(dedupeKey);
+      if (cached !== undefined) {
+        res.json(cached);
+        return;
+      }
+
+      const parsed = extractScanTokens(rawCode);
+      const candidates = await prisma.vineExpected.findMany({
+        where: { status: { not: 'HANDED_OVER' } },
+        select: VINE_EXPECTED_SELECT,
+        orderBy: [{ createdAt: 'asc' }],
+        take: 250,
+      });
+
+      const tokensLower = parsed.tokens.map((t) => t.toLowerCase());
+      const normLower = parsed.normalized.toLowerCase();
+      const compactLower = parsed.normalized.replace(/\s+/g, '').toLowerCase();
+
+      let bestItem: (typeof candidates)[number] | null = null;
+      let bestScore = 0;
+
+      for (const item of candidates) {
+        const ordLower = item.orderNumber.toLowerCase();
+        const ordDigits = item.orderNumber.replace(/\D/g, '');
+        const last4 = ordDigits.slice(-4);
+        const amwbLower = (item.amwb ?? '').trim().toLowerCase();
+        const shipLower = (item.shipmentId ?? '').trim().toLowerCase();
+        const trackLower = (item.trackingId ?? '').trim().toLowerCase();
+
+        let score = 0;
+
+        // Priority 1: Exact Order Number
+        if (
+          (parsed.orderNumber &&
+            parsed.orderNumber.toLowerCase() === ordLower) ||
+          normLower === ordLower ||
+          normLower.includes(ordLower) ||
+          (compactLower.length >= 15 && compactLower.includes(ordDigits))
+        ) {
+          score = Math.max(score, 100);
+        }
+
+        // Priority 2: Exact trackingId / AMWB / shipmentId
+        if (
+          trackLower &&
+          (normLower === trackLower ||
+            compactLower === trackLower ||
+            tokensLower.includes(trackLower) ||
+            normLower.includes(trackLower))
+        ) {
+          score = Math.max(score, 95);
+        }
+        if (
+          amwbLower &&
+          (normLower === amwbLower ||
+            compactLower === amwbLower ||
+            tokensLower.includes(amwbLower) ||
+            compactLower.includes(amwbLower))
+        ) {
+          score = Math.max(score, 94);
+        }
+        if (
+          shipLower &&
+          (normLower === shipLower ||
+            tokensLower.includes(shipLower) ||
+            normLower.includes(shipLower))
+        ) {
+          score = Math.max(score, 90);
+        }
+
+        // Priority 3: Any extracted token partially matches stored IDs
+        if (score === 0) {
+          for (const tok of tokensLower) {
+            if (tok.length < 5) continue;
+            if (
+              (trackLower && (trackLower.includes(tok) || tok.includes(trackLower))) ||
+              (amwbLower && (amwbLower.includes(tok) || tok.includes(amwbLower))) ||
+              (shipLower && (shipLower.includes(tok) || tok.includes(shipLower))) ||
+              ordLower.includes(tok) ||
+              ordDigits.includes(tok)
+            ) {
+              score = Math.max(score, 70);
+            }
+          }
+        }
+
+        // Priority 4: Last 4 digits match (>=4 digits)
+        if (score === 0 && last4.length === 4 && parsed.last4Digits.includes(last4)) {
+          score = 50;
+        }
+
+        // Prefer EXPECTED parcels over already RECEIVED ones on ties
+        if (score > 0 && item.status === 'EXPECTED') {
+          score += 5;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestItem = item;
+        }
+      }
+
+      const payload = bestItem
+        ? { matched: true, item: serializeExpected(bestItem) }
+        : { matched: false };
+
+      setScanCache(dedupeKey, payload);
+      res.json(payload);
+    } catch (err) {
+      console.error('Vine scan-match error:', err);
+      res.status(500).json({ error: 'Failed to match scanned label.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 4. POST /api/vine-hub/receive/:id (Receiver PIN, idempotent)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/receive/:id',
+  requireReceiverPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const body = (req.body ?? {}) as {
+        scanCode?: string;
+        receivedBy?: string;
+        notes?: string;
+      };
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Expected parcel not found.' });
+        return;
+      }
+
+      // Idempotent if already marked RECEIVED
+      if (existing.status === 'RECEIVED') {
+        res.json(serializeExpected(existing));
+        return;
+      }
+      if (existing.status !== 'EXPECTED') {
+        res.status(400).json({
+          error: `Parcel cannot be marked received from status ${existing.status}.`,
+        });
+        return;
+      }
+
+      const now = new Date();
+      const updated = await prisma.$transaction(async (tx) => {
+        const row = await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: { status: 'RECEIVED', receivedAt: now },
+          select: VINE_EXPECTED_SELECT,
+        });
+        await tx.vineReceivedLog.create({
+          data: {
+            expectedId: row.id,
+            orderNumber: row.orderNumber,
+            memberCode: row.memberCode,
+            productTitle: row.productTitle,
+            productImageUrl: row.productImageUrl,
+            receivedBy:
+              typeof body.receivedBy === 'string' && body.receivedBy.trim()
+                ? body.receivedBy.trim().slice(0, 80)
+                : 'Receiver',
+            receivedAt: now,
+            isUnknown: false,
+            scanCode:
+              typeof body.scanCode === 'string' && body.scanCode.trim()
+                ? body.scanCode.trim().slice(0, 200)
+                : null,
+            notes:
+              typeof body.notes === 'string' && body.notes.trim()
+                ? body.notes.trim().slice(0, 300)
+                : null,
+          },
+        });
+        return row;
+      });
+
+      res.json(serializeExpected(updated));
+    } catch (err) {
+      console.error('Vine receive error:', err);
+      res.status(500).json({ error: 'Failed to mark parcel received.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 5. POST /api/vine-hub/handover/:id (Admin PIN)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/handover/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      if (existing.status === 'HANDED_OVER') {
+        res.json(serializeExpected(existing));
+        return;
+      }
+      if (existing.status !== 'RECEIVED') {
+        res.status(400).json({
+          error: 'Only received parcels can be marked handed over.',
+        });
+        return;
+      }
+
+      const updated = await prisma.vineExpected.update({
+        where: { id: existing.id },
+        data: { status: 'HANDED_OVER', handedOverAt: new Date() },
+        select: VINE_EXPECTED_SELECT,
+      });
+      res.json(serializeExpected(updated));
+    } catch (err) {
+      console.error('Vine handover error:', err);
+      res.status(500).json({ error: 'Failed to mark parcel handed over.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 6. POST /api/vine-hub/unknown (Receiver PIN)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/unknown',
+  requireReceiverPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as {
+        note?: string;
+        memberCode?: string;
+        scanCode?: string;
+      };
+      const memberCode = normalizeMemberCode(body.memberCode);
+      const scanCode =
+        typeof body.scanCode === 'string' && body.scanCode.trim()
+          ? body.scanCode.trim().slice(0, 200)
+          : null;
+      const notes =
+        typeof body.note === 'string' && body.note.trim()
+          ? body.note.trim().slice(0, 500)
+          : null;
+
+      const created = await prisma.vineReceivedLog.create({
+        data: {
+          memberCode,
+          scanCode,
+          notes,
+          isUnknown: true,
+          receivedBy: 'Receiver',
+        },
+        select: VINE_LOG_SELECT,
+      });
+
+      res.status(201).json({ ok: true, log: created });
+    } catch (err) {
+      console.error('Vine unknown tray error:', err);
+      res.status(500).json({ error: 'Failed to save unknown parcel.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 7. GET /api/vine-hub/list (Admin PIN)
+// ---------------------------------------------------------------------
+
+router.get(
+  '/list',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { limit, skip } = parsePagination(req.query);
+      const memberFilter = normalizeMemberCode(req.query.member);
+      const rawStatus =
+        typeof req.query.status === 'string'
+          ? req.query.status.trim().toUpperCase()
+          : '';
+      const validStatus =
+        rawStatus === 'EXPECTED' ||
+        rawStatus === 'RECEIVED' ||
+        rawStatus === 'HANDED_OVER'
+          ? rawStatus
+          : undefined;
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+      const where: Record<string, unknown> = {};
+      if (memberFilter) where.memberCode = memberFilter;
+      if (validStatus) where.status = validStatus;
+      if (q) {
+        where.OR = [
+          { orderNumber: { contains: q, mode: 'insensitive' } },
+          { productTitle: { contains: q, mode: 'insensitive' } },
+          { amwb: { contains: q, mode: 'insensitive' } },
+          { trackingId: { contains: q, mode: 'insensitive' } },
+          { shipmentId: { contains: q, mode: 'insensitive' } },
+        ];
+      }
+
+      const [
+        rows,
+        total,
+        inDelivery,
+        receivedAtHub,
+        handedOver,
+        unknownCount,
+        unknownLogs,
+      ] = await Promise.all([
+        prisma.vineExpected.findMany({
+          where,
+          select: VINE_EXPECTED_SELECT,
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          take: limit,
+          skip,
+        }),
+        prisma.vineExpected.count({ where }),
+        prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
+        prisma.vineExpected.count({ where: { status: 'RECEIVED' } }),
+        prisma.vineExpected.count({ where: { status: 'HANDED_OVER' } }),
+        prisma.vineReceivedLog.count({ where: { isUnknown: true } }),
+        prisma.vineReceivedLog.findMany({
+          where: { isUnknown: true },
+          select: VINE_LOG_SELECT,
+          orderBy: { receivedAt: 'desc' },
+          take: 50,
+        }),
+      ]);
+
+      const items = rows.map(serializeExpected);
+      res.json({
+        items,
+        total,
+        hasMore: skip + items.length < total,
+        counters: {
+          inDelivery,
+          receivedAtHub,
+          handedOver,
+          unknown: unknownCount,
+        },
+        grouped: {
+          inDelivery: items.filter((i) => i.status === 'EXPECTED'),
+          receivedAtHub: items.filter((i) => i.status === 'RECEIVED'),
+          handedOver: items.filter((i) => i.status === 'HANDED_OVER'),
+        },
+        unknownLogs: unknownLogs.map((l) => ({
+          ...l,
+          receivedAt: l.receivedAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      console.error('Vine admin list error:', err);
+      res.status(500).json({ error: 'Failed to load Vine Hub records.' });
+    }
+  },
+);
+
+// Helper: Admin manually converts an unknown tray log into VineExpected
+router.post(
+  '/unknown/:logId/assign',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const logId = String(req.params.logId ?? '').trim();
+      const body = (req.body ?? {}) as {
+        memberCode?: string;
+        orderNumber?: string;
+        productTitle?: string;
+        amwb?: string;
+        markReceived?: boolean;
+      };
+
+      const memberCode = normalizeMemberCode(body.memberCode);
+      const orderNumber = (body.orderNumber ?? '').trim();
+      const productTitle = (body.productTitle ?? '').trim();
+      if (!memberCode) {
+        res.status(400).json({ error: 'Select Member A, B, or C.' });
+        return;
+      }
+      if (!orderNumber) {
+        res.status(400).json({ error: 'Order Number is required.' });
+        return;
+      }
+      if (!productTitle) {
+        res.status(400).json({ error: 'Product Title is required.' });
+        return;
+      }
+
+      const log = await prisma.vineReceivedLog.findUnique({
+        where: { id: logId },
+        select: VINE_LOG_SELECT,
+      });
+      if (!log || !log.isUnknown) {
+        res.status(404).json({ error: 'Unknown log entry not found.' });
+        return;
+      }
+
+      const status = body.markReceived ? 'RECEIVED' : 'EXPECTED';
+      const now = new Date();
+      const saved = await prisma.$transaction(async (tx) => {
+        const expected = await tx.vineExpected.upsert({
+          where: { orderNumber },
+          update: {
+            memberCode,
+            productTitle,
+            amwb: (body.amwb ?? '').trim() || undefined,
+          },
+          create: {
+            memberCode,
+            orderNumber,
+            productTitle,
+            amwb: (body.amwb ?? '').trim() || log.scanCode || null,
+            qrPayload: log.scanCode,
+            status,
+            receivedAt: status === 'RECEIVED' ? now : null,
+          },
+          select: VINE_EXPECTED_SELECT,
+        });
+        await tx.vineReceivedLog.update({
+          where: { id: log.id },
+          data: {
+            isUnknown: false,
+            expectedId: expected.id,
+            orderNumber: expected.orderNumber,
+            memberCode: expected.memberCode,
+            productTitle: expected.productTitle,
+          },
+        });
+        return expected;
+      });
+
+      res.json({ ok: true, item: serializeExpected(saved) });
+    } catch (err) {
+      console.error('Vine assign unknown error:', err);
+      res.status(500).json({ error: 'Failed to assign unknown parcel.' });
+    }
+  },
+);
+
+// Helper: Admin deletes an unknown tray log
+router.delete(
+  '/unknown/:logId',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const logId = String(req.params.logId ?? '').trim();
+      const log = await prisma.vineReceivedLog.findUnique({
+        where: { id: logId },
+        select: { id: true, isUnknown: true },
+      });
+      if (!log || !log.isUnknown) {
+        res.status(404).json({ error: 'Unknown log entry not found.' });
+        return;
+      }
+      await prisma.vineReceivedLog.delete({ where: { id: log.id } });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Vine delete unknown error:', err);
+      res.status(500).json({ error: 'Failed to delete unknown log entry.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 8. POST /api/vine-hub/publish/:id (Admin PIN, RECEIVED-only, idempotent)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/publish/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      if (existing.status !== 'RECEIVED') {
+        res.status(400).json({ error: 'Only received items can be published' });
+        return;
+      }
+      if (existing.publishedProductId) {
+        res.json({ ok: true, productId: existing.publishedProductId });
+        return;
+      }
+
+      const published = await prisma.$transaction(async (tx) => {
+        const product = await tx.product.create({
+          data: {
+            catalogType: 'FIXED',
+            pricingMode: 'REQUEST',
+            name: existing.productTitle,
+            imageUrl: existing.productImageUrl || '',
+            description: null,
+            category: 'Other',
+            available: 1,
+            status: 'active',
+            isVisible: true,
+            brandId: null,
+            actualPrice: 0,
+            offerPrice: 0,
+            dealFee: 0,
+            sellerCommission: 0,
+            sellerDealAmount: 0,
+            adminProfit: 0,
+            adminEarningType: 'COMMISSION',
+            dealModel: 'COMMISSION',
+            dealType: 'rating',
+            dealCategory: 'STANDARD',
+            dealEndsAt: null,
+            reviewInstructions: '',
+            sourcePlatform: '',
+            sourceUrl: '',
+          },
+          select: { id: true },
+        });
+
+        await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            publishedProductId: product.id,
+            publishedAt: new Date(),
+          },
+        });
+
+        return product.id;
+      });
+
+      res.json({ ok: true, productId: published });
+    } catch (err) {
+      console.error('Vine publish error:', err);
+      res.status(500).json({ error: 'Failed to publish to Fixed Store.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 9. POST /api/vine-hub/unpublish/:id (Admin PIN)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/unpublish/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+
+      await prisma.$transaction(async (tx) => {
+        if (existing.publishedProductId) {
+          await tx.product.updateMany({
+            where: { id: existing.publishedProductId },
+            data: { isVisible: false },
+          });
+        }
+        await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: { publishedProductId: null, publishedAt: null },
+        });
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Vine unpublish error:', err);
+      res.status(500).json({ error: 'Failed to unpublish product.' });
+    }
+  },
+);
+
+export default router;

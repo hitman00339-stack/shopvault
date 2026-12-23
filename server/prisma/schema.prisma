@@ -312,3 +312,66 @@ model AppSetting {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+// =====================================================================
+// Isolated Vine Hub Module (additive-only; no relations to core tables)
+// =====================================================================
+
+model VineMember {
+  id         String   @id @default(uuid())
+  code       String   @unique // "A" | "B" | "C"
+  name       String
+  emailAlias String   @unique
+  token      String?  @unique
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@map("vine_members")
+}
+
+model VineExpected {
+  id                 String    @id @default(uuid())
+  memberCode         String
+  orderNumber        String    @unique
+  productTitle       String
+  productImageUrl    String?
+  expectedDate       String?
+  recipient          String?
+  shipmentId         String?
+  trackingId         String?
+  amwb               String?
+  qrPayload          String?
+  rawEmailSnippet    String?
+  status             String    @default("EXPECTED") // EXPECTED | RECEIVED | HANDED_OVER
+  receivedAt         DateTime?
+  handedOverAt       DateTime?
+  publishedProductId String?
+  publishedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([memberCode, status])
+  @@index([status])
+  @@index([amwb])
+  @@index([shipmentId])
+  @@index([trackingId])
+  @@index([createdAt])
+  @@map("vine_expected")
+}
+
+model VineReceivedLog {
+  id              String   @id @default(uuid())
+  expectedId      String?
+  orderNumber     String?
+  memberCode      String?
+  productTitle    String?
+  productImageUrl String?
+  receivedBy      String?
+  receivedAt      DateTime @default(now())
+  isUnknown       Boolean  @default(false)
+  scanCode        String?
+  notes           String?
+
+  @@index([isUnknown, receivedAt])
+  @@map("vine_received_logs")
+}
