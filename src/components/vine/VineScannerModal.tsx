@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Camera, QrCode, X } from 'lucide-react';
+import { unlockAudio } from '../../lib/vineBeep';
 import { BottomSheet, Button, Input } from '../ui';
 
 export interface VineScannerModalProps {
@@ -16,9 +17,71 @@ type BarcodeDetectorCtor = new (opts?: {
   formats?: string[];
 }) => NativeBarcodeDetector;
 
+const QR_READER_ID = 'vine-qr-reader';
+
+const SCOPED_VIDEO_CSS = `
+#${QR_READER_ID} {
+  width: 100% !important;
+  min-height: 280px;
+  position: relative;
+}
+#${QR_READER_ID} > div,
+#${QR_READER_ID}__scan_region {
+  width: 100% !important;
+  min-height: 280px !important;
+  position: relative;
+}
+#${QR_READER_ID} video {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 280px !important;
+  object-fit: cover !important;
+  border-radius: 12px !important;
+  display: block !important;
+}
+#${QR_READER_ID} img[alt="Info icon"],
+#${QR_READER_ID}__dashboard {
+  display: none !important;
+}
+`;
+
+function stopAllMediaTracks(container: HTMLElement | null): void {
+  if (!container) return;
+  const videos = container.querySelectorAll('video');
+  videos.forEach((video) => {
+    const src = video.srcObject as MediaStream | null;
+    if (src && typeof src.getTracks === 'function') {
+      src.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+    }
+    video.srcObject = null;
+  });
+}
+
+function hardenVideoElement(video: HTMLVideoElement): void {
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.setAttribute('playsinline', 'true');
+  video.setAttribute('webkit-playsinline', 'true');
+  video.setAttribute('muted', 'true');
+  video.setAttribute('autoplay', 'true');
+  video.style.width = '100%';
+  video.style.height = '100%';
+  video.style.minHeight = '280px';
+  video.style.objectFit = 'cover';
+  video.style.borderRadius = '12px';
+  video.style.display = 'block';
+}
+
 /**
- * Lazy-loaded sealed-label scanner. Prefers native BarcodeDetector when available
- * and dynamically imports html5-qrcode only as a fallback when this modal opens.
+ * Lazy-loaded sealed-label scanner using native BarcodeDetector (with always-mounted
+ * visible video) or lower-level Html5Qrcode fallback after modal layout stabilizes.
  */
 export function VineScannerModal({
   open,
@@ -26,25 +89,33 @@ export function VineScannerModal({
   onDetected,
 }: VineScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const readerWrapRef = useRef<HTMLDivElement>(null);
   const lastCodeRef = useRef<{ code: string; ts: number }>({ code: '', ts: 0 });
-  const containerId = useId().replace(/:/g, '-');
   const [statusText, setStatusText] = useState('Starting camera...');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
   const [mode, setMode] = useState<'native' | 'fallback' | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setErrorText(null);
       setManualCode('');
       setMode(null);
+      setCameraReady(false);
       return;
     }
 
     let cancelled = false;
     let stream: MediaStream | null = null;
     let rafId = 0;
-    let stopFallback: (() => Promise<void>) | null = null;
+    let initTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let activeHtml5Scanner: {
+      isScanning?: boolean;
+      stop: () => Promise<void>;
+      clear: () => void;
+    } | null = null;
 
     const emitCode = (raw: string) => {
       const code = raw.trim();
@@ -60,108 +131,47 @@ export function VineScannerModal({
       onDetected(code);
     };
 
-    const startScanner = async () => {
-      setErrorText(null);
-      setStatusText('Opening rear camera...');
-
-      const Detector = (
-        window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }
-      ).BarcodeDetector;
-
-      if (Detector && navigator.mediaDevices?.getUserMedia) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: 'environment' } },
-            audio: false,
-          });
-          if (cancelled) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          setMode('native');
-          setStatusText('Point camera at the QR code or barcode on the Amazon label.');
-          const video = videoRef.current;
-          if (video) {
-            video.srcObject = stream;
-            await video.play();
-          }
-
-          let detector: NativeBarcodeDetector;
-          try {
-            detector = new Detector({
-              formats: [
-                'qr_code',
-                'data_matrix',
-                'code_128',
-                'code_39',
-                'ean_13',
-                'ean_8',
-                'itf',
-                'pdf417',
-              ],
-            });
-          } catch {
-            detector = new Detector();
-          }
-
-          const scanLoop = async () => {
-            if (cancelled) return;
-            const vid = videoRef.current;
-            if (vid && vid.readyState >= 2) {
-              try {
-                const results = await detector.detect(vid);
-                const hit = results.find((r) => r.rawValue?.trim());
-                if (hit?.rawValue) {
-                  emitCode(hit.rawValue);
-                  return;
-                }
-              } catch {
-                // Frame read failed silently; keep scanning
-              }
-            }
-            rafId = window.requestAnimationFrame(() => {
-              void scanLoop();
-            });
-          };
-          rafId = window.requestAnimationFrame(() => {
-            void scanLoop();
-          });
-          return;
-        } catch {
-          // Fall through to html5-qrcode fallback below
-          if (stream) {
-            stream.getTracks().forEach((t) => t.stop());
-            stream = null;
-          }
-        }
+    const cleanupReaderDom = () => {
+      const el = document.getElementById(QR_READER_ID);
+      if (el) {
+        stopAllMediaTracks(el);
+        el.innerHTML = '';
       }
+    };
 
+    const startHtml5Fallback = async () => {
       if (cancelled) return;
       setMode('fallback');
-      setStatusText('Loading fallback scanner...');
+      setStatusText('Opening rear camera...');
+
+      const readerEl = document.getElementById(QR_READER_ID);
+      if (!readerEl) return;
+
+      // Wait briefly if modal transform/layout hasn't yielded non-zero width yet
+      if (readerEl.clientWidth === 0) {
+        retryTimer = window.setTimeout(() => {
+          void startHtml5Fallback();
+        }, 100);
+        return;
+      }
 
       try {
+        cleanupReaderDom();
         const { Html5Qrcode } = await import('html5-qrcode');
         if (cancelled) return;
-        const scanner = new Html5Qrcode(`vine-qr-${containerId}`);
-        stopFallback = async () => {
-          try {
-            if (scanner.isScanning) {
-              await scanner.stop();
-            }
-          } catch {
-            // Ignore stop error on unmount
-          }
-          try {
-            scanner.clear();
-          } catch {
-            // Ignore clear error
-          }
-        };
-        setStatusText('Point camera at the QR code or barcode on the Amazon label.');
+
+        const scanner = new Html5Qrcode(QR_READER_ID, { verbose: false });
+        activeHtml5Scanner = scanner;
+
+        const boxW = Math.min(240, Math.max(160, Math.floor(readerEl.clientWidth * 0.72)));
+        const boxH = Math.min(180, Math.max(130, Math.floor(boxW * 0.72)));
+
         await scanner.start(
           { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 240, height: 180 } },
+          {
+            fps: 10,
+            qrbox: { width: boxW, height: boxH },
+          },
           (decodedText) => {
             emitCode(decodedText);
           },
@@ -169,8 +179,29 @@ export function VineScannerModal({
             // Per-frame miss is expected
           },
         );
+
+        if (cancelled) {
+          try {
+            if (scanner.isScanning) await scanner.stop();
+          } catch {
+            // Ignore cleanup stop errors
+          }
+          cleanupReaderDom();
+          return;
+        }
+
+        // Harden injected <video> element for iOS Safari & Chrome Android sizing
+        const injectedVideo = readerEl.querySelector('video');
+        if (injectedVideo) {
+          hardenVideoElement(injectedVideo);
+          void injectedVideo.play().catch(() => {});
+        }
+
+        setCameraReady(true);
+        setStatusText('Point camera at the QR code or barcode on the Amazon label.');
       } catch (err) {
         if (!cancelled) {
+          setCameraReady(false);
           setErrorText(
             err instanceof Error
               ? err.message
@@ -181,19 +212,143 @@ export function VineScannerModal({
       }
     };
 
-    void startScanner();
+    const startScanner = async () => {
+      if (cancelled) return;
+      setErrorText(null);
+      setCameraReady(false);
+      setStatusText('Opening rear camera...');
+
+      const Detector = (
+        window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }
+      ).BarcodeDetector;
+
+      // Prefer native BarcodeDetector when available AND video ref is mounted
+      if (Detector && navigator.mediaDevices?.getUserMedia && videoRef.current) {
+        try {
+          setMode('native');
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          });
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+
+          const video = videoRef.current;
+          if (!video) {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = null;
+          } else {
+            hardenVideoElement(video);
+            video.srcObject = stream;
+            await video.play();
+            setCameraReady(true);
+            setStatusText('Point camera at the QR code or barcode on the Amazon label.');
+
+            let detector: NativeBarcodeDetector;
+            try {
+              detector = new Detector({
+                formats: [
+                  'qr_code',
+                  'data_matrix',
+                  'code_128',
+                  'code_39',
+                  'ean_13',
+                  'ean_8',
+                  'itf',
+                  'pdf417',
+                ],
+              });
+            } catch {
+              detector = new Detector();
+            }
+
+            const scanLoop = async () => {
+              if (cancelled) return;
+              const vid = videoRef.current;
+              if (vid && vid.readyState >= 2) {
+                try {
+                  const results = await detector.detect(vid);
+                  const hit = results.find((r) => r.rawValue?.trim());
+                  if (hit?.rawValue) {
+                    emitCode(hit.rawValue);
+                    return;
+                  }
+                } catch {
+                  // Ignore transient frame read errors
+                }
+              }
+              rafId = window.requestAnimationFrame(() => {
+                void scanLoop();
+              });
+            };
+            rafId = window.requestAnimationFrame(() => {
+              void scanLoop();
+            });
+            return;
+          }
+        } catch {
+          if (stream) {
+            stream.getTracks().forEach((t) => t.stop());
+            stream = null;
+          }
+          // Fall through cleanly to Html5Qrcode fallback
+        }
+      }
+
+      await startHtml5Fallback();
+    };
+
+    // Wait for modal open animation/layout before measuring clientWidth & starting camera
+    rafId = window.requestAnimationFrame(() => {
+      initTimer = window.setTimeout(() => {
+        void startScanner();
+      }, 120);
+    });
 
     return () => {
       cancelled = true;
+      if (initTimer !== undefined) window.clearTimeout(initTimer);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
+
       if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // Ignore stop error
+          }
+        });
       }
-      if (stopFallback) {
-        void stopFallback();
+      if (videoRef.current) {
+        stopAllMediaTracks(videoRef.current.parentElement);
+      }
+
+      const scannerToStop = activeHtml5Scanner;
+      activeHtml5Scanner = null;
+      if (scannerToStop) {
+        void (async () => {
+          try {
+            if (scannerToStop.isScanning) {
+              await scannerToStop.stop();
+            }
+          } catch {
+            // Ignore stop errors on unmount
+          }
+          try {
+            scannerToStop.clear();
+          } catch {
+            // Ignore clear errors on unmount
+          }
+          cleanupReaderDom();
+        })();
+      } else {
+        cleanupReaderDom();
       }
     };
-  }, [open, containerId, onDetected]);
+  }, [open, onDetected]);
 
   return (
     <BottomSheet
@@ -202,24 +357,53 @@ export function VineScannerModal({
       title="Scan Label QR / Barcode"
       variant="modal"
     >
+      <style>{SCOPED_VIDEO_CSS}</style>
       <div className="flex flex-col gap-4">
         <p className="sv-label text-ink-secondary m-0">{statusText}</p>
 
-        <div className="rounded-[var(--r-lg)] overflow-hidden border border-line bg-canvas relative min-h-60 flex items-center justify-center">
-          {mode === 'native' && (
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              className="w-full max-h-80 object-cover"
-            />
-          )}
-          <div
-            id={`vine-qr-${containerId}`}
-            className={mode === 'fallback' ? 'w-full' : 'hidden'}
+        {/* Non-clipped camera stage always rendered with explicit width/minHeight while open */}
+        <div
+          ref={readerWrapRef}
+          className="relative w-full rounded-[var(--r-lg)] border border-line bg-canvas"
+          style={{ minHeight: '280px', zIndex: 20 }}
+        >
+          {/* Native BarcodeDetector video surface (kept mounted visibly; zero display:none) */}
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className="w-full rounded-[var(--r-md)] object-cover"
+            style={{
+              display: mode === 'fallback' ? 'none' : 'block',
+              width: '100%',
+              height: '280px',
+              minHeight: '280px',
+              objectFit: 'cover',
+              borderRadius: '12px',
+              position: 'relative',
+              zIndex: mode === 'native' ? 2 : 0,
+            }}
           />
-          {!mode && !errorText && (
-            <div className="flex flex-col items-center gap-2 p-6 text-ink-secondary">
+
+          {/* Lower-level Html5Qrcode mount container (always rendered with non-zero box) */}
+          <div
+            id={QR_READER_ID}
+            style={{
+              width: '100%',
+              minHeight: '280px',
+              position: mode === 'fallback' ? 'relative' : 'absolute',
+              inset: mode === 'fallback' ? undefined : 0,
+              zIndex: mode === 'fallback' ? 3 : 0,
+              pointerEvents: mode === 'fallback' ? 'auto' : 'none',
+            }}
+          />
+
+          {!cameraReady && !errorText && (
+            <div
+              className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-ink-secondary pointer-events-none"
+              style={{ zIndex: 4 }}
+            >
               <Camera className="w-8 h-8" aria-hidden="true" />
               <span className="sv-label">Initializing camera...</span>
             </div>
@@ -235,6 +419,7 @@ export function VineScannerModal({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            unlockAudio();
             if (manualCode.trim()) {
               onDetected(manualCode.trim());
             }

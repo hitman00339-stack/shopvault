@@ -27,6 +27,7 @@ import {
 } from '../../components/ui';
 import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
+import { playBeep, unlockAudio } from '../../lib/vineBeep';
 import {
   clearVineReceiverIdentity,
   fetchVineExpected,
@@ -63,38 +64,6 @@ const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
 ];
 
 const PAGE_LIMIT = 50;
-
-function playSuccessFeedback(): void {
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate([40]);
-    }
-  } catch {
-    // Silent fallback
-  }
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = 880;
-    gain.gain.value = 0.08;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.12);
-    osc.onended = () => {
-      void ctx.close().catch(() => {});
-    };
-  } catch {
-    // Silent fallback
-  }
-}
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -302,6 +271,7 @@ export function VineReceiverPage() {
 
   const handleReceive = async (item: VineExpectedItem, scanCode?: string) => {
     if (!pin || submittingId === item.id) return;
+    unlockAudio();
     setSubmittingId(item.id);
     setReceivedIdsOptimistic((prev) => {
       const next = new Set(prev);
@@ -311,7 +281,7 @@ export function VineReceiverPage() {
 
     try {
       await markVineParcelReceived(pin, item.id, { scanCode });
-      playSuccessFeedback();
+      void playBeep();
       setMatchedItem(null);
       setLastScanCode('');
       showToast(
@@ -343,6 +313,7 @@ export function VineReceiverPage() {
     },
   ) => {
     if (!pin || submittingId === item.id) return;
+    unlockAudio();
     setSubmittingId(item.id);
     try {
       const defaultMember =
@@ -361,7 +332,7 @@ export function VineReceiverPage() {
         },
         'receiver',
       );
-      playSuccessFeedback();
+      void playBeep();
       setHandoverTarget(null);
       setHandoverName('');
       setHandoverPhone('');
@@ -420,6 +391,7 @@ export function VineReceiverPage() {
       try {
         const res = await scanMatchVineParcel(pin, code);
         if (res.matched && res.item) {
+          void playBeep();
           setUnmatchedCode(null);
           setMatchedItem(res.item);
         } else {
@@ -572,7 +544,10 @@ export function VineReceiverPage() {
             size="lg"
             fullWidth
             loading={matching}
-            onClick={() => setScannerOpen(true)}
+            onClick={() => {
+              unlockAudio();
+              setScannerOpen(true);
+            }}
             leftIcon={<QrCode className="w-5 h-5" aria-hidden="true" />}
             className="min-h-14"
           >
