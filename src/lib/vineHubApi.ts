@@ -1,4 +1,6 @@
-import { API_BASE_URL } from './apiClient';
+import { API_BASE_URL, getAuthToken } from './apiClient';
+
+export type VineAdminAuth = string | { mode: 'jwt' };
 
 export type VineMemberCode = 'A' | 'B' | 'C';
 export type VineStatus =
@@ -45,6 +47,12 @@ export interface VineExpectedItem {
   handedOverAt: string | null;
   publishedProductId: string | null;
   publishedAt: string | null;
+  receivedByLinkedMediatorId?: string | null;
+  receivedByLinkedMediatorName?: string | null;
+  sentByLinkedMediatorId?: string | null;
+  sentByLinkedMediatorName?: string | null;
+  linkedMediatorId?: string | null;
+  linkedMediatorName?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -79,6 +87,7 @@ export interface VineAdminListResponse {
   items: VineExpectedItem[];
   total: number;
   hasMore: boolean;
+  publishedProductIds?: string[];
   counters: {
     inDelivery: number;
     receivedAtHub: number;
@@ -173,11 +182,21 @@ export function clearVinePin(key: string): void {
 
 async function vineFetch<T>(
   path: string,
-  options: RequestInit & { pinHeader?: string; pin?: string; timeoutMs?: number },
+  options: RequestInit & {
+    pinHeader?: string;
+    pin?: string;
+    useAdminJwt?: boolean;
+    timeoutMs?: number;
+  },
 ): Promise<T> {
-  const { pinHeader, pin, timeoutMs = 12000, ...init } = options;
+  const { pinHeader, pin, useAdminJwt, timeoutMs = 12000, ...init } = options;
   const headers = new Headers(init.headers);
-  if (pinHeader && pin) {
+  if (useAdminJwt) {
+    const token = getAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  } else if (pinHeader && pin) {
     headers.set(pinHeader, pin);
   }
   if (init.body && !headers.has('Content-Type')) {
@@ -302,21 +321,34 @@ export function loginVineReceiver(
   );
 }
 
+function resolveAdminFetchAuth(adminAuth: VineAdminAuth): {
+  useAdminJwt?: boolean;
+  pinHeader?: string;
+  pin?: string;
+} {
+  if (typeof adminAuth === 'object' && adminAuth.mode === 'jwt') {
+    return { useAdminJwt: true };
+  }
+  return {
+    pinHeader: 'x-vine-admin-pin',
+    pin: typeof adminAuth === 'string' ? adminAuth : undefined,
+  };
+}
+
 export function fetchVineReceivers(
-  adminPin: string,
+  adminAuth: VineAdminAuth,
 ): Promise<{ receivers: VineReceiverProfile[] }> {
   return vineFetch<{ receivers: VineReceiverProfile[] }>(
     '/api/vine-hub/receivers',
     {
       method: 'GET',
-      pinHeader: 'x-vine-admin-pin',
-      pin: adminPin,
+      ...resolveAdminFetchAuth(adminAuth),
     },
   );
 }
 
 export function upsertVineReceiver(
-  adminPin: string,
+  adminAuth: VineAdminAuth,
   payload: {
     id?: string;
     name: string;
@@ -330,15 +362,14 @@ export function upsertVineReceiver(
     '/api/vine-hub/receivers',
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin: adminPin,
+      ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify(payload),
     },
   );
 }
 
 export function resetVineReceiverPin(
-  adminPin: string,
+  adminAuth: VineAdminAuth,
   receiverId: string,
   newPin: string,
 ): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
@@ -346,23 +377,21 @@ export function resetVineReceiverPin(
     `/api/vine-hub/receivers/${encodeURIComponent(receiverId)}/pin`,
     {
       method: 'PATCH',
-      pinHeader: 'x-vine-admin-pin',
-      pin: adminPin,
+      ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify({ pin: newPin }),
     },
   );
 }
 
 export function disableVineReceiver(
-  adminPin: string,
+  adminAuth: VineAdminAuth,
   receiverId: string,
 ): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
   return vineFetch<{ ok: boolean; receiver: VineReceiverProfile }>(
     `/api/vine-hub/receivers/${encodeURIComponent(receiverId)}`,
     {
       method: 'DELETE',
-      pinHeader: 'x-vine-admin-pin',
-      pin: adminPin,
+      ...resolveAdminFetchAuth(adminAuth),
     },
   );
 }
@@ -382,7 +411,7 @@ export function markVineParcelReceived(
 }
 
 export function markVineParcelSent(
-  pin: string,
+  auth: VineAdminAuth,
   id: string,
   payload?: {
     sentBy?: string;
@@ -393,17 +422,23 @@ export function markVineParcelSent(
   },
   role: 'receiver' | 'admin' = 'receiver',
 ): Promise<VineExpectedItem> {
+  const authOpts =
+    role === 'admin'
+      ? resolveAdminFetchAuth(auth)
+      : {
+          pinHeader: 'x-vine-receiver-pin',
+          pin: typeof auth === 'string' ? auth : '',
+        };
   return vineFetch<VineExpectedItem>(`/api/vine-hub/mark-sent/${encodeURIComponent(id)}`, {
     method: 'POST',
-    pinHeader: role === 'admin' ? 'x-vine-admin-pin' : 'x-vine-receiver-pin',
-    pin,
+    ...authOpts,
     headers: role === 'receiver' ? getReceiverAttributionHeaders() : undefined,
     body: JSON.stringify(payload ?? {}),
   });
 }
 
 export function approveVineSent(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
   approvedBy = 'Admin',
 ): Promise<VineExpectedItem> {
@@ -411,15 +446,14 @@ export function approveVineSent(
     `/api/vine-hub/approve-sent/${encodeURIComponent(id)}`,
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
+      ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify({ approvedBy }),
     },
   );
 }
 
 export function rejectVineSent(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
   reason?: string,
 ): Promise<VineExpectedItem> {
@@ -427,8 +461,7 @@ export function rejectVineSent(
     `/api/vine-hub/reject-sent/${encodeURIComponent(id)}`,
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
+      ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify({ reason }),
     },
   );
@@ -448,7 +481,7 @@ export function reportVineUnknownParcel(
 }
 
 export function fetchVineAdminList(
-  pin: string,
+  adminAuth: VineAdminAuth,
   params?: {
     status?: VineStatus | 'ALL';
     member?: VineMemberCode | 'ALL';
@@ -465,48 +498,44 @@ export function fetchVineAdminList(
   qs.set('skip', String(params?.skip ?? 0));
   return vineFetch<VineAdminListResponse>(`/api/vine-hub/list?${qs.toString()}`, {
     method: 'GET',
-    pinHeader: 'x-vine-admin-pin',
-    pin,
+    ...resolveAdminFetchAuth(adminAuth),
   });
 }
 
 export function publishVineParcelToFixedStore(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
 ): Promise<{ ok: boolean; productId: string }> {
   return vineFetch<{ ok: boolean; productId: string }>(
     `/api/vine-hub/publish/${encodeURIComponent(id)}`,
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
+      ...resolveAdminFetchAuth(adminAuth),
     },
   );
 }
 
 export function unpublishVineParcelFromFixedStore(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
 ): Promise<{ ok: boolean }> {
   return vineFetch<{ ok: boolean }>(
     `/api/vine-hub/unpublish/${encodeURIComponent(id)}`,
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
+      ...resolveAdminFetchAuth(adminAuth),
     },
   );
 }
 
 export function deleteVineItem(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
   options: { confirm: boolean; hideProduct?: boolean },
 ): Promise<{ ok: boolean }> {
   return vineFetch<{ ok: boolean }>(`/api/vine-hub/item/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    pinHeader: 'x-vine-admin-pin',
-    pin,
+    ...resolveAdminFetchAuth(adminAuth),
     body: JSON.stringify({
       confirm: options.confirm,
       hideProduct: Boolean(options.hideProduct),
@@ -515,20 +544,19 @@ export function deleteVineItem(
 }
 
 export function deleteVineLog(
-  pin: string,
+  adminAuth: VineAdminAuth,
   id: string,
   confirm: boolean,
 ): Promise<{ ok: boolean }> {
   return vineFetch<{ ok: boolean }>(`/api/vine-hub/log/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    pinHeader: 'x-vine-admin-pin',
-    pin,
+    ...resolveAdminFetchAuth(adminAuth),
     body: JSON.stringify({ confirm }),
   });
 }
 
 export function assignVineUnknownLog(
-  pin: string,
+  adminAuth: VineAdminAuth,
   logId: string,
   payload: {
     memberCode: VineMemberCode;
@@ -542,8 +570,7 @@ export function assignVineUnknownLog(
     `/api/vine-hub/unknown/${encodeURIComponent(logId)}/assign`,
     {
       method: 'POST',
-      pinHeader: 'x-vine-admin-pin',
-      pin,
+      ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify(payload),
     },
   );

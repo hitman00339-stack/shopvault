@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   useInfiniteQuery,
   useQuery,
@@ -51,6 +51,7 @@ import {
 import { useCategories } from '../../hooks/useCategories';
 import { dedupeById } from '../../hooks/useInfiniteScroll';
 import { queryKeys } from '../../lib/queryClient';
+import { fetchVineAdminList } from '../../lib/vineHubApi';
 
 export function FixedCatalogPage() {
   const navigate = useNavigate();
@@ -95,6 +96,18 @@ export function FixedCatalogPage() {
     queryFn: fetchFixedCatalogSettings,
     staleTime: 10 * 60 * 1000,
   });
+
+  const { data: vineSummaryData } = useQuery({
+    queryKey: ['vine', 'admin', 'summary-badge'],
+    queryFn: () => fetchVineAdminList({ mode: 'jwt' }, { limit: 1, skip: 0 }),
+    staleTime: 60_000,
+    retry: 0,
+  });
+
+  const vineProductIdSet = useMemo(
+    () => new Set(vineSummaryData?.publishedProductIds ?? []),
+    [vineSummaryData?.publishedProductIds],
+  );
 
   const activeTelegramUrl =
     sanitizeExternalUrl(settingsData?.telegramChannelUrl) ??
@@ -309,7 +322,16 @@ export function FixedCatalogPage() {
       key: 'platform',
       header: 'Channel',
       align: 'left',
-      render: () => <Chip tone="purple">Direct Store</Chip>,
+      render: (row) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Chip tone="purple">Direct Store</Chip>
+          {vineProductIdSet.has(row.id) && (
+            <Link to="/admin/vine" className="no-underline">
+              <Chip tone="purple">From Vine</Chip>
+            </Link>
+          )}
+        </div>
+      ),
     },
     {
       key: 'pricing',
@@ -669,7 +691,14 @@ export function FixedCatalogPage() {
                   >
                     <div className="flex flex-col gap-2 flex-1 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <Chip tone="neutral">{row.category || 'Electronics'}</Chip>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Chip tone="neutral">{row.category || 'Electronics'}</Chip>
+                          {vineProductIdSet.has(row.id) && (
+                            <Link to="/admin/vine" className="no-underline">
+                              <Chip tone="purple">From Vine</Chip>
+                            </Link>
+                          )}
+                        </div>
                         <span className="sv-micro text-ink-secondary tabular-nums">
                           {row.available} units
                         </span>

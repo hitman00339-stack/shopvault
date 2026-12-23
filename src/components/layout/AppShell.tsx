@@ -25,12 +25,14 @@ import {
   Sparkles,
   Sun,
   Tag,
+  Truck,
   User,
   Users,
   Wallet,
 } from 'lucide-react';
 import { Avatar, BottomSheet, Button, Chip, EmptyState, Logo } from '../ui';
 import { useAuth } from '../../context/AuthContext';
+import { fetchVineAdminList } from '../../lib/vineHubApi';
 import {
   fetchAdminOverdueReviews,
   fetchAdminPriceRequests,
@@ -52,7 +54,7 @@ interface NavItem {
   label: string;
   shortLabel: string;
   end?: boolean;
-  badgeKey?: 'overdue' | 'requests' | 'fixed';
+  badgeKey?: 'overdue' | 'requests' | 'fixed' | 'vine';
   icon: ReactNode;
 }
 
@@ -204,6 +206,13 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Fixed Catalog',
       shortLabel: 'Fixed',
       icon: <Layers className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/vine',
+      label: 'Vine Hub',
+      shortLabel: 'Vine',
+      badgeKey: 'vine',
+      icon: <Truck className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/commissions',
@@ -410,6 +419,17 @@ export function AppShell({ variant, children }: AppShellProps) {
     refetchInterval: 60000,
   });
 
+  const { data: vineSummaryData } = useQuery({
+    queryKey: ['vine', 'admin', 'summary-badge'],
+    queryFn: () => fetchVineAdminList({ mode: 'jwt' }, { limit: 1, skip: 0 }),
+    enabled:
+      Boolean(session) &&
+      variant === 'admin' &&
+      session?.role === 'admin',
+    staleTime: 60_000,
+    retry: 0,
+  });
+
   const { data: fixedStoreCountData } = useQuery({
     queryKey: [
       ...(variant === 'mediator'
@@ -441,6 +461,11 @@ export function AppShell({ variant, children }: AppShellProps) {
         : 0;
   const requestsBadgeCount =
     variant === 'admin' ? adminPendingRequests.length : 0;
+  const vineBadgeCount =
+    variant === 'admin'
+      ? (vineSummaryData?.counters.sentPendingApproval ?? 0) +
+        (vineSummaryData?.counters.inDelivery ?? 0)
+      : 0;
   const fixedBadgeCount =
     variant === 'user' || variant === 'mediator'
       ? fixedStoreCountData?.total ?? 0
@@ -660,9 +685,11 @@ export function AppShell({ variant, children }: AppShellProps) {
                 ? overdueBadgeCount
                 : item.badgeKey === 'requests'
                   ? requestsBadgeCount
-                  : item.badgeKey === 'fixed'
-                    ? fixedBadgeCount
-                    : 0;
+                  : item.badgeKey === 'vine'
+                    ? vineBadgeCount
+                    : item.badgeKey === 'fixed'
+                      ? fixedBadgeCount
+                      : 0;
             return (
               <motion.div
                 key={item.to}

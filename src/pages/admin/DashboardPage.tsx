@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   useInfiniteQuery,
   useMutation,
@@ -23,10 +23,12 @@ import {
   Search,
   Share2,
   TrendingUp,
+  Truck,
   Users,
   XCircle,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { fetchVineAdminList } from '../../lib/vineHubApi';
 import { DealDetailModal } from '../../components/admin/DealDetailModal';
 import {
   Avatar,
@@ -199,8 +201,15 @@ export function DashboardPage() {
   const fadeUpInitial = shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 };
   const fadeUpAnimate = shouldReduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 };
 
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+  const vineSummaryQuery = useQuery({
+    queryKey: ['vine', 'admin', 'summary-badge'],
+    queryFn: () => fetchVineAdminList({ mode: 'jwt' }, { limit: 1, skip: 0 }),
+    staleTime: 60_000,
+    retry: 0,
+  });
   const [activeTab, setActiveTab] = useState<AdminTab>(
     () => resolveTabFromQueryParam(searchParams.get('tab')) ?? 'Overview',
   );
@@ -2124,6 +2133,86 @@ export function DashboardPage() {
                 </motion.div>
               ))}
             </section>
+
+            {/* Compact Vine Hub Summary Strip */}
+            <Card className="p-3 sm:p-4 flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Truck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                  <span className="sv-label font-semibold text-ink">Vine Hub</span>
+                  <span className="sv-micro text-ink-secondary">
+                    Parcel tracking &amp; handover
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigate('/admin/vine')}
+                >
+                  Open Vine Hub →
+                </Button>
+              </div>
+              {vineSummaryQuery.isLoading ? (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <Skeleton key={idx} variant="pill" />
+                  ))}
+                </div>
+              ) : vineSummaryQuery.isError ? (
+                <span className="sv-micro text-ink-secondary">
+                  Vine Hub counters unavailable right now. Open Vine Hub to retry.
+                </span>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {[
+                    {
+                      label: 'In Delivery',
+                      value: vineSummaryQuery.data?.counters.inDelivery ?? 0,
+                      tab: 'EXPECTED',
+                      tone: 'info' as const,
+                    },
+                    {
+                      label: 'Received at Hub',
+                      value: vineSummaryQuery.data?.counters.receivedAtHub ?? 0,
+                      tab: 'RECEIVED',
+                      tone: 'success' as const,
+                    },
+                    {
+                      label: 'Sent (Pending)',
+                      value:
+                        vineSummaryQuery.data?.counters.sentPendingApproval ?? 0,
+                      tab: 'SENT',
+                      tone: 'warning' as const,
+                    },
+                    {
+                      label: 'Completed',
+                      value: vineSummaryQuery.data?.counters.completed ?? 0,
+                      tab: 'COMPLETED',
+                      tone: 'neutral' as const,
+                    },
+                    {
+                      label: 'Unknown',
+                      value: vineSummaryQuery.data?.counters.unknown ?? 0,
+                      tab: 'UNKNOWN',
+                      tone: 'danger' as const,
+                    },
+                  ].map((stat) => (
+                    <button
+                      key={stat.tab}
+                      type="button"
+                      onClick={() => navigate(`/admin/vine?tab=${stat.tab}`)}
+                      className="p-2.5 rounded-[var(--r-sm)] border border-line bg-canvas flex items-center justify-between gap-2 text-left cursor-pointer min-h-11"
+                    >
+                      <span className="sv-micro text-ink-secondary truncate">
+                        {stat.label}
+                      </span>
+                      <Chip tone={stat.tone}>{stat.value}</Chip>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Card>
 
             {/* Recent Orders */}
             <motion.section

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Layers,
   Lock,
   LogOut,
   MoreHorizontal,
@@ -20,6 +21,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { AppShell } from '../../components/layout/AppShell';
 import {
   BottomSheet,
   Button,
@@ -31,6 +33,7 @@ import {
   Skeleton,
   Toast,
 } from '../../components/ui';
+import { useAuth } from '../../context/AuthContext';
 import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
 import {
@@ -52,6 +55,7 @@ import {
   upsertVineReceiver,
   VINE_ADMIN_PIN_KEY,
   VineApiError,
+  type VineAdminAuth,
   type VineExpectedItem,
   type VineMemberCode,
   type VineReceiverProfile,
@@ -105,19 +109,70 @@ function formatHandover(item: VineExpectedItem): string {
   return item.sentToPhone ? `${base} (${item.sentToPhone})` : base;
 }
 
-export function VineAdminPage() {
+export interface VineAdminPageProps {
+  embeddedInAdminShell?: boolean;
+}
+
+function parseInitialTab(raw: string | null): AdminTab {
+  const upper = (raw ?? '').trim().toUpperCase();
+  if (
+    upper === 'EXPECTED' ||
+    upper === 'RECEIVED' ||
+    upper === 'SENT' ||
+    upper === 'COMPLETED' ||
+    upper === 'UNKNOWN' ||
+    upper === 'RECEIVERS'
+  ) {
+    return upper;
+  }
+  return 'RECEIVED';
+}
+
+export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPageProps = {}) {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
+  const { user: authUser } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [pin, setPin] = useState<string>(() => loadVinePin(VINE_ADMIN_PIN_KEY));
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('RECEIVED');
+  const [activeTab, setActiveTab] = useState<AdminTab>(() =>
+    parseInitialTab(searchParams.get('tab')),
+  );
   const [memberFilter, setMemberFilter] = useState<'ALL' | VineMemberCode>('ALL');
   const [search, setSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const debouncedSearch = useDebounce(search, 300);
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab) {
+      setActiveTab(parseInitialTab(paramTab));
+    }
+  }, [searchParams]);
+
+  const selectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    resetPagination();
+    if (embeddedInAdminShell) {
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', tab);
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const adminAuth: VineAdminAuth | null = embeddedInAdminShell
+    ? { mode: 'jwt' }
+    : pin || null;
+  const authKey = embeddedInAdminShell ? 'jwt' : pin;
+
+  const invalidateVineCaches = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+  }, [queryClient]);
 
   const [extraItems, setExtraItems] = useState<VineExpectedItem[]>([]);
   const [skipCount, setSkipCount] = useState(0);
@@ -210,16 +265,16 @@ export function VineAdminPage() {
     activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS' ? 'ALL' : activeTab;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['vine', 'admin', 'list', pin, queryStatus, memberFilter, debouncedSearch],
+    queryKey: ['vine', 'admin', 'list', authKey, queryStatus, memberFilter, debouncedSearch],
     queryFn: () =>
-      fetchVineAdminList(pin, {
+      fetchVineAdminList(adminAuth!, {
         status: queryStatus,
         member: memberFilter,
         q: debouncedSearch,
         limit: PAGE_LIMIT,
         skip: 0,
       }),
-    enabled: Boolean(pin),
+    enabled: Boolean(adminAuth),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
     retry: (failureCount, err) =>
@@ -231,18 +286,24 @@ export function VineAdminPage() {
     isLoading: receiversLoading,
     refetch: refetchReceivers,
   } = useQuery({
-    queryKey: ['vine', 'admin', 'receivers', pin],
-    queryFn: () => fetchVineReceivers(pin),
-    enabled: Boolean(pin) && activeTab === 'RECEIVERS',
+    queryKey: ['vine', 'admin', 'receivers', authKey],
+    queryFn: () => fetchVineReceivers(adminAuth!),
+    enabled: Boolean(adminAuth) && activeTab === 'RECEIVERS',
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
 
   useEffect(() => {
-    if (pin && isError && error instanceof VineApiError && error.status === 401) {
+    if (
+      !embeddedInAdminShell &&
+      pin &&
+      isError &&
+      error instanceof VineApiError &&
+      error.status === 401
+    ) {
       handleLock();
     }
-  }, [pin, isError, error, handleLock]);
+  }, [embeddedInAdminShell, pin, isError, error, handleLock]);
 
   const items = useMemo(() => {
     const base = data?.items ?? [];
@@ -253,8 +314,18 @@ export function VineAdminPage() {
       seen.add(item.id);
       merged.push(item);
     }
-    return merged;
-  }, [data, extraItems]);
+    if (!dateFrom && !dateTo) return merged;
+    const fromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+    const toMs = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : null;
+    return merged.filter((item) => {
+      const refIso = item.sentAt || item.receivedAt || item.createdAt;
+      const ms = new Date(refIso).getTime();
+      if (!Number.isFinite(ms)) return true;
+      if (fromMs !== null && ms < fromMs) return false;
+      if (toMs !== null && ms > toMs) return false;
+      return true;
+    });
+  }, [data, extraItems, dateFrom, dateTo]);
 
   const resetPagination = () => {
     setExtraItems([]);
@@ -263,11 +334,11 @@ export function VineAdminPage() {
   };
 
   const handleLoadOlder = async () => {
-    if (!pin || loadingOlder || !data?.hasMore) return;
+    if (!adminAuth || loadingOlder || !data?.hasMore) return;
     setLoadingOlder(true);
     try {
       const nextSkip = skipCount + PAGE_LIMIT;
-      const res = await fetchVineAdminList(pin, {
+      const res = await fetchVineAdminList(adminAuth, {
         status: queryStatus,
         member: memberFilter,
         q: debouncedSearch,
@@ -287,10 +358,10 @@ export function VineAdminPage() {
   };
 
   const handleDownloadPdf = async () => {
-    if (!pin || exportingPdf) return;
+    if (!adminAuth || exportingPdf) return;
     setExportingPdf(true);
     try {
-      const pdfTarget = await fetchVineAdminList(pin, {
+      const pdfTarget = await fetchVineAdminList(adminAuth, {
         status:
           activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS'
             ? 'ALL'
@@ -318,12 +389,12 @@ export function VineAdminPage() {
   };
 
   const handlePublish = async (item: VineExpectedItem) => {
-    if (!pin || busyId === item.id) return;
+    if (!adminAuth || busyId === item.id) return;
     setBusyId(item.id);
     try {
-      await publishVineParcelToFixedStore(pin, item.id);
+      await publishVineParcelToFixedStore(adminAuth, item.id);
       showToast('Published ✓ to Fixed Store (Price on Request).', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to publish product.',
@@ -335,12 +406,12 @@ export function VineAdminPage() {
   };
 
   const handleUnpublish = async (item: VineExpectedItem) => {
-    if (!pin || busyId === item.id) return;
+    if (!adminAuth || busyId === item.id) return;
     setBusyId(item.id);
     try {
-      await unpublishVineParcelFromFixedStore(pin, item.id);
+      await unpublishVineParcelFromFixedStore(adminAuth, item.id);
       showToast('Product hidden from Fixed Store.', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to unpublish product.',
@@ -352,7 +423,7 @@ export function VineAdminPage() {
   };
 
   const handleAdminMarkSent = async (item: VineExpectedItem) => {
-    if (!pin || busyId === item.id) return;
+    if (!adminAuth || busyId === item.id) return;
     setBusyId(item.id);
     try {
       const memberCode =
@@ -360,10 +431,10 @@ export function VineAdminPage() {
           ? item.memberCode
           : '';
       await markVineParcelSent(
-        pin,
+        adminAuth,
         item.id,
         {
-          sentBy: 'Admin',
+          sentBy: authUser?.name || 'Admin',
           sentToMemberCode: memberCode,
           sentToName: `Member ${item.memberCode}`,
         },
@@ -375,7 +446,7 @@ export function VineAdminPage() {
           : 'Marked Sent / Gone.',
         'success',
       );
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to mark Sent / Gone.',
@@ -387,12 +458,12 @@ export function VineAdminPage() {
   };
 
   const handleApproveSent = async (item: VineExpectedItem) => {
-    if (!pin || busyId === item.id) return;
+    if (!adminAuth || busyId === item.id) return;
     setBusyId(item.id);
     try {
-      await approveVineSent(pin, item.id, 'Admin');
+      await approveVineSent(adminAuth, item.id, authUser?.name || 'Admin');
       showToast(`Handover approved ✓ (Member ${item.memberCode}).`, 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to approve handover.',
@@ -405,14 +476,14 @@ export function VineAdminPage() {
 
   const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin || !rejectTarget || busyId === rejectTarget.id) return;
+    if (!adminAuth || !rejectTarget || busyId === rejectTarget.id) return;
     setBusyId(rejectTarget.id);
     try {
-      await rejectVineSent(pin, rejectTarget.id, rejectReason.trim() || undefined);
+      await rejectVineSent(adminAuth, rejectTarget.id, rejectReason.trim() || undefined);
       setRejectTarget(null);
       setRejectReason('');
       showToast('Reverted back to Received at Hub.', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to revert parcel.',
@@ -455,21 +526,21 @@ export function VineAdminPage() {
 
   const handleConfirmDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin || !isDeleteConfirmed || deleting) return;
+    if (!adminAuth || !isDeleteConfirmed || deleting) return;
     setDeleting(true);
     try {
       if (deleteItemTarget) {
-        await deleteVineItem(pin, deleteItemTarget.id, {
+        await deleteVineItem(adminAuth, deleteItemTarget.id, {
           confirm: true,
           hideProduct: deleteHideProduct,
         });
         showToast('Vine item deleted.', 'success');
       } else if (deleteLogTarget) {
-        await deleteVineLog(pin, deleteLogTarget.id, true);
+        await deleteVineLog(adminAuth, deleteLogTarget.id, true);
         showToast('Unknown log deleted.', 'success');
       }
       closeDeleteModal();
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to delete entry.',
@@ -482,14 +553,14 @@ export function VineAdminPage() {
 
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin || !assignTarget || assigning) return;
+    if (!adminAuth || !assignTarget || assigning) return;
     if (!assignOrderNo.trim() || !assignTitle.trim()) {
       showToast('Order Number and Product Title are required.', 'danger');
       return;
     }
     setAssigning(true);
     try {
-      await assignVineUnknownLog(pin, assignTarget.id, {
+      await assignVineUnknownLog(adminAuth, assignTarget.id, {
         memberCode: assignMember,
         orderNumber: assignOrderNo.trim(),
         productTitle: assignTitle.trim(),
@@ -501,7 +572,7 @@ export function VineAdminPage() {
       setAssignTitle('');
       setAssignAmwb('');
       showToast('Unknown parcel assigned to Vine Hub.', 'success');
-      void queryClient.invalidateQueries({ queryKey: ['vine', 'admin'] });
+      invalidateVineCaches();
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to assign parcel.',
@@ -514,14 +585,14 @@ export function VineAdminPage() {
 
   const handleSaveReceiver = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin || savingReceiver) return;
+    if (!adminAuth || savingReceiver) return;
     if (newReceiverName.trim().length < 2 || newReceiverPin.trim().length < 3) {
       showToast('Enter receiver name and a PIN (min 3 characters).', 'danger');
       return;
     }
     setSavingReceiver(true);
     try {
-      await upsertVineReceiver(pin, {
+      await upsertVineReceiver(adminAuth, {
         name: newReceiverName.trim(),
         pin: newReceiverPin.trim(),
         linkedMediatorName: newReceiverMediatorName.trim() || null,
@@ -546,14 +617,14 @@ export function VineAdminPage() {
 
   const handleResetPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin || !resetPinTarget || resettingPin) return;
+    if (!adminAuth || !resetPinTarget || resettingPin) return;
     if (resetPinValue.trim().length < 3) {
       showToast('New PIN must be at least 3 characters.', 'danger');
       return;
     }
     setResettingPin(true);
     try {
-      await resetVineReceiverPin(pin, resetPinTarget.id, resetPinValue.trim());
+      await resetVineReceiverPin(adminAuth, resetPinTarget.id, resetPinValue.trim());
       setResetPinTarget(null);
       setResetPinValue('');
       showToast(`PIN reset for ${resetPinTarget.name}.`, 'success');
@@ -569,10 +640,10 @@ export function VineAdminPage() {
   };
 
   const handleDisableReceiver = async (r: VineReceiverProfile) => {
-    if (!pin || busyId === r.id) return;
+    if (!adminAuth || busyId === r.id) return;
     setBusyId(r.id);
     try {
-      await disableVineReceiver(pin, r.id);
+      await disableVineReceiver(adminAuth, r.id);
       showToast(`${r.name} disabled.`, 'success');
       void refetchReceivers();
     } catch (err) {
@@ -585,7 +656,11 @@ export function VineAdminPage() {
     }
   };
 
-  if (!pin) {
+  if (!embeddedInAdminShell && authUser?.role === 'admin') {
+    return <Navigate to="/admin/vine" replace />;
+  }
+
+  if (!embeddedInAdminShell && !pin) {
     return (
       <div className="min-h-dvh bg-canvas text-ink flex items-center justify-center px-6 py-10">
         <Card className="w-full max-w-sm p-6 flex flex-col gap-5">
@@ -638,22 +713,20 @@ export function VineAdminPage() {
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
     : { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 } };
 
-  return (
-    <div className="min-h-dvh bg-canvas text-ink pb-14">
-      <header className="sticky top-0 z-20 sv-glass border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Logo size="sm" />
-            <div className="flex flex-col min-w-0">
-              <span className="sv-label font-semibold text-ink truncate">
-                Vine Hub — Admin Control
-              </span>
-              <span className="sv-micro text-ink-secondary">
-                Isolated from core portals
-              </span>
+  const mainContent = (
+    <div className="flex flex-col gap-5 pb-20 md:pb-6">
+      {embeddedInAdminShell && (
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Package className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+              <h1 className="sv-h1 text-ink m-0">Vine Hub</h1>
+              <Chip tone="info">Members A / B / C</Chip>
             </div>
+            <p className="sv-label text-ink-secondary m-0">
+              Track sealed parcels, approve handovers, manage receiver PINs &amp; publish to Fixed Store.
+            </p>
           </div>
-
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               type="button"
@@ -667,7 +740,7 @@ export function VineAdminPage() {
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
               loading={isFetching}
               onClick={() => {
@@ -677,23 +750,21 @@ export function VineAdminPage() {
               aria-label="Refresh Vine Hub list"
               leftIcon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
             >
-              <span className="hidden sm:inline">Refresh</span>
+              Refresh
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleLock}
-              aria-label="Lock Vine Admin"
-              leftIcon={<LogOut className="w-4 h-4" aria-hidden="true" />}
+            <Link
+              to="/vine-scan-receiver"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1"
             >
-              <span className="hidden sm:inline">Lock</span>
-            </Button>
+              <span>Receiver Page</span>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+            </Link>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
         {/* Top KPI Counters */}
         <section
           aria-label="Vine Hub summary counters"
@@ -709,10 +780,7 @@ export function VineAdminPage() {
             <button
               key={stat.label}
               type="button"
-              onClick={() => {
-                setActiveTab(stat.tab);
-                resetPagination();
-              }}
+              onClick={() => selectTab(stat.tab)}
               className="text-left border-0 bg-transparent p-0 cursor-pointer"
             >
               <Card className="p-4 flex flex-col gap-1.5 h-full">
@@ -739,10 +807,7 @@ export function VineAdminPage() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  resetPagination();
-                }}
+                onClick={() => selectTab(tab.id)}
                 aria-pressed={active}
                 className={`sv-chip shrink-0 cursor-pointer min-h-11 px-4 ${
                   active ? 'sv-chip--success' : 'sv-chip--neutral'
@@ -754,44 +819,79 @@ export function VineAdminPage() {
           })}
         </nav>
 
-        {/* Member Filter Pills + Search (for item tabs) */}
+        {/* Member Filter Pills + Date Filter + Search (for item tabs) */}
         {activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {MEMBER_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => {
-                    setMemberFilter(f.id);
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {MEMBER_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      setMemberFilter(f.id);
+                      resetPagination();
+                    }}
+                    aria-pressed={memberFilter === f.id}
+                    className={`sv-chip cursor-pointer min-h-10 px-3.5 ${
+                      memberFilter === f.id ? 'sv-chip--info' : 'sv-chip--neutral'
+                    }`.trim()}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="w-full sm:w-80">
+                <Input
+                  type="search"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
                     resetPagination();
                   }}
-                  aria-pressed={memberFilter === f.id}
-                  className={`sv-chip cursor-pointer min-h-10 px-3.5 ${
-                    memberFilter === f.id ? 'sv-chip--info' : 'sv-chip--neutral'
-                  }`.trim()}
-                >
-                  {f.label}
-                </button>
-              ))}
+                  onClear={() => {
+                    setSearch('');
+                    resetPagination();
+                  }}
+                  placeholder="Search order #, AMWB, tracking, recipient"
+                  aria-label="Search Vine Hub records"
+                  leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+                />
+              </div>
             </div>
 
-            <div className="w-full sm:w-80">
-              <Input
-                type="search"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  resetPagination();
-                }}
-                onClear={() => {
-                  setSearch('');
-                  resetPagination();
-                }}
-                placeholder="Search order #, AMWB, tracking, recipient"
-                aria-label="Search Vine Hub records"
-                leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
-              />
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="w-40">
+                <Input
+                  type="date"
+                  label="From Date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                />
+              </div>
+              <div className="w-40">
+                <Input
+                  type="date"
+                  label="To Date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                />
+              </div>
+              {(dateFrom || dateTo) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                  }}
+                  className="min-h-10"
+                >
+                  Clear Dates
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -933,10 +1033,33 @@ export function VineAdminPage() {
                                 Tracking: {item.trackingId}
                               </span>
                             )}
+                            {item.recipient && (
+                              <span className="sv-micro">
+                                Ship-To: {item.recipient}
+                              </span>
+                            )}
                             {item.expectedDate && (
                               <span className="sv-micro">
                                 Expected: {item.expectedDate}
                               </span>
+                            )}
+                            {item.linkedMediatorName && (
+                              <Link
+                                to="/admin/users"
+                                className="sv-micro text-accent no-underline font-medium"
+                              >
+                                Member: {item.memberCode} (Linked Mediator:{' '}
+                                {item.linkedMediatorName})
+                              </Link>
+                            )}
+                            {item.publishedProductId && (
+                              <Link
+                                to={`/admin/products/${item.publishedProductId}/edit`}
+                                className="sv-micro text-accent no-underline font-medium tabular-nums"
+                              >
+                                Published to Fixed Store: Product #
+                                {item.publishedProductId.slice(-6)} (Edit)
+                              </Link>
                             )}
                             {item.receivedAt && (
                               <span className="sv-micro tabular-nums">
@@ -992,8 +1115,15 @@ export function VineAdminPage() {
                                   to={`/admin/products/${item.publishedProductId}/edit`}
                                   className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-1.5"
                                 >
-                                  <span>Edit Product</span>
+                                  <span>Edit Fixed Product</span>
                                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </Link>
+                                <Link
+                                  to="/admin/fixed-catalog"
+                                  className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1.5"
+                                >
+                                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Open Fixed Catalog</span>
                                 </Link>
                                 <Button
                                   type="button"
@@ -1162,7 +1292,9 @@ export function VineAdminPage() {
                             {r.isActive ? 'Active' : 'Disabled'}
                           </Chip>
                           {r.linkedMediatorName && (
-                            <Chip tone="info">{r.linkedMediatorName}</Chip>
+                            <Link to="/admin/users" className="no-underline">
+                              <Chip tone="info">{r.linkedMediatorName}</Chip>
+                            </Link>
                           )}
                         </div>
                         <span className="sv-micro text-ink-secondary tabular-nums">
@@ -1287,8 +1419,11 @@ export function VineAdminPage() {
             )}
           </section>
         )}
-      </main>
+    </div>
+  );
 
+  const modals = (
+    <>
       {/* Reset Receiver PIN Modal */}
       <BottomSheet
         open={Boolean(resetPinTarget)}
@@ -1514,6 +1649,77 @@ export function VineAdminPage() {
       </BottomSheet>
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
+    </>
+  );
+
+  if (embeddedInAdminShell) {
+    return (
+      <AppShell variant="admin" title="Vine Hub">
+        {mainContent}
+        {modals}
+      </AppShell>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh bg-canvas text-ink pb-14">
+      <header className="sticky top-0 z-20 sv-glass border-b border-line">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Logo size="sm" />
+            <div className="flex flex-col min-w-0">
+              <span className="sv-label font-semibold text-ink truncate">
+                Vine Hub — Admin Control
+              </span>
+              <span className="sv-micro text-ink-secondary">
+                Legacy PIN mode
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={exportingPdf}
+              onClick={() => void handleDownloadPdf()}
+              leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+            >
+              Download PDF
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={isFetching}
+              onClick={() => {
+                resetPagination();
+                void refetch();
+              }}
+              aria-label="Refresh Vine Hub list"
+              leftIcon={<RefreshCw className="w-4 h-4" aria-hidden="true" />}
+            >
+              <span className="hidden sm:inline">Refresh</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleLock}
+              aria-label="Lock Vine Admin"
+              leftIcon={<LogOut className="w-4 h-4" aria-hidden="true" />}
+            >
+              <span className="hidden sm:inline">Lock</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-5">
+        {mainContent}
+      </main>
+      {modals}
     </div>
   );
 }

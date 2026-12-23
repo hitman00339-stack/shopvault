@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { Resend } from 'resend';
 import { prisma } from '../prisma';
+import { authenticate, type AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
@@ -55,7 +56,7 @@ interface VineReceiverInfo {
   linkedMediatorName?: string | null;
 }
 
-interface VineRequest extends Request {
+interface VineRequest extends AuthenticatedRequest {
   vineReceiver?: VineReceiverInfo;
   isVineAdmin?: boolean;
 }
@@ -139,11 +140,34 @@ async function requireReceiverPin(
   next();
 }
 
-const requireAdminPin = requireVineSecret(
-  'VINE_ADMIN_PIN',
-  'x-vine-admin-pin',
-  'Admin PIN',
-);
+function requireVineAdminOrAdminJwt(
+  req: VineRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const adminExpected = (process.env.VINE_ADMIN_PIN ?? '').trim();
+  const adminProvided = getHeaderString(req, 'x-vine-admin-pin');
+  if (adminExpected && adminProvided && safeEquals(adminProvided, adminExpected)) {
+    req.isVineAdmin = true;
+    next();
+    return;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    authenticate(req, res, () => {
+      if (req.user?.role?.toLowerCase() === 'admin') {
+        req.isVineAdmin = true;
+        next();
+        return;
+      }
+      res.status(403).json({ error: 'Admin access required.' });
+    });
+    return;
+  }
+
+  res.status(401).json({ error: 'Invalid Admin PIN or Admin authentication.' });
+}
 
 async function requireReceiverOrAdminPin(
   req: VineRequest,
@@ -158,6 +182,19 @@ async function requireReceiverOrAdminPin(
     return;
   }
 
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    authenticate(req, res, () => {
+      if (req.user?.role?.toLowerCase() === 'admin') {
+        req.isVineAdmin = true;
+        next();
+        return;
+      }
+      res.status(403).json({ error: 'Admin access required.' });
+    });
+    return;
+  }
+
   const receiverProvided = getHeaderString(req, 'x-vine-receiver-pin');
   if (receiverProvided) {
     const receiver = await lookupReceiverByPin(receiverProvided);
@@ -168,7 +205,7 @@ async function requireReceiverOrAdminPin(
     }
   }
 
-  res.status(401).json({ error: 'Invalid Receiver or Admin PIN.' });
+  res.status(401).json({ error: 'Invalid Receiver or Admin authentication.' });
 }
 
 function resolveReceiverAttribution(req: VineRequest): {
@@ -738,10 +775,10 @@ function extractIdsFromTextBlob(
     key: 'shipmentId' | 'trackingId' | 'amwb';
     re: RegExp;
   }> = [
-    { key: 'shipmentId', re: /[?&#"](?:shipmentId|shipment_id|packageId)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
-    { key: 'trackingId', re: /[?&#"](?:trackingId|tracking_id|trackingNumber)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
-    { key: 'amwb', re: /[?&#"](?:amwb|awb|waybill)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,24})/i },
-  ];
+      { key: 'shipmentId', re: /[?&#"](?:shipmentId|shipment_id|packageId)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
+      { key: 'trackingId', re: /[?&#"](?:trackingId|tracking_id|trackingNumber)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,40})/i },
+      { key: 'amwb', re: /[?&#"](?:amwb|awb|waybill)["']?\s*[:=]\s*["']?([A-Za-z0-9\-_]{6,24})/i },
+    ];
 
   for (const p of queryParamPatterns) {
     const m = blob.match(p.re);
@@ -842,7 +879,7 @@ async function safelyEnrichFromTrackUrl(
         totalBytes += chunk.value.byteLength;
         bodyText += decoder.decode(chunk.value, { stream: true });
       }
-      await reader.cancel().catch(() => {});
+      await reader.cancel().catch(() => { });
     } else {
       bodyText = (await res.text()).slice(0, TRACK_FETCH_MAX_BYTES);
     }
@@ -1130,7 +1167,7 @@ router.post('/receiver-login', async (req: Request, res: Response): Promise<void
 
 router.get(
   '/receivers',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (_req: Request, res: Response): Promise<void> => {
     try {
       await ensureDefaultVineReceivers();
@@ -1153,7 +1190,7 @@ router.get(
 
 router.post(
   '/receivers',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const body = (req.body ?? {}) as {
@@ -1184,8 +1221,8 @@ router.post(
       const existing = body.id
         ? await prisma.vineReceiver.findUnique({ where: { id: body.id.trim() } })
         : await prisma.vineReceiver.findFirst({
-            where: { name: { equals: name, mode: 'insensitive' } },
-          });
+          where: { name: { equals: name, mode: 'insensitive' } },
+        });
 
       if (!existing && pin.length < 3) {
         res.status(400).json({ error: 'PIN is required (min 3 characters).' });
@@ -1207,26 +1244,26 @@ router.post(
 
       const saved = existing
         ? await prisma.vineReceiver.update({
-            where: { id: existing.id },
-            data: {
-              name,
-              ...(pin ? { pin } : {}),
-              linkedMediatorId,
-              linkedMediatorName,
-              isActive,
-            },
-            select: VINE_RECEIVER_PUBLIC_SELECT,
-          })
+          where: { id: existing.id },
+          data: {
+            name,
+            ...(pin ? { pin } : {}),
+            linkedMediatorId,
+            linkedMediatorName,
+            isActive,
+          },
+          select: VINE_RECEIVER_PUBLIC_SELECT,
+        })
         : await prisma.vineReceiver.create({
-            data: {
-              name,
-              pin,
-              linkedMediatorId,
-              linkedMediatorName,
-              isActive,
-            },
-            select: VINE_RECEIVER_PUBLIC_SELECT,
-          });
+          data: {
+            name,
+            pin,
+            linkedMediatorId,
+            linkedMediatorName,
+            isActive,
+          },
+          select: VINE_RECEIVER_PUBLIC_SELECT,
+        });
 
       res.status(existing ? 200 : 201).json({
         ok: true,
@@ -1241,7 +1278,7 @@ router.post(
 
 router.patch(
   '/receivers/:id/pin',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -1289,7 +1326,7 @@ router.patch(
 
 router.delete(
   '/receivers/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -1469,10 +1506,10 @@ router.get(
           : '';
       const validStatus =
         rawStatus === 'EXPECTED' ||
-        rawStatus === 'RECEIVED' ||
-        rawStatus === 'SENT' ||
-        rawStatus === 'COMPLETED' ||
-        rawStatus === 'HANDED_OVER'
+          rawStatus === 'RECEIVED' ||
+          rawStatus === 'SENT' ||
+          rawStatus === 'COMPLETED' ||
+          rawStatus === 'HANDED_OVER'
           ? rawStatus
           : undefined;
 
@@ -2035,9 +2072,9 @@ router.post(
         !isAdminCaller && attr.receiverName !== 'Receiver'
           ? attr.receiverName
           : (typeof body.sentBy === 'string' && body.sentBy.trim()
-              ? body.sentBy.trim().slice(0, 80)
-              : getHeaderString(req, 'x-vine-actor').slice(0, 80)) ||
-            attr.receiverName;
+            ? body.sentBy.trim().slice(0, 80)
+            : getHeaderString(req, 'x-vine-actor').slice(0, 80)) ||
+          attr.receiverName;
 
       const sentToMemberCode = normalizeMemberCode(body.sentToMemberCode);
       const sentToName =
@@ -2109,8 +2146,8 @@ router.post(
 
 router.post(
   '/approve-sent/:id',
-  requireAdminPin,
-  async (req: Request, res: Response): Promise<void> => {
+  requireVineAdminOrAdminJwt,
+  async (req: VineRequest, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
       const body = (req.body ?? {}) as { approvedBy?: string };
@@ -2138,7 +2175,7 @@ router.post(
       const approvedBy =
         typeof body.approvedBy === 'string' && body.approvedBy.trim()
           ? body.approvedBy.trim().slice(0, 80)
-          : 'Admin';
+          : req.user?.name || 'Admin';
 
       const updated = await prisma.vineExpected.update({
         where: { id: existing.id },
@@ -2166,7 +2203,7 @@ router.post(
 
 router.post(
   '/reject-sent/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -2240,7 +2277,7 @@ router.post(
 
 router.post(
   '/handover/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -2328,7 +2365,7 @@ router.post(
 
 router.get(
   '/list',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const { limit, skip } = parsePagination(req.query);
@@ -2339,10 +2376,10 @@ router.get(
           : '';
       const validStatus =
         rawStatus === 'EXPECTED' ||
-        rawStatus === 'RECEIVED' ||
-        rawStatus === 'SENT' ||
-        rawStatus === 'COMPLETED' ||
-        rawStatus === 'HANDED_OVER'
+          rawStatus === 'RECEIVED' ||
+          rawStatus === 'SENT' ||
+          rawStatus === 'COMPLETED' ||
+          rawStatus === 'HANDED_OVER'
           ? rawStatus
           : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2358,6 +2395,7 @@ router.get(
         where.OR = [
           { orderNumber: { contains: q, mode: 'insensitive' } },
           { productTitle: { contains: q, mode: 'insensitive' } },
+
           { amwb: { contains: q, mode: 'insensitive' } },
           { trackingId: { contains: q, mode: 'insensitive' } },
           { shipmentId: { contains: q, mode: 'insensitive' } },
@@ -2374,6 +2412,8 @@ router.get(
         completed,
         unknownCount,
         unknownLogs,
+        receiversList,
+        publishedRows,
       ] = await Promise.all([
         prisma.vineExpected.findMany({
           where,
@@ -2396,13 +2436,55 @@ router.get(
           orderBy: { receivedAt: 'desc' },
           take: 50,
         }),
+        prisma.vineReceiver.findMany({
+          select: {
+            id: true,
+            name: true,
+            linkedMediatorId: true,
+            linkedMediatorName: true,
+          },
+        }),
+        prisma.vineExpected.findMany({
+          where: { publishedProductId: { not: null } },
+          select: { publishedProductId: true },
+        }),
       ]);
 
-      const items = rows.map(serializeExpected);
+      const receiverMap = new Map(receiversList.map((r) => [r.id, r]));
+      const items = rows.map((row) => {
+        const serialized = serializeExpected(row);
+        const recInfo = row.receivedByReceiverId
+          ? receiverMap.get(row.receivedByReceiverId)
+          : undefined;
+        const sentInfo = row.sentByReceiverId
+          ? receiverMap.get(row.sentByReceiverId)
+          : undefined;
+        const linkedMediatorId =
+          sentInfo?.linkedMediatorId ?? recInfo?.linkedMediatorId ?? null;
+        const linkedMediatorName =
+          sentInfo?.linkedMediatorName ?? recInfo?.linkedMediatorName ?? null;
+        return {
+          ...serialized,
+          receivedByLinkedMediatorId: recInfo?.linkedMediatorId ?? null,
+          receivedByLinkedMediatorName: recInfo?.linkedMediatorName ?? null,
+          sentByLinkedMediatorId: sentInfo?.linkedMediatorId ?? null,
+          sentByLinkedMediatorName: sentInfo?.linkedMediatorName ?? null,
+          linkedMediatorId,
+          linkedMediatorName,
+        };
+      });
+      const publishedProductIds = Array.from(
+        new Set(
+          publishedRows
+            .map((r) => r.publishedProductId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
       res.json({
         items,
         total,
         hasMore: skip + items.length < total,
+        publishedProductIds,
         counters: {
           inDelivery,
           receivedAtHub,
@@ -2437,7 +2519,7 @@ router.get(
 // Helper: Admin manually converts an unknown tray log into VineExpected
 router.post(
   '/unknown/:logId/assign',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const logId = String(req.params.logId ?? '').trim();
@@ -2522,7 +2604,7 @@ router.post(
 
 router.delete(
   '/item/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -2584,7 +2666,7 @@ router.delete(
 
 router.delete(
   '/log/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -2619,7 +2701,7 @@ router.delete(
 // Helper: Admin deletes an unknown tray log (legacy alias)
 router.delete(
   '/unknown/:logId',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const logId = String(req.params.logId ?? '').trim();
@@ -2646,7 +2728,7 @@ router.delete(
 
 router.post(
   '/publish/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
@@ -2723,7 +2805,7 @@ router.post(
 
 router.post(
   '/unpublish/:id',
-  requireAdminPin,
+  requireVineAdminOrAdminJwt,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();

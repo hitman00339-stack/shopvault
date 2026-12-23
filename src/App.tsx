@@ -444,6 +444,18 @@ export function App() {
             }
           />
           <Route
+            path="/admin/vine"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <VineAdminPage embeddedInAdminShell />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/admin/products/new"
             element={
               <ProtectedRoute allowedRoles={['admin']}>
