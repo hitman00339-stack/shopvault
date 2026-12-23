@@ -17,6 +17,8 @@ import {
   Send,
   Sparkles,
   Trash2,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import {
   BottomSheet,
@@ -37,22 +39,33 @@ import {
   clearVinePin,
   deleteVineItem,
   deleteVineLog,
+  disableVineReceiver,
   fetchVineAdminList,
+  fetchVineReceivers,
   loadVinePin,
   markVineParcelSent,
   publishVineParcelToFixedStore,
   rejectVineSent,
+  resetVineReceiverPin,
   saveVinePin,
   unpublishVineParcelFromFixedStore,
+  upsertVineReceiver,
   VINE_ADMIN_PIN_KEY,
   VineApiError,
   type VineExpectedItem,
   type VineMemberCode,
+  type VineReceiverProfile,
   type VineStatus,
   type VineUnknownLog,
 } from '../../lib/vineHubApi';
 
-type AdminTab = 'EXPECTED' | 'RECEIVED' | 'SENT' | 'COMPLETED' | 'UNKNOWN';
+type AdminTab =
+  | 'EXPECTED'
+  | 'RECEIVED'
+  | 'SENT'
+  | 'COMPLETED'
+  | 'UNKNOWN'
+  | 'RECEIVERS';
 
 const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'EXPECTED', label: 'In Delivery' },
@@ -60,6 +73,7 @@ const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'SENT', label: 'Sent (Pending Approval)' },
   { id: 'COMPLETED', label: 'Completed' },
   { id: 'UNKNOWN', label: 'Unknown' },
+  { id: 'RECEIVERS', label: 'Receivers' },
 ];
 
 const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
@@ -135,6 +149,16 @@ export function VineAdminPage() {
   const [assignMarkReceived, setAssignMarkReceived] = useState(true);
   const [assigning, setAssigning] = useState(false);
 
+  // Receivers management state
+  const [newReceiverName, setNewReceiverName] = useState('');
+  const [newReceiverPin, setNewReceiverPin] = useState('');
+  const [newReceiverMediatorName, setNewReceiverMediatorName] = useState('');
+  const [newReceiverMediatorId, setNewReceiverMediatorId] = useState('');
+  const [savingReceiver, setSavingReceiver] = useState(false);
+  const [resetPinTarget, setResetPinTarget] = useState<VineReceiverProfile | null>(null);
+  const [resetPinValue, setResetPinValue] = useState('');
+  const [resettingPin, setResettingPin] = useState(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
@@ -183,7 +207,7 @@ export function VineAdminPage() {
   };
 
   const queryStatus: VineStatus | 'ALL' =
-    activeTab === 'UNKNOWN' ? 'ALL' : activeTab;
+    activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS' ? 'ALL' : activeTab;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['vine', 'admin', 'list', pin, queryStatus, memberFilter, debouncedSearch],
@@ -200,6 +224,18 @@ export function VineAdminPage() {
     refetchOnWindowFocus: true,
     retry: (failureCount, err) =>
       !(err instanceof VineApiError && err.status === 401) && failureCount < 1,
+  });
+
+  const {
+    data: receiversData,
+    isLoading: receiversLoading,
+    refetch: refetchReceivers,
+  } = useQuery({
+    queryKey: ['vine', 'admin', 'receivers', pin],
+    queryFn: () => fetchVineReceivers(pin),
+    enabled: Boolean(pin) && activeTab === 'RECEIVERS',
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
   });
 
   useEffect(() => {
@@ -255,7 +291,10 @@ export function VineAdminPage() {
     setExportingPdf(true);
     try {
       const pdfTarget = await fetchVineAdminList(pin, {
-        status: activeTab === 'UNKNOWN' ? 'ALL' : activeTab,
+        status:
+          activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS'
+            ? 'ALL'
+            : activeTab,
         member: memberFilter,
         q: debouncedSearch,
         limit: 200,
@@ -473,6 +512,79 @@ export function VineAdminPage() {
     }
   };
 
+  const handleSaveReceiver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pin || savingReceiver) return;
+    if (newReceiverName.trim().length < 2 || newReceiverPin.trim().length < 3) {
+      showToast('Enter receiver name and a PIN (min 3 characters).', 'danger');
+      return;
+    }
+    setSavingReceiver(true);
+    try {
+      await upsertVineReceiver(pin, {
+        name: newReceiverName.trim(),
+        pin: newReceiverPin.trim(),
+        linkedMediatorName: newReceiverMediatorName.trim() || null,
+        linkedMediatorId: newReceiverMediatorId.trim() || null,
+        isActive: true,
+      });
+      setNewReceiverName('');
+      setNewReceiverPin('');
+      setNewReceiverMediatorName('');
+      setNewReceiverMediatorId('');
+      showToast('Receiver saved.', 'success');
+      void refetchReceivers();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to save receiver.',
+        'danger',
+      );
+    } finally {
+      setSavingReceiver(false);
+    }
+  };
+
+  const handleResetPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pin || !resetPinTarget || resettingPin) return;
+    if (resetPinValue.trim().length < 3) {
+      showToast('New PIN must be at least 3 characters.', 'danger');
+      return;
+    }
+    setResettingPin(true);
+    try {
+      await resetVineReceiverPin(pin, resetPinTarget.id, resetPinValue.trim());
+      setResetPinTarget(null);
+      setResetPinValue('');
+      showToast(`PIN reset for ${resetPinTarget.name}.`, 'success');
+      void refetchReceivers();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to reset PIN.',
+        'danger',
+      );
+    } finally {
+      setResettingPin(false);
+    }
+  };
+
+  const handleDisableReceiver = async (r: VineReceiverProfile) => {
+    if (!pin || busyId === r.id) return;
+    setBusyId(r.id);
+    try {
+      await disableVineReceiver(pin, r.id);
+      showToast(`${r.name} disabled.`, 'success');
+      void refetchReceivers();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to disable receiver.',
+        'danger',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (!pin) {
     return (
       <div className="min-h-dvh bg-canvas text-ink flex items-center justify-center px-6 py-10">
@@ -643,7 +755,7 @@ export function VineAdminPage() {
         </nav>
 
         {/* Member Filter Pills + Search (for item tabs) */}
-        {activeTab !== 'UNKNOWN' && (
+        {activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               {MEMBER_FILTERS.map((f) => (
@@ -685,7 +797,7 @@ export function VineAdminPage() {
         )}
 
         {/* Item Tabs Content */}
-        {activeTab !== 'UNKNOWN' &&
+        {activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' &&
           (isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
@@ -828,22 +940,20 @@ export function VineAdminPage() {
                             )}
                             {item.receivedAt && (
                               <span className="sv-micro tabular-nums">
-                                Received: {formatDateTime(item.receivedAt)}
+                                Received by {item.receivedByReceiverName || 'Receiver'} at{' '}
+                                {formatDateTime(item.receivedAt)}
                               </span>
                             )}
                             {item.sentAt && (
                               <span className="sv-micro tabular-nums">
-                                Sent: {formatDateTime(item.sentAt)}
-                              </span>
-                            )}
-                            {(item.sentToName || item.sentToMemberCode) && (
-                              <span className="sv-micro">
-                                Handed Over To: {formatHandover(item)}
+                                Sent by {item.sentByReceiverName || item.sentBy || 'Receiver'} at{' '}
+                                {formatDateTime(item.sentAt)} → {formatHandover(item)}
                               </span>
                             )}
                             {item.approvedAt && (
                               <span className="sv-micro tabular-nums">
-                                Approved: {formatDateTime(item.approvedAt)}
+                                Approved by {item.approvedBy || 'Admin'} at{' '}
+                                {formatDateTime(item.approvedAt)}
                               </span>
                             )}
                           </div>
@@ -970,8 +1080,130 @@ export function VineAdminPage() {
             </>
           ))}
 
+        {/* Receivers Management Tab */}
+        {activeTab === 'RECEIVERS' && (
+          <section aria-label="Manage Vine receivers" className="flex flex-col gap-4">
+            <Card className="p-4 sm:p-5 flex flex-col gap-4">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-5 h-5 text-accent" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Add / Update Receiver</h2>
+              </div>
+              <form
+                onSubmit={(e) => void handleSaveReceiver(e)}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+              >
+                <Input
+                  type="text"
+                  label="Receiver Name *"
+                  value={newReceiverName}
+                  onChange={(e) => setNewReceiverName(e.target.value)}
+                  placeholder="e.g. Sudhanshu"
+                  required
+                />
+                <Input
+                  type="password"
+                  label="PIN *"
+                  value={newReceiverPin}
+                  onChange={(e) => setNewReceiverPin(e.target.value)}
+                  placeholder="Min 3 chars"
+                  required
+                />
+                <Input
+                  type="text"
+                  label="Linked Mediator Name (Optional)"
+                  value={newReceiverMediatorName}
+                  onChange={(e) => setNewReceiverMediatorName(e.target.value)}
+                  placeholder="e.g. Sudhanshu (Mediator)"
+                />
+                <Input
+                  type="text"
+                  label="Linked Mediator ID (Optional)"
+                  value={newReceiverMediatorId}
+                  onChange={(e) => setNewReceiverMediatorId(e.target.value)}
+                  placeholder="User.id"
+                />
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={savingReceiver}
+                    leftIcon={<UserPlus className="w-4 h-4" aria-hidden="true" />}
+                  >
+                    Save Receiver
+                  </Button>
+                </div>
+              </form>
+            </Card>
+
+            <Card className="p-4 sm:p-5 flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-5 h-5 text-accent" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Configured Receivers</h2>
+              </div>
+              {receiversLoading ? (
+                <Skeleton variant="text" />
+              ) : (receiversData?.receivers ?? []).length === 0 ? (
+                <p className="sv-label text-ink-secondary m-0">
+                  No receivers found.
+                </p>
+              ) : (
+                <div className="divide-y divide-line">
+                  {(receiversData?.receivers ?? []).map((r) => (
+                    <div
+                      key={r.id}
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex flex-col gap-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="sv-body font-semibold text-ink">
+                            {r.name}
+                          </span>
+                          <Chip tone={r.isActive ? 'success' : 'neutral'}>
+                            {r.isActive ? 'Active' : 'Disabled'}
+                          </Chip>
+                          {r.linkedMediatorName && (
+                            <Chip tone="info">{r.linkedMediatorName}</Chip>
+                          )}
+                        </div>
+                        <span className="sv-micro text-ink-secondary tabular-nums">
+                          Added: {formatDateTime(r.createdAt ?? null)} · PIN hidden
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setResetPinTarget(r);
+                            setResetPinValue('');
+                          }}
+                        >
+                          Reset PIN
+                        </Button>
+                        {r.isActive && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            loading={busyId === r.id}
+                            onClick={() => void handleDisableReceiver(r)}
+                          >
+                            Disable
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </section>
+        )}
+
         {/* Unknown Scanned Section */}
-        {(activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
+        {activeTab !== 'RECEIVERS' && (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
           <section
             aria-label="Unknown scanned parcels"
             className="flex flex-col gap-3 pt-4 border-t border-line"
@@ -1056,6 +1288,36 @@ export function VineAdminPage() {
           </section>
         )}
       </main>
+
+      {/* Reset Receiver PIN Modal */}
+      <BottomSheet
+        open={Boolean(resetPinTarget)}
+        onClose={() => setResetPinTarget(null)}
+        title={resetPinTarget ? `Reset PIN — ${resetPinTarget.name}` : 'Reset PIN'}
+        variant="modal"
+      >
+        {resetPinTarget && (
+          <form onSubmit={(e) => void handleResetPinSubmit(e)} className="flex flex-col gap-3">
+            <Input
+              type="password"
+              label="New PIN *"
+              value={resetPinValue}
+              onChange={(e) => setResetPinValue(e.target.value)}
+              placeholder="Enter new unique PIN (min 3 chars)"
+              required
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={resettingPin}
+            >
+              Update PIN
+            </Button>
+          </form>
+        )}
+      </BottomSheet>
 
       {/* Reject / Revert Sent Modal */}
       <BottomSheet

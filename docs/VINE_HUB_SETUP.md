@@ -55,19 +55,37 @@ In each Vine member's Gmail settings (zero manual entry required):
 
 ---
 
-## 4. Unlinked URLs
+## 4. Multi-Receiver PINs & Management
+
+Three default named receivers are auto-seeded in `vine_receivers` on first access (never overwriting Admin changes):
+
+| Receiver | Initial PIN | Action Needed |
+| --- | --- | --- |
+| Sudhanshu | `1001` | Change PIN from `/vine-admin` → **Receivers** after first login |
+| Kaleen | `1002` | Change PIN from `/vine-admin` → **Receivers** after first login |
+| Nirmal | `1003` | Change PIN from `/vine-admin` → **Receivers** after first login |
+
+- **Legacy fallback:** `VINE_RECEIVER_PIN` continues to work for backward compatibility (recorded as `"Receiver"`).
+- **Optional mediator link:** Admin can set `linkedMediatorId` / `linkedMediatorName` (e.g., `"Sudhanshu (Mediator)"`) in `/vine-admin` → **Receivers** without coupling to ShopVault's main JWT auth.
+- **Receiver attribution:** Every `receive`, `mark-sent`, and `unknown` action records who performed it (`receivedByReceiverId/Name`, `sentByReceiverId/Name`, `receiverId/Name`), visible in `/vine-scan-receiver`, `/vine-admin`, and Admin PDF exports.
+- **Admin management:** In `/vine-admin` → **Receivers**, add/update receivers, reset PINs (raw PINs are never returned by `GET /api/vine-hub/receivers`), or soft-disable a receiver (`isActive = false`).
+
+---
+
+## 5. Unlinked URLs
 
 Neither page appears in any sidebar or navigation bar:
 
-- **Receiver (Hub Phone):** `/vine-scan-receiver` (`localStorage` key `vine_receiver_pin`)
+- **Receiver (Hub Phone):** `/vine-scan-receiver` (`localStorage` keys `vine_receiver_pin`, `vine_receiver_id`, `vine_receiver_name`)
 - **Admin (Laptop / Phone):** `/vine-admin` (`localStorage` key `vine_admin_pin`)
 
 ---
 
-## 5. Receiver Rules & Flow
+## 6. Receiver Rules & Flow
 
-1. **Never open the box or poly bag.**
-2. Tap **Scan Label QR / Barcode** (native `BarcodeDetector` with lazy-loaded `html5-qrcode` fallback).
+1. **Login:** Enter individual Receiver PIN (`POST /api/vine-hub/receiver-login`). Header shows `Logged in as [Name] · Switch / Logout`.
+2. **Scan button at the very top:** Immediately below the sticky top bar (before the banner, tabs, filters, or cards) is the full-width **`Scan Label QR / Barcode`** button (`min-height: 56px`).
+3. **Never open the box or poly bag.** Scan the label QR/barcode or tap a card to mark Received.
 3. Matched scan opens a **prefilled Confirm Sheet** (product photo, full title, Member A/B/C, Order last-4, AMWB if present, Ship-To) with a big **Received ✓** button → moves `EXPECTED → RECEIVED` with vibration/beep.
 4. Unmatched scan shows toast `"Not in Expected list"` + **Save to Unknown Tray**.
 5. On the **Received** tab, each card has a **1-tap `Sent / Gone`** button (defaults recipient to original member, plus an optional quick-select sheet for Member A/B/C or Other receiver name + phone):

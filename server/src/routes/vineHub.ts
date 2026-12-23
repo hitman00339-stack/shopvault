@@ -49,43 +49,144 @@ const requireInboundSecret = requireVineSecret(
   'x-vine-secret',
   'Vine inbound secret',
 );
-const requireReceiverPin = requireVineSecret(
-  'VINE_RECEIVER_PIN',
-  'x-vine-receiver-pin',
-  'Receiver PIN',
-);
+interface VineReceiverInfo {
+  id: string;
+  name: string;
+  linkedMediatorName?: string | null;
+}
+
+interface VineRequest extends Request {
+  vineReceiver?: VineReceiverInfo;
+  isVineAdmin?: boolean;
+}
+
+const DEFAULT_VINE_RECEIVERS: Array<{ name: string; pin: string }> = [
+  { name: 'Sudhanshu', pin: '1001' },
+  { name: 'Kaleen', pin: '1002' },
+  { name: 'Nirmal', pin: '1003' },
+];
+
+let defaultReceiversSeeded = false;
+
+async function ensureDefaultVineReceivers(): Promise<void> {
+  if (defaultReceiversSeeded) return;
+  try {
+    const count = await prisma.vineReceiver.count();
+    if (count === 0) {
+      for (const r of DEFAULT_VINE_RECEIVERS) {
+        await prisma.vineReceiver.upsert({
+          where: { pin: r.pin },
+          update: {},
+          create: { name: r.name, pin: r.pin, isActive: true },
+        });
+      }
+    }
+    defaultReceiversSeeded = true;
+  } catch (err) {
+    console.error('ensureDefaultVineReceivers error:', err);
+  }
+}
+
+async function lookupReceiverByPin(
+  providedPin: string,
+): Promise<VineReceiverInfo | null> {
+  if (!providedPin) return null;
+  await ensureDefaultVineReceivers();
+  try {
+    const matched = await prisma.vineReceiver.findUnique({
+      where: { pin: providedPin },
+      select: {
+        id: true,
+        name: true,
+        linkedMediatorName: true,
+        isActive: true,
+      },
+    });
+    if (matched && matched.isActive) {
+      return {
+        id: matched.id,
+        name: matched.name,
+        linkedMediatorName: matched.linkedMediatorName,
+      };
+    }
+  } catch (err) {
+    console.error('Vine receiver PIN lookup error:', err);
+  }
+
+  const legacyExpected = (process.env.VINE_RECEIVER_PIN ?? '').trim();
+  if (legacyExpected && safeEquals(providedPin, legacyExpected)) {
+    return { id: 'legacy', name: 'Receiver', linkedMediatorName: null };
+  }
+  return null;
+}
+
+async function requireReceiverPin(
+  req: VineRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const provided = getHeaderString(req, 'x-vine-receiver-pin');
+  if (!provided) {
+    res.status(401).json({ error: 'Receiver PIN required.' });
+    return;
+  }
+  const receiver = await lookupReceiverByPin(provided);
+  if (!receiver) {
+    res.status(401).json({ error: 'Invalid Receiver PIN.' });
+    return;
+  }
+  req.vineReceiver = receiver;
+  next();
+}
+
 const requireAdminPin = requireVineSecret(
   'VINE_ADMIN_PIN',
   'x-vine-admin-pin',
   'Admin PIN',
 );
 
-function requireReceiverOrAdminPin(
-  req: Request,
+async function requireReceiverOrAdminPin(
+  req: VineRequest,
   res: Response,
   next: NextFunction,
-): void {
-  const receiverExpected = (process.env.VINE_RECEIVER_PIN ?? '').trim();
+): Promise<void> {
   const adminExpected = (process.env.VINE_ADMIN_PIN ?? '').trim();
-  if (!receiverExpected && !adminExpected) {
-    res.status(503).json({ error: 'Vine Hub PINs are not configured on the server.' });
-    return;
-  }
-  const receiverProvided = getHeaderString(req, 'x-vine-receiver-pin');
   const adminProvided = getHeaderString(req, 'x-vine-admin-pin');
   if (adminExpected && adminProvided && safeEquals(adminProvided, adminExpected)) {
+    req.isVineAdmin = true;
     next();
     return;
   }
-  if (
-    receiverExpected &&
-    receiverProvided &&
-    safeEquals(receiverProvided, receiverExpected)
-  ) {
-    next();
-    return;
+
+  const receiverProvided = getHeaderString(req, 'x-vine-receiver-pin');
+  if (receiverProvided) {
+    const receiver = await lookupReceiverByPin(receiverProvided);
+    if (receiver) {
+      req.vineReceiver = receiver;
+      next();
+      return;
+    }
   }
+
   res.status(401).json({ error: 'Invalid Receiver or Admin PIN.' });
+}
+
+function resolveReceiverAttribution(req: VineRequest): {
+  receiverId: string;
+  receiverName: string;
+} {
+  if (req.vineReceiver && req.vineReceiver.id !== 'legacy') {
+    return {
+      receiverId: req.vineReceiver.id,
+      receiverName: req.vineReceiver.name,
+    };
+  }
+  const headerId = getHeaderString(req, 'x-vine-receiver-id').slice(0, 80);
+  const headerName = getHeaderString(req, 'x-vine-receiver-name').slice(0, 80);
+  return {
+    receiverId: headerId || req.vineReceiver?.id || 'legacy',
+    receiverName: headerName || req.vineReceiver?.name || 'Receiver',
+  };
 }
 
 // ---------------------------------------------------------------------
@@ -135,8 +236,12 @@ const VINE_EXPECTED_SELECT = {
   amwb: true,
   status: true,
   receivedAt: true,
+  receivedByReceiverId: true,
+  receivedByReceiverName: true,
   sentAt: true,
   sentBy: true,
+  sentByReceiverId: true,
+  sentByReceiverName: true,
   sentToName: true,
   sentToPhone: true,
   sentToMemberCode: true,
@@ -157,10 +262,21 @@ const VINE_LOG_SELECT = {
   productTitle: true,
   productImageUrl: true,
   receivedBy: true,
+  receiverId: true,
+  receiverName: true,
   receivedAt: true,
   isUnknown: true,
   scanCode: true,
   notes: true,
+} as const;
+
+const VINE_RECEIVER_PUBLIC_SELECT = {
+  id: true,
+  name: true,
+  linkedMediatorId: true,
+  linkedMediatorName: true,
+  isActive: true,
+  createdAt: true,
 } as const;
 
 function serializeExpected(row: {
@@ -176,8 +292,12 @@ function serializeExpected(row: {
   amwb: string | null;
   status: string;
   receivedAt: Date | null;
+  receivedByReceiverId: string | null;
+  receivedByReceiverName: string | null;
   sentAt: Date | null;
   sentBy: string | null;
+  sentByReceiverId: string | null;
+  sentByReceiverName: string | null;
   sentToName: string | null;
   sentToPhone: string | null;
   sentToMemberCode: string | null;
@@ -204,8 +324,12 @@ function serializeExpected(row: {
     amwb: row.amwb,
     status: row.status,
     receivedAt: row.receivedAt?.toISOString() ?? null,
+    receivedByReceiverId: row.receivedByReceiverId,
+    receivedByReceiverName: row.receivedByReceiverName,
     sentAt: row.sentAt?.toISOString() ?? null,
     sentBy: row.sentBy,
+    sentByReceiverId: row.sentByReceiverId,
+    sentByReceiverName: row.sentByReceiverName,
     sentToName: row.sentToName,
     sentToPhone: row.sentToPhone,
     sentToMemberCode: row.sentToMemberCode,
@@ -919,6 +1043,228 @@ async function processInboundVineEmail(
 }
 
 // ---------------------------------------------------------------------
+// 0. Receiver Multi-PIN Login & Admin Receiver Management
+// ---------------------------------------------------------------------
+
+router.post('/receiver-login', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const rawPin =
+      typeof (req.body as { pin?: unknown })?.pin === 'string'
+        ? (req.body as { pin: string }).pin.trim()
+        : '';
+    if (!rawPin) {
+      res.status(401).json({ ok: false, error: 'Invalid PIN' });
+      return;
+    }
+    const receiver = await lookupReceiverByPin(rawPin);
+    if (!receiver) {
+      res.status(401).json({ ok: false, error: 'Invalid PIN' });
+      return;
+    }
+    res.json({
+      ok: true,
+      receiver: {
+        id: receiver.id,
+        name: receiver.name,
+        linkedMediatorName: receiver.linkedMediatorName ?? null,
+      },
+    });
+  } catch (err) {
+    console.error('Vine receiver-login error:', err);
+    res.status(500).json({ ok: false, error: 'Failed to verify receiver PIN.' });
+  }
+});
+
+router.get(
+  '/receivers',
+  requireAdminPin,
+  async (_req: Request, res: Response): Promise<void> => {
+    try {
+      await ensureDefaultVineReceivers();
+      const rows = await prisma.vineReceiver.findMany({
+        select: VINE_RECEIVER_PUBLIC_SELECT,
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+      });
+      res.json({
+        receivers: rows.map((r) => ({
+          ...r,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      console.error('Vine list receivers error:', err);
+      res.status(500).json({ error: 'Failed to load Vine receivers.' });
+    }
+  },
+);
+
+router.post(
+  '/receivers',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as {
+        id?: string;
+        name?: string;
+        pin?: string;
+        linkedMediatorId?: string | null;
+        linkedMediatorName?: string | null;
+        isActive?: boolean;
+      };
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+      const linkedMediatorId =
+        typeof body.linkedMediatorId === 'string' && body.linkedMediatorId.trim()
+          ? body.linkedMediatorId.trim()
+          : null;
+      const linkedMediatorName =
+        typeof body.linkedMediatorName === 'string' && body.linkedMediatorName.trim()
+          ? body.linkedMediatorName.trim()
+          : null;
+      const isActive = typeof body.isActive === 'boolean' ? body.isActive : true;
+
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Receiver name is required (min 2 chars).' });
+        return;
+      }
+
+      const existing = body.id
+        ? await prisma.vineReceiver.findUnique({ where: { id: body.id.trim() } })
+        : await prisma.vineReceiver.findFirst({
+            where: { name: { equals: name, mode: 'insensitive' } },
+          });
+
+      if (!existing && pin.length < 3) {
+        res.status(400).json({ error: 'PIN is required (min 3 characters).' });
+        return;
+      }
+
+      if (pin) {
+        const pinOwner = await prisma.vineReceiver.findUnique({
+          where: { pin },
+          select: { id: true, name: true },
+        });
+        if (pinOwner && pinOwner.id !== existing?.id) {
+          res.status(409).json({
+            error: `PIN is already assigned to ${pinOwner.name}.`,
+          });
+          return;
+        }
+      }
+
+      const saved = existing
+        ? await prisma.vineReceiver.update({
+            where: { id: existing.id },
+            data: {
+              name,
+              ...(pin ? { pin } : {}),
+              linkedMediatorId,
+              linkedMediatorName,
+              isActive,
+            },
+            select: VINE_RECEIVER_PUBLIC_SELECT,
+          })
+        : await prisma.vineReceiver.create({
+            data: {
+              name,
+              pin,
+              linkedMediatorId,
+              linkedMediatorName,
+              isActive,
+            },
+            select: VINE_RECEIVER_PUBLIC_SELECT,
+          });
+
+      res.status(existing ? 200 : 201).json({
+        ok: true,
+        receiver: { ...saved, createdAt: saved.createdAt.toISOString() },
+      });
+    } catch (err) {
+      console.error('Vine upsert receiver error:', err);
+      res.status(500).json({ error: 'Failed to save Vine receiver.' });
+    }
+  },
+);
+
+router.patch(
+  '/receivers/:id/pin',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const newPin =
+        typeof (req.body as { pin?: unknown })?.pin === 'string'
+          ? (req.body as { pin: string }).pin.trim()
+          : '';
+      if (newPin.length < 3) {
+        res.status(400).json({ error: 'New PIN must be at least 3 characters.' });
+        return;
+      }
+      const existing = await prisma.vineReceiver.findUnique({
+        where: { id },
+        select: { id: true },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Receiver not found.' });
+        return;
+      }
+      const collision = await prisma.vineReceiver.findUnique({
+        where: { pin: newPin },
+        select: { id: true, name: true },
+      });
+      if (collision && collision.id !== id) {
+        res.status(409).json({
+          error: `PIN is already assigned to ${collision.name}.`,
+        });
+        return;
+      }
+      const updated = await prisma.vineReceiver.update({
+        where: { id },
+        data: { pin: newPin },
+        select: VINE_RECEIVER_PUBLIC_SELECT,
+      });
+      res.json({
+        ok: true,
+        receiver: { ...updated, createdAt: updated.createdAt.toISOString() },
+      });
+    } catch (err) {
+      console.error('Vine reset receiver PIN error:', err);
+      res.status(500).json({ error: 'Failed to reset receiver PIN.' });
+    }
+  },
+);
+
+router.delete(
+  '/receivers/:id',
+  requireAdminPin,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      const existing = await prisma.vineReceiver.findUnique({
+        where: { id },
+        select: { id: true },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Receiver not found.' });
+        return;
+      }
+      const updated = await prisma.vineReceiver.update({
+        where: { id },
+        data: { isActive: false },
+        select: VINE_RECEIVER_PUBLIC_SELECT,
+      });
+      res.json({
+        ok: true,
+        receiver: { ...updated, createdAt: updated.createdAt.toISOString() },
+      });
+    } catch (err) {
+      console.error('Vine disable receiver error:', err);
+      res.status(500).json({ error: 'Failed to disable receiver.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
 // 1. POST /api/vine-hub/inbound-email
 // ---------------------------------------------------------------------
 
@@ -1271,7 +1617,7 @@ router.post(
 router.post(
   '/receive/:id',
   requireReceiverPin,
-  async (req: Request, res: Response): Promise<void> => {
+  async (req: VineRequest, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
       const body = (req.body ?? {}) as {
@@ -1279,6 +1625,13 @@ router.post(
         receivedBy?: string;
         notes?: string;
       };
+      const attr = resolveReceiverAttribution(req);
+      const actorName =
+        attr.receiverName !== 'Receiver'
+          ? attr.receiverName
+          : typeof body.receivedBy === 'string' && body.receivedBy.trim()
+            ? body.receivedBy.trim().slice(0, 80)
+            : attr.receiverName;
 
       const existing = await prisma.vineExpected.findUnique({
         where: { id },
@@ -1305,7 +1658,12 @@ router.post(
       const updated = await prisma.$transaction(async (tx) => {
         const row = await tx.vineExpected.update({
           where: { id: existing.id },
-          data: { status: 'RECEIVED', receivedAt: now },
+          data: {
+            status: 'RECEIVED',
+            receivedAt: now,
+            receivedByReceiverId: attr.receiverId,
+            receivedByReceiverName: actorName,
+          },
           select: VINE_EXPECTED_SELECT,
         });
         await tx.vineReceivedLog.create({
@@ -1315,10 +1673,9 @@ router.post(
             memberCode: row.memberCode,
             productTitle: row.productTitle,
             productImageUrl: row.productImageUrl,
-            receivedBy:
-              typeof body.receivedBy === 'string' && body.receivedBy.trim()
-                ? body.receivedBy.trim().slice(0, 80)
-                : 'Receiver',
+            receivedBy: actorName,
+            receiverId: attr.receiverId,
+            receiverName: actorName,
             receivedAt: now,
             isUnknown: false,
             scanCode:
@@ -1350,7 +1707,7 @@ router.post(
 router.post(
   '/mark-sent/:id',
   requireReceiverOrAdminPin,
-  async (req: Request, res: Response): Promise<void> => {
+  async (req: VineRequest, res: Response): Promise<void> => {
     try {
       const id = String(req.params.id ?? '').trim();
       const body = (req.body ?? {}) as {
@@ -1382,19 +1739,17 @@ router.post(
         return;
       }
 
-      const isAdminCaller = Boolean(
-        process.env.VINE_ADMIN_PIN?.trim() &&
-          getHeaderString(req, 'x-vine-admin-pin') &&
-          safeEquals(
-            getHeaderString(req, 'x-vine-admin-pin'),
-            process.env.VINE_ADMIN_PIN.trim(),
-          ),
-      );
+      const isAdminCaller = Boolean(req.isVineAdmin);
+      const attr = isAdminCaller
+        ? { receiverId: null as string | null, receiverName: 'Admin' }
+        : resolveReceiverAttribution(req);
       const sentBy =
-        (typeof body.sentBy === 'string' && body.sentBy.trim()
-          ? body.sentBy.trim().slice(0, 80)
-          : getHeaderString(req, 'x-vine-actor').slice(0, 80)) ||
-        (isAdminCaller ? 'Admin' : 'Receiver');
+        !isAdminCaller && attr.receiverName !== 'Receiver'
+          ? attr.receiverName
+          : (typeof body.sentBy === 'string' && body.sentBy.trim()
+              ? body.sentBy.trim().slice(0, 80)
+              : getHeaderString(req, 'x-vine-actor').slice(0, 80)) ||
+            attr.receiverName;
 
       const sentToMemberCode = normalizeMemberCode(body.sentToMemberCode);
       const sentToName =
@@ -1423,6 +1778,8 @@ router.post(
             status: 'SENT',
             sentAt: now,
             sentBy,
+            sentByReceiverId: attr.receiverId,
+            sentByReceiverName: sentBy,
             sentToName,
             sentToPhone,
             sentToMemberCode,
@@ -1438,6 +1795,8 @@ router.post(
               productTitle: row.productTitle,
               productImageUrl: row.productImageUrl,
               receivedBy: sentBy,
+              receiverId: attr.receiverId,
+              receiverName: sentBy,
               receivedAt: now,
               isUnknown: false,
               notes: `Marked Sent: ${body.note.trim().slice(0, 280)}`,
@@ -1636,13 +1995,14 @@ router.post(
 router.post(
   '/unknown',
   requireReceiverPin,
-  async (req: Request, res: Response): Promise<void> => {
+  async (req: VineRequest, res: Response): Promise<void> => {
     try {
       const body = (req.body ?? {}) as {
         note?: string;
         memberCode?: string;
         scanCode?: string;
       };
+      const attr = resolveReceiverAttribution(req);
       const memberCode = normalizeMemberCode(body.memberCode);
       const scanCode =
         typeof body.scanCode === 'string' && body.scanCode.trim()
@@ -1659,7 +2019,9 @@ router.post(
           scanCode,
           notes,
           isUnknown: true,
-          receivedBy: 'Receiver',
+          receivedBy: attr.receiverName,
+          receiverId: attr.receiverId,
+          receiverName: attr.receiverName,
         },
         select: VINE_LOG_SELECT,
       });

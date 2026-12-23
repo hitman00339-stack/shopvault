@@ -329,33 +329,49 @@ model VineMember {
   @@map("vine_members")
 }
 
+model VineReceiver {
+  id                 String   @id @default(uuid())
+  name               String
+  pin                String   @unique
+  linkedMediatorId   String?
+  linkedMediatorName String?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+
+  @@map("vine_receivers")
+}
+
 model VineExpected {
-  id                 String    @id @default(uuid())
-  memberCode         String
-  orderNumber        String    @unique
-  productTitle       String
-  productImageUrl    String?
-  expectedDate       String?
-  recipient          String?
-  shipmentId         String?
-  trackingId         String?
-  amwb               String?
-  qrPayload          String?
-  rawEmailSnippet    String?
-  status             String    @default("EXPECTED") // EXPECTED | RECEIVED | SENT | COMPLETED | HANDED_OVER
-  receivedAt         DateTime?
-  sentAt             DateTime?
-  sentBy             String?
-  sentToName         String?
-  sentToPhone        String?
-  sentToMemberCode   String?
-  approvedAt         DateTime?
-  approvedBy         String?
-  handedOverAt       DateTime?
-  publishedProductId String?
-  publishedAt        DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  id                     String    @id @default(uuid())
+  memberCode             String
+  orderNumber            String    @unique
+  productTitle           String
+  productImageUrl        String?
+  expectedDate           String?
+  recipient              String?
+  shipmentId             String?
+  trackingId             String?
+  amwb                   String?
+  qrPayload              String?
+  rawEmailSnippet        String?
+  status                 String    @default("EXPECTED") // EXPECTED | RECEIVED | SENT | COMPLETED | HANDED_OVER
+  receivedAt             DateTime?
+  receivedByReceiverId   String?
+  receivedByReceiverName String?
+  sentAt                 DateTime?
+  sentBy                 String?
+  sentByReceiverId       String?
+  sentByReceiverName     String?
+  sentToName             String?
+  sentToPhone            String?
+  sentToMemberCode       String?
+  approvedAt             DateTime?
+  approvedBy             String?
+  handedOverAt           DateTime?
+  publishedProductId     String?
+  publishedAt            DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   @@index([memberCode, status])
   @@index([status])
@@ -374,6 +390,8 @@ model VineReceivedLog {
   productTitle    String?
   productImageUrl String?
   receivedBy      String?
+  receiverId      String?
+  receiverName    String?
   receivedAt      DateTime @default(now())
   isUnknown       Boolean  @default(false)
   scanCode        String?

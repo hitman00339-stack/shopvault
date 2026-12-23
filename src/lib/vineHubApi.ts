@@ -8,6 +8,15 @@ export type VineStatus =
   | 'COMPLETED'
   | 'HANDED_OVER';
 
+export interface VineReceiverProfile {
+  id: string;
+  name: string;
+  linkedMediatorId?: string | null;
+  linkedMediatorName?: string | null;
+  isActive?: boolean;
+  createdAt?: string;
+}
+
 export interface VineExpectedItem {
   id: string;
   memberCode: VineMemberCode | string;
@@ -22,8 +31,12 @@ export interface VineExpectedItem {
   amwb: string | null;
   status: VineStatus;
   receivedAt: string | null;
+  receivedByReceiverId: string | null;
+  receivedByReceiverName: string | null;
   sentAt: string | null;
   sentBy: string | null;
+  sentByReceiverId: string | null;
+  sentByReceiverName: string | null;
   sentToName: string | null;
   sentToPhone: string | null;
   sentToMemberCode: string | null;
@@ -94,7 +107,45 @@ export class VineApiError extends Error {
 }
 
 export const VINE_RECEIVER_PIN_KEY = 'vine_receiver_pin';
+export const VINE_RECEIVER_ID_KEY = 'vine_receiver_id';
+export const VINE_RECEIVER_NAME_KEY = 'vine_receiver_name';
 export const VINE_ADMIN_PIN_KEY = 'vine_admin_pin';
+
+export function loadVineReceiverIdentity(): {
+  pin: string;
+  id: string;
+  name: string;
+} {
+  return {
+    pin: loadVinePin(VINE_RECEIVER_PIN_KEY),
+    id: loadVinePin(VINE_RECEIVER_ID_KEY),
+    name: loadVinePin(VINE_RECEIVER_NAME_KEY),
+  };
+}
+
+export function saveVineReceiverIdentity(
+  pin: string,
+  receiver: VineReceiverProfile,
+): void {
+  saveVinePin(VINE_RECEIVER_PIN_KEY, pin);
+  saveVinePin(VINE_RECEIVER_ID_KEY, receiver.id);
+  saveVinePin(VINE_RECEIVER_NAME_KEY, receiver.name);
+}
+
+export function clearVineReceiverIdentity(): void {
+  clearVinePin(VINE_RECEIVER_PIN_KEY);
+  clearVinePin(VINE_RECEIVER_ID_KEY);
+  clearVinePin(VINE_RECEIVER_NAME_KEY);
+}
+
+function getReceiverAttributionHeaders(): Record<string, string> {
+  const id = loadVinePin(VINE_RECEIVER_ID_KEY);
+  const name = loadVinePin(VINE_RECEIVER_NAME_KEY);
+  const out: Record<string, string> = {};
+  if (id) out['x-vine-receiver-id'] = id;
+  if (name) out['x-vine-receiver-name'] = name;
+  return out;
+}
 
 export function loadVinePin(key: string): string {
   try {
@@ -205,6 +256,83 @@ export function scanMatchVineParcel(
   );
 }
 
+export function loginVineReceiver(
+  pin: string,
+): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
+  return vineFetch<{ ok: boolean; receiver: VineReceiverProfile }>(
+    '/api/vine-hub/receiver-login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    },
+  );
+}
+
+export function fetchVineReceivers(
+  adminPin: string,
+): Promise<{ receivers: VineReceiverProfile[] }> {
+  return vineFetch<{ receivers: VineReceiverProfile[] }>(
+    '/api/vine-hub/receivers',
+    {
+      method: 'GET',
+      pinHeader: 'x-vine-admin-pin',
+      pin: adminPin,
+    },
+  );
+}
+
+export function upsertVineReceiver(
+  adminPin: string,
+  payload: {
+    id?: string;
+    name: string;
+    pin?: string;
+    linkedMediatorId?: string | null;
+    linkedMediatorName?: string | null;
+    isActive?: boolean;
+  },
+): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
+  return vineFetch<{ ok: boolean; receiver: VineReceiverProfile }>(
+    '/api/vine-hub/receivers',
+    {
+      method: 'POST',
+      pinHeader: 'x-vine-admin-pin',
+      pin: adminPin,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function resetVineReceiverPin(
+  adminPin: string,
+  receiverId: string,
+  newPin: string,
+): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
+  return vineFetch<{ ok: boolean; receiver: VineReceiverProfile }>(
+    `/api/vine-hub/receivers/${encodeURIComponent(receiverId)}/pin`,
+    {
+      method: 'PATCH',
+      pinHeader: 'x-vine-admin-pin',
+      pin: adminPin,
+      body: JSON.stringify({ pin: newPin }),
+    },
+  );
+}
+
+export function disableVineReceiver(
+  adminPin: string,
+  receiverId: string,
+): Promise<{ ok: boolean; receiver: VineReceiverProfile }> {
+  return vineFetch<{ ok: boolean; receiver: VineReceiverProfile }>(
+    `/api/vine-hub/receivers/${encodeURIComponent(receiverId)}`,
+    {
+      method: 'DELETE',
+      pinHeader: 'x-vine-admin-pin',
+      pin: adminPin,
+    },
+  );
+}
+
 export function markVineParcelReceived(
   pin: string,
   id: string,
@@ -214,6 +342,7 @@ export function markVineParcelReceived(
     method: 'POST',
     pinHeader: 'x-vine-receiver-pin',
     pin,
+    headers: getReceiverAttributionHeaders(),
     body: JSON.stringify(payload ?? {}),
   });
 }
@@ -234,6 +363,7 @@ export function markVineParcelSent(
     method: 'POST',
     pinHeader: role === 'admin' ? 'x-vine-admin-pin' : 'x-vine-receiver-pin',
     pin,
+    headers: role === 'receiver' ? getReceiverAttributionHeaders() : undefined,
     body: JSON.stringify(payload ?? {}),
   });
 }
@@ -278,6 +408,7 @@ export function reportVineUnknownParcel(
     method: 'POST',
     pinHeader: 'x-vine-receiver-pin',
     pin,
+    headers: getReceiverAttributionHeaders(),
     body: JSON.stringify(payload),
   });
 }

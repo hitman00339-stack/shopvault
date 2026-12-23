@@ -155,10 +155,16 @@ export async function exportVineHubPdf(
     item.orderNumber,
     item.amwb || '—',
     statusLabel(item.status),
-    formatPdfDate(item.receivedAt),
-    formatPdfDate(item.sentAt),
+    item.receivedAt
+      ? `${formatPdfDate(item.receivedAt)}${item.receivedByReceiverName ? `\nBy: ${item.receivedByReceiverName}` : ''}`
+      : '—',
+    item.sentAt
+      ? `${formatPdfDate(item.sentAt)}${item.sentByReceiverName || item.sentBy ? `\nBy: ${item.sentByReceiverName || item.sentBy}` : ''}`
+      : '—',
     handoverLabel(item),
-    formatPdfDate(item.approvedAt),
+    item.approvedAt
+      ? `${formatPdfDate(item.approvedAt)}${item.approvedBy ? `\nBy: ${item.approvedBy}` : ''}`
+      : '—',
     publishedLabel(item),
   ]);
 

@@ -28,15 +28,15 @@ import {
 import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
 import {
-  clearVinePin,
+  clearVineReceiverIdentity,
   fetchVineExpected,
-  loadVinePin,
+  loadVineReceiverIdentity,
+  loginVineReceiver,
   markVineParcelReceived,
   markVineParcelSent,
   reportVineUnknownParcel,
-  saveVinePin,
+  saveVineReceiverIdentity,
   scanMatchVineParcel,
-  VINE_RECEIVER_PIN_KEY,
   VineApiError,
   type VineExpectedItem,
   type VineMemberCode,
@@ -120,7 +120,11 @@ export function VineReceiverPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
 
-  const [pin, setPin] = useState<string>(() => loadVinePin(VINE_RECEIVER_PIN_KEY));
+  const initialIdentity = useMemo(() => loadVineReceiverIdentity(), []);
+  const [pin, setPin] = useState<string>(initialIdentity.pin);
+  const [receiverName, setReceiverName] = useState<string>(
+    initialIdentity.name || 'Receiver',
+  );
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState(false);
@@ -170,8 +174,9 @@ export function VineReceiverPage() {
   );
 
   const handleLock = useCallback(() => {
-    clearVinePin(VINE_RECEIVER_PIN_KEY);
+    clearVineReceiverIdentity();
     setPin('');
+    setReceiverName('Receiver');
     setPinInput('');
     setPinError(null);
     setExtraItems([]);
@@ -183,18 +188,19 @@ export function VineReceiverPage() {
     e.preventDefault();
     const cleaned = pinInput.trim();
     if (!cleaned) {
-      setPinError('Enter the Receiver PIN.');
+      setPinError('Enter your Receiver PIN.');
       return;
     }
     setPinChecking(true);
     setPinError(null);
     try {
-      await fetchVineExpected(cleaned, { status: 'EXPECTED', limit: 1, skip: 0 });
-      saveVinePin(VINE_RECEIVER_PIN_KEY, cleaned);
+      const res = await loginVineReceiver(cleaned);
+      saveVineReceiverIdentity(cleaned, res.receiver);
+      setReceiverName(res.receiver.name);
       setPin(cleaned);
     } catch (err) {
       if (err instanceof VineApiError && err.status === 401) {
-        setPinError('Invalid Receiver PIN. Please check and try again.');
+        setPinError('Invalid PIN. Please check and try again.');
       } else {
         setPinError(
           err instanceof Error ? err.message : 'Unable to verify PIN right now.',
@@ -347,7 +353,7 @@ export function VineReceiverPage() {
         pin,
         item.id,
         {
-          sentBy: 'Receiver',
+          sentBy: receiverName,
           sentToMemberCode: recipientOpts?.sentToMemberCode ?? defaultMember,
           sentToName:
             recipientOpts?.sentToName ?? `Member ${item.memberCode}`,
@@ -511,13 +517,16 @@ export function VineReceiverPage() {
   return (
     <div className="min-h-dvh bg-canvas text-ink pb-28">
       <header className="sticky top-0 z-20 sv-glass border-b border-line">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <Logo size="sm" />
             <div className="flex flex-col min-w-0">
-              <span className="sv-label font-semibold text-ink truncate">
-                Vine Receiver — Sealed Parcels
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="sv-label font-semibold text-ink truncate">
+                  Vine Receiver — Sealed Parcels
+                </span>
+                <Chip tone="info">Logged in as {receiverName}</Chip>
+              </div>
               <span className="sv-micro text-ink-secondary tabular-nums">
                 To Receive {counters.toReceive} · Received {counters.received} · Sent{' '}
                 {counters.sentPending}
@@ -545,26 +554,17 @@ export function VineReceiverPage() {
               variant="ghost"
               size="sm"
               onClick={handleLock}
-              aria-label="Lock receiver"
+              aria-label="Switch receiver or logout"
               leftIcon={<LogOut className="w-4 h-4" aria-hidden="true" />}
             >
-              <span className="hidden sm:inline">Lock</span>
+              <span>Switch / Logout</span>
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-5 flex flex-col gap-4">
-        {/* Always-visible Sealed Box Rule Banner */}
-        <Card className="p-4 flex items-start gap-3 border-line bg-surface">
-          <Box className="w-5 h-5 text-warning shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="sv-label text-ink font-medium m-0">
-            Do NOT open the box. Scan the label QR/barcode or match by photo /
-            title / Ship-To / AMWB / Order last-4.
-          </p>
-        </Card>
-
-        {/* Primary Huge Scan CTA */}
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-4 flex flex-col gap-4">
+        {/* Primary Huge Scan CTA — FIRST element immediately below top bar */}
         <div className="flex flex-col gap-2">
           <Button
             type="button"
@@ -602,6 +602,14 @@ export function VineReceiverPage() {
             </Card>
           )}
         </div>
+
+        {/* Always-visible Sealed Box Rule Banner */}
+        <Card className="p-4 flex items-start gap-3 border-line bg-surface">
+          <Box className="w-5 h-5 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="sv-label text-ink font-medium m-0">
+            Do NOT open the box. Scan QR/barcode or tap a card to mark Received.
+          </p>
+        </Card>
 
         {/* Status Filter Strip: To Receive | Received | Sent */}
         <nav
@@ -782,7 +790,7 @@ export function VineReceiverPage() {
                         )}
                         {item.receivedAt && activeTab !== 'EXPECTED' && (
                           <span className="sv-micro tabular-nums">
-                            Received: {formatDateTime(item.receivedAt)}
+                            Received{item.receivedByReceiverName ? ` by ${item.receivedByReceiverName}` : ''}: {formatDateTime(item.receivedAt)}
                           </span>
                         )}
                         {item.recipient && activeTab === 'EXPECTED' && (
@@ -855,7 +863,8 @@ export function VineReceiverPage() {
                             <span>Sent — Awaiting Admin Approval</span>
                           </Chip>
                           <span className="sv-micro text-ink-secondary">
-                            Handed to: {formatHandover(item)}
+                            Sent by {item.sentByReceiverName || item.sentBy || 'Receiver'} →{' '}
+                            {formatHandover(item)}
                           </span>
                           <span className="sv-micro text-ink-tertiary tabular-nums">
                             Sent at: {formatDateTime(item.sentAt)}
