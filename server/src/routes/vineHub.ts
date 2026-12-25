@@ -1,8 +1,25 @@
 import crypto from 'crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import { Resend } from 'resend';
 import { prisma } from '../prisma';
 import { authenticate, type AuthenticatedRequest } from '../middleware/auth';
+import {
+  MAX_STORAGE_UPLOAD_BYTES,
+  uploadImageToSupabase,
+} from '../utils/supabaseStorage';
+
+const vineImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_STORAGE_UPLOAD_BYTES },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only image uploads are allowed.'));
+    }
+  },
+});
 
 const router = Router();
 
@@ -266,6 +283,13 @@ const VINE_EXPECTED_SELECT = {
   orderNumber: true,
   productTitle: true,
   productImageUrl: true,
+  category: true,
+  pricingMode: true,
+  sellingPrice: true,
+  mrp: true,
+  available: true,
+  description: true,
+  linkedProductId: true,
   expectedDate: true,
   recipient: true,
   shipmentId: true,
@@ -346,6 +370,13 @@ function serializeExpected(row: {
   orderNumber: string | null;
   productTitle: string;
   productImageUrl: string | null;
+  category?: string | null;
+  pricingMode?: string | null;
+  sellingPrice?: number | null;
+  mrp?: number | null;
+  available?: number | null;
+  description?: string | null;
+  linkedProductId?: string | null;
   expectedDate: string | null;
   recipient: string | null;
   shipmentId: string | null;
@@ -389,6 +420,13 @@ function serializeExpected(row: {
     autoPublished: Boolean(row.autoPublished),
     productTitle: row.productTitle,
     productImageUrl: row.productImageUrl,
+    category: row.category ?? null,
+    pricingMode: row.pricingMode ?? 'REQUEST',
+    sellingPrice: row.sellingPrice ?? null,
+    mrp: row.mrp ?? null,
+    available: row.available ?? 1,
+    description: row.description ?? null,
+    linkedProductId: row.linkedProductId ?? null,
     expectedDate: row.expectedDate,
     recipient: row.recipient,
     shipmentId: row.shipmentId,
@@ -1525,6 +1563,43 @@ router.post(
 );
 
 // ---------------------------------------------------------------------
+// 1b. POST /api/vine-hub/upload-image (Admin JWT or Admin PIN)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/upload-image',
+  requireVineAdminOrAdminJwt,
+  (req: Request, res: Response, next: NextFunction): void => {
+    vineImageUpload.single('image')(req, res, (err: unknown) => {
+      if (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Invalid image upload.';
+        res.status(400).json({ error: msg });
+        return;
+      }
+      next();
+    });
+  },
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Image file is required.' });
+        return;
+      }
+      const url = await uploadImageToSupabase(file, 'products');
+      res.json({ url, imageUrl: url });
+    } catch (err) {
+      const status = (err as { status?: number })?.status ?? 500;
+      console.error('Vine upload-image error:', err);
+      res.status(status).json({
+        error: err instanceof Error ? err.message : 'Image upload failed.',
+      });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
 // 1c. POST /api/vine-hub/manual-item (Admin JWT or Admin PIN)
 //     PRIMARY entry point: Admin manually adds expected parcel + trackingId
 // ---------------------------------------------------------------------
@@ -1538,6 +1613,12 @@ router.post(
         productTitle?: unknown;
         trackingId?: unknown;
         productImageUrl?: unknown;
+        category?: unknown;
+        pricingMode?: unknown;
+        sellingPrice?: unknown;
+        mrp?: unknown;
+        available?: unknown;
+        description?: unknown;
         expectedDate?: unknown;
         note?: unknown;
         orderNumber?: unknown;
@@ -1561,6 +1642,29 @@ router.post(
         return;
       }
 
+      const pricingMode =
+        typeof body.pricingMode === 'string' &&
+        body.pricingMode.trim().toUpperCase() === 'FIXED'
+          ? 'FIXED'
+          : 'REQUEST';
+      const rawSelling = Number(body.sellingPrice);
+      const rawMrp = Number(body.mrp);
+      const rawAvailable = Number(body.available);
+      const sellingPrice =
+        Number.isFinite(rawSelling) && rawSelling > 0 ? rawSelling : null;
+      const mrp = Number.isFinite(rawMrp) && rawMrp > 0 ? rawMrp : null;
+      const available =
+        Number.isFinite(rawAvailable) && rawAvailable >= 1
+          ? Math.floor(rawAvailable)
+          : 1;
+
+      if (pricingMode === 'FIXED' && (!sellingPrice || sellingPrice <= 0)) {
+        res.status(400).json({
+          error: 'Selling price (> 0) is required for Direct Buy mode.',
+        });
+        return;
+      }
+
       const existing = await prisma.vineExpected.findFirst({
         where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
         select: VINE_EXPECTED_SELECT,
@@ -1573,6 +1677,14 @@ router.post(
         return;
       }
 
+      const category =
+        typeof body.category === 'string' && body.category.trim()
+          ? body.category.trim().slice(0, 80)
+          : 'Other';
+      const description =
+        typeof body.description === 'string' && body.description.trim()
+          ? body.description.trim().slice(0, 2000)
+          : null;
       const productImageUrl = sanitizeImageUrl(body.productImageUrl);
       const expectedDate =
         typeof body.expectedDate === 'string' && body.expectedDate.trim()
@@ -1595,6 +1707,12 @@ router.post(
           orderNumber: providedOrderNo || generateManualOrderNumber(),
           productTitle,
           productImageUrl,
+          category,
+          pricingMode,
+          sellingPrice,
+          mrp,
+          available,
+          description,
           trackingId,
           expectedDate,
           recipient: note,
@@ -2343,27 +2461,54 @@ router.post(
 
       let updated = claimResult.row;
 
-      // AUTO-PUBLISH to Fixed Store (Price on Request) after committing RECEIVED.
+      // If linked to an existing Fixed Store product, do NOT create a duplicate Product.
+      // Otherwise auto-publish a new Fixed Store Product using the parcel's extended fields.
       // Never leak trackingId / assignedToName / orderNumber into Product.
       // Failures here are logged silently so receiving is never blocked.
       const autoPublishEnabled =
         (process.env.VINE_AUTO_PUBLISH_ON_RECEIVE ?? 'true').trim().toLowerCase() !== 'false';
-      if (autoPublishEnabled && !updated.publishedProductId) {
+      if (updated.linkedProductId) {
         try {
+          updated = await prisma.vineExpected.update({
+            where: { id: updated.id },
+            data: {
+              publishedProductId: updated.publishedProductId || updated.linkedProductId,
+              publishedAt: updated.publishedAt || new Date(),
+              autoPublished: true,
+            },
+            select: VINE_EXPECTED_SELECT,
+          });
+        } catch (linkErr) {
+          console.error('Vine link auto-publish update failed:', linkErr);
+        }
+      } else if (autoPublishEnabled && !updated.publishedProductId) {
+        try {
+          const isDirectFixed =
+            (updated.pricingMode ?? 'REQUEST').toUpperCase() === 'FIXED' &&
+            (updated.sellingPrice ?? 0) > 0;
+          const offerPrice = isDirectFixed ? Number(updated.sellingPrice) : 0;
+          const actualPrice = isDirectFixed
+            ? Number(updated.mrp && updated.mrp > 0 ? updated.mrp : offerPrice)
+            : 0;
+          const stock =
+            updated.available && updated.available >= 1
+              ? Math.floor(updated.available)
+              : 1;
+
           const product = await prisma.product.create({
             data: {
               catalogType: 'FIXED',
-              pricingMode: 'REQUEST',
+              pricingMode: isDirectFixed ? 'FIXED' : 'REQUEST',
               name: updated.productTitle,
               imageUrl: updated.productImageUrl || '',
-              description: null,
-              category: 'Other',
-              available: 1,
+              description: updated.description || null,
+              category: updated.category || 'Other',
+              available: stock,
               status: 'active',
               isVisible: true,
               brandId: null,
-              actualPrice: 0,
-              offerPrice: 0,
+              actualPrice,
+              offerPrice,
               dealFee: 0,
               sellerCommission: 0,
               sellerDealAmount: 0,
@@ -3268,22 +3413,45 @@ router.post(
         res.json({ ok: true, productId: existing.publishedProductId });
         return;
       }
+      if (existing.linkedProductId) {
+        await prisma.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            publishedProductId: existing.linkedProductId,
+            publishedAt: new Date(),
+          },
+        });
+        res.json({ ok: true, productId: existing.linkedProductId });
+        return;
+      }
+
+      const isDirectFixed =
+        (existing.pricingMode ?? 'REQUEST').toUpperCase() === 'FIXED' &&
+        (existing.sellingPrice ?? 0) > 0;
+      const offerPrice = isDirectFixed ? Number(existing.sellingPrice) : 0;
+      const actualPrice = isDirectFixed
+        ? Number(existing.mrp && existing.mrp > 0 ? existing.mrp : offerPrice)
+        : 0;
+      const stock =
+        existing.available && existing.available >= 1
+          ? Math.floor(existing.available)
+          : 1;
 
       const published = await prisma.$transaction(async (tx) => {
         const product = await tx.product.create({
           data: {
             catalogType: 'FIXED',
-            pricingMode: 'REQUEST',
+            pricingMode: isDirectFixed ? 'FIXED' : 'REQUEST',
             name: existing.productTitle,
             imageUrl: existing.productImageUrl || '',
-            description: null,
-            category: 'Other',
-            available: 1,
+            description: existing.description || null,
+            category: existing.category || 'Other',
+            available: stock,
             status: 'active',
             isVisible: true,
             brandId: null,
-            actualPrice: 0,
-            offerPrice: 0,
+            actualPrice,
+            offerPrice,
             dealFee: 0,
             sellerCommission: 0,
             sellerDealAmount: 0,
@@ -3355,6 +3523,481 @@ router.post(
     } catch (err) {
       console.error('Vine unpublish error:', err);
       res.status(500).json({ error: 'Failed to unpublish product.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 12. GET /api/vine-hub/fixed-store-products (Admin JWT or Admin PIN)
+//     Lists all catalogType="FIXED" products + any linked Vine tracking
+// ---------------------------------------------------------------------
+
+router.get(
+  '/fixed-store-products',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { limit, skip } = parsePagination(req.query);
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const filter =
+        typeof req.query.filter === 'string'
+          ? req.query.filter.trim().toLowerCase()
+          : 'all';
+
+      const where: Record<string, unknown> = { catalogType: 'FIXED' };
+      if (filter === 'active') where.isVisible = true;
+      else if (filter === 'hidden') where.isVisible = false;
+      if (q) {
+        where.OR = [
+          { name: { contains: q, mode: 'insensitive' } },
+          { category: { contains: q, mode: 'insensitive' } },
+        ];
+      }
+
+      const [products, vineLinks] = await Promise.all([
+        prisma.product.findMany({
+          where,
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            category: true,
+            pricingMode: true,
+            offerPrice: true,
+            actualPrice: true,
+            available: true,
+            isVisible: true,
+            status: true,
+            description: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 500,
+        }),
+        prisma.vineExpected.findMany({
+          where: {
+            OR: [
+              { linkedProductId: { not: null } },
+              { publishedProductId: { not: null } },
+            ],
+          },
+          select: {
+            id: true,
+            linkedProductId: true,
+            publishedProductId: true,
+            trackingId: true,
+            status: true,
+            receivedByReceiverName: true,
+            receivedAt: true,
+            updatedAt: true,
+          },
+          orderBy: [{ updatedAt: 'desc' }],
+        }),
+      ]);
+
+      const linkMap = new Map<
+        string,
+        {
+          id: string;
+          trackingId: string | null;
+          status: string;
+          receivedByReceiverName: string | null;
+          receivedAt: string | null;
+        }
+      >();
+      for (const link of vineLinks) {
+        const entry = {
+          id: link.id,
+          trackingId: link.trackingId,
+          status: link.status,
+          receivedByReceiverName: link.receivedByReceiverName,
+          receivedAt: link.receivedAt?.toISOString() ?? null,
+        };
+        if (link.linkedProductId && !linkMap.has(link.linkedProductId)) {
+          linkMap.set(link.linkedProductId, entry);
+        }
+        if (link.publishedProductId && !linkMap.has(link.publishedProductId)) {
+          linkMap.set(link.publishedProductId, entry);
+        }
+      }
+
+      let enriched = products.map((p) => ({
+        ...p,
+        createdAt: p.createdAt.toISOString(),
+        updatedAt: p.updatedAt.toISOString(),
+        vineLink: linkMap.get(p.id) ?? null,
+      }));
+
+      if (filter === 'linked') {
+        enriched = enriched.filter((p) => p.vineLink !== null);
+      } else if (filter === 'unlinked') {
+        enriched = enriched.filter((p) => p.vineLink === null);
+      }
+
+      const total = enriched.length;
+      const paged = enriched.slice(skip, skip + limit);
+      res.json({
+        items: paged,
+        total,
+        hasMore: skip + paged.length < total,
+      });
+    } catch (err) {
+      console.error('Vine fixed-store-products error:', err);
+      res.status(500).json({ error: 'Failed to load Fixed Store products.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 13. POST /api/vine-hub/link-tracking (Admin JWT or Admin PIN)
+//     Attach a unique tracking ID to an existing FIXED product
+// ---------------------------------------------------------------------
+
+router.post(
+  '/link-tracking',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as {
+        productId?: unknown;
+        trackingId?: unknown;
+        expectedDate?: unknown;
+      };
+      const productId =
+        typeof body.productId === 'string' ? body.productId.trim() : '';
+      const trackingId =
+        typeof body.trackingId === 'string'
+          ? body.trackingId.trim().toUpperCase().slice(0, 80)
+          : '';
+      const expectedDate =
+        typeof body.expectedDate === 'string' && body.expectedDate.trim()
+          ? body.expectedDate.trim().slice(0, 48)
+          : null;
+
+      if (!productId) {
+        res.status(400).json({ error: 'productId is required.' });
+        return;
+      }
+      if (!trackingId) {
+        res.status(400).json({ error: 'Tracking ID / Barcode is required.' });
+        return;
+      }
+
+      const product = await prisma.product.findUnique({
+        where: { id: productId },
+        select: {
+          id: true,
+          name: true,
+          imageUrl: true,
+          category: true,
+          catalogType: true,
+          pricingMode: true,
+          offerPrice: true,
+          actualPrice: true,
+          available: true,
+          description: true,
+        },
+      });
+      if (!product || product.catalogType !== 'FIXED') {
+        res.status(404).json({ error: 'Fixed Store product not found.' });
+        return;
+      }
+
+      const existing = await prisma.vineExpected.findFirst({
+        where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+        select: { id: true, trackingId: true },
+      });
+      if (existing) {
+        res.status(409).json({
+          error: `Tracking ID "${trackingId}" is already linked.`,
+        });
+        return;
+      }
+
+      const created = await prisma.vineExpected.create({
+        data: {
+          memberCode: null,
+          assignedToName: null,
+          assignedToType: null,
+          orderNumber: generateManualOrderNumber(),
+          linkedProductId: product.id,
+          trackingId,
+          productTitle: product.name,
+          productImageUrl: product.imageUrl || null,
+          category: product.category || 'Other',
+          pricingMode: product.pricingMode || 'REQUEST',
+          sellingPrice: product.offerPrice || product.actualPrice || null,
+          mrp: product.actualPrice || null,
+          available: product.available || 1,
+          description: product.description || null,
+          expectedDate,
+          manualEntry: true,
+          status: 'EXPECTED',
+        },
+        select: VINE_EXPECTED_SELECT,
+      });
+
+      res.status(201).json({ ok: true, item: serializeExpected(created) });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'P2002') {
+        res.status(409).json({ error: 'Tracking ID already exists.' });
+        return;
+      }
+      console.error('Vine link-tracking error:', err);
+      res.status(500).json({ error: 'Failed to link tracking ID.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 14. POST /api/vine-hub/mark-fixed-sold (Admin JWT or Admin PIN)
+// ---------------------------------------------------------------------
+
+router.post(
+  '/mark-fixed-sold',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as {
+        productId?: unknown;
+        productName?: unknown;
+        amount?: unknown;
+        buyerName?: unknown;
+        buyerPhone?: unknown;
+        quantity?: unknown;
+        soldAt?: unknown;
+        note?: unknown;
+      };
+
+      const productId =
+        typeof body.productId === 'string' && body.productId.trim()
+          ? body.productId.trim()
+          : null;
+      let productName =
+        typeof body.productName === 'string'
+          ? body.productName.trim().slice(0, 300)
+          : '';
+      const amount = Number(body.amount);
+      const buyerName =
+        typeof body.buyerName === 'string'
+          ? body.buyerName.trim().slice(0, 120)
+          : '';
+      const buyerPhone =
+        typeof body.buyerPhone === 'string' && body.buyerPhone.trim()
+          ? body.buyerPhone.trim().slice(0, 24)
+          : null;
+      const rawQty = Number(body.quantity);
+      const quantity =
+        Number.isFinite(rawQty) && rawQty >= 1 ? Math.floor(rawQty) : 1;
+      const note =
+        typeof body.note === 'string' && body.note.trim()
+          ? body.note.trim().slice(0, 500)
+          : null;
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        res.status(400).json({ error: 'Sale amount (> 0) is required.' });
+        return;
+      }
+      if (!buyerName) {
+        res.status(400).json({ error: 'Buyer name is required.' });
+        return;
+      }
+
+      if (productId && !productName) {
+        const prod = await prisma.product.findUnique({
+          where: { id: productId },
+          select: { name: true },
+        });
+        if (prod) productName = prod.name;
+      }
+      if (!productName) {
+        res.status(400).json({ error: 'Product name is required.' });
+        return;
+      }
+
+      let soldAt = new Date();
+      if (typeof body.soldAt === 'string' && body.soldAt.trim()) {
+        const parsed = new Date(body.soldAt);
+        if (!Number.isNaN(parsed.getTime())) soldAt = parsed;
+      }
+
+      const sale = await prisma.vineFixedSale.create({
+        data: {
+          productId,
+          productName,
+          quantity,
+          amount,
+          buyerName,
+          buyerPhone,
+          soldAt,
+          note,
+        },
+      });
+
+      // Optionally decrement Product.available only if enough stock exists
+      if (productId) {
+        try {
+          const prod = await prisma.product.findUnique({
+            where: { id: productId },
+            select: { available: true },
+          });
+          if (prod && prod.available >= quantity) {
+            await prisma.product.update({
+              where: { id: productId },
+              data: { available: { decrement: quantity } },
+            });
+          }
+        } catch (stockErr) {
+          console.error('Vine sale stock decrement skipped:', stockErr);
+        }
+      }
+
+      res.status(201).json({
+        ok: true,
+        sale: {
+          ...sale,
+          soldAt: sale.soldAt.toISOString(),
+          createdAt: sale.createdAt.toISOString(),
+        },
+      });
+    } catch (err) {
+      console.error('Vine mark-fixed-sold error:', err);
+      res.status(500).json({ error: 'Failed to record sale.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 15. GET /api/vine-hub/fixed-sales (Admin JWT or Admin PIN)
+//     Combines manual VineFixedSale + read-only DirectOrder for FIXED products
+// ---------------------------------------------------------------------
+
+router.get(
+  '/fixed-sales',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { limit, skip } = parsePagination(req.query);
+      const q =
+        typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+      const startDateRaw =
+        typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+      const endDateRaw =
+        typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+
+      const startMs = startDateRaw
+        ? new Date(`${startDateRaw}T00:00:00`).getTime()
+        : null;
+      const endMs = endDateRaw
+        ? new Date(`${endDateRaw}T23:59:59.999`).getTime()
+        : null;
+
+      const [manualSales, directOrders] = await Promise.all([
+        prisma.vineFixedSale.findMany({
+          orderBy: [{ soldAt: 'desc' }, { createdAt: 'desc' }],
+          take: 500,
+        }),
+        prisma.directOrder.findMany({
+          where: { product: { catalogType: 'FIXED' } },
+          select: {
+            id: true,
+            orderNumber: true,
+            productId: true,
+            customerName: true,
+            phone: true,
+            quantity: true,
+            totalAmount: true,
+            status: true,
+            note: true,
+            createdAt: true,
+            product: { select: { name: true } },
+          },
+          orderBy: [{ createdAt: 'desc' }],
+          take: 500,
+        }),
+      ]);
+
+      interface UnifiedSaleRow {
+        id: string;
+        source: 'MANUAL' | 'DIRECT_ORDER';
+        soldAt: string;
+        productId: string | null;
+        productName: string;
+        buyerName: string;
+        buyerPhone: string | null;
+        quantity: number;
+        amount: number;
+        status: string;
+        note: string | null;
+      }
+
+      const unified: UnifiedSaleRow[] = [
+        ...manualSales.map((s) => ({
+          id: s.id,
+          source: 'MANUAL' as const,
+          soldAt: s.soldAt.toISOString(),
+          productId: s.productId,
+          productName: s.productName,
+          buyerName: s.buyerName,
+          buyerPhone: s.buyerPhone,
+          quantity: s.quantity,
+          amount: s.amount,
+          status: 'SOLD',
+          note: s.note,
+        })),
+        ...directOrders.map((o) => ({
+          id: o.id,
+          source: 'DIRECT_ORDER' as const,
+          soldAt: o.createdAt.toISOString(),
+          productId: o.productId,
+          productName: o.product?.name || o.orderNumber,
+          buyerName: o.customerName,
+          buyerPhone: o.phone,
+          quantity: o.quantity,
+          amount: o.totalAmount,
+          status: o.status,
+          note: o.note || `Order ${o.orderNumber}`,
+        })),
+      ];
+
+      const filtered = unified.filter((row) => {
+        const ms = new Date(row.soldAt).getTime();
+        if (startMs !== null && Number.isFinite(startMs) && ms < startMs) return false;
+        if (endMs !== null && Number.isFinite(endMs) && ms > endMs) return false;
+        if (q) {
+          const hay = `${row.productName} ${row.buyerName} ${row.buyerPhone ?? ''} ${row.note ?? ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      filtered.sort(
+        (a, b) => new Date(b.soldAt).getTime() - new Date(a.soldAt).getTime(),
+      );
+
+      let manualTotal = 0;
+      let ordersTotal = 0;
+      for (const row of filtered) {
+        if (row.source === 'MANUAL') manualTotal += row.amount;
+        else ordersTotal += row.amount;
+      }
+
+      const paged = filtered.slice(skip, skip + limit);
+      res.json({
+        items: paged,
+        total: filtered.length,
+        hasMore: skip + paged.length < filtered.length,
+        totals: {
+          manualTotal,
+          ordersTotal,
+          grandTotal: manualTotal + ordersTotal,
+        },
+      });
+    } catch (err) {
+      console.error('Vine fixed-sales error:', err);
+      res.status(500).json({ error: 'Failed to load Fixed Store sales.' });
     }
   },
 );

@@ -31,6 +31,13 @@ export interface VineExpectedItem {
   autoPublished?: boolean;
   productTitle: string;
   productImageUrl: string | null;
+  category?: string | null;
+  pricingMode?: string | null;
+  sellingPrice?: number | null;
+  mrp?: number | null;
+  available?: number | null;
+  description?: string | null;
+  linkedProductId?: string | null;
   expectedDate: string | null;
   recipient: string | null;
   shipmentId: string | null;
@@ -613,6 +620,12 @@ export function createManualVineItem(
     productTitle: string;
     trackingId: string;
     productImageUrl?: string | null;
+    category?: string | null;
+    pricingMode?: 'FIXED' | 'REQUEST';
+    sellingPrice?: number | null;
+    mrp?: number | null;
+    available?: number | null;
+    description?: string | null;
     expectedDate?: string | null;
     note?: string | null;
     orderNumber?: string | null;
@@ -624,6 +637,150 @@ export function createManualVineItem(
       method: 'POST',
       ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function uploadVineImage(
+  adminAuth: VineAdminAuth,
+  file: File,
+): Promise<{ url: string; imageUrl: string }> {
+  const formData = new FormData();
+  formData.append('image', file, file.name || 'vine-product.webp');
+  return vineFetch<{ url: string; imageUrl: string }>(
+    '/api/vine-hub/upload-image',
+    {
+      method: 'POST',
+      ...resolveAdminFetchAuth(adminAuth),
+      body: formData,
+      timeoutMs: 45_000,
+    },
+  );
+}
+
+export interface VineFixedProductItem {
+  id: string;
+  name: string;
+  imageUrl: string;
+  category: string;
+  pricingMode: string;
+  offerPrice: number;
+  actualPrice: number;
+  available: number;
+  isVisible: boolean;
+  status: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+  vineLink: {
+    id: string;
+    trackingId: string | null;
+    status: string;
+    receivedByReceiverName: string | null;
+    receivedAt: string | null;
+  } | null;
+}
+
+export function fetchVineFixedStoreProducts(
+  adminAuth: VineAdminAuth,
+  params?: {
+    q?: string;
+    filter?: 'all' | 'active' | 'hidden' | 'linked' | 'unlinked';
+    limit?: number;
+    skip?: number;
+  },
+): Promise<{ items: VineFixedProductItem[]; total: number; hasMore: boolean }> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set('q', params.q.trim());
+  if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter);
+  qs.set('limit', String(params?.limit ?? 50));
+  qs.set('skip', String(params?.skip ?? 0));
+  return vineFetch<{ items: VineFixedProductItem[]; total: number; hasMore: boolean }>(
+    `/api/vine-hub/fixed-store-products?${qs.toString()}`,
+    {
+      method: 'GET',
+      ...resolveAdminFetchAuth(adminAuth),
+    },
+  );
+}
+
+export function linkVineTrackingToProduct(
+  adminAuth: VineAdminAuth,
+  payload: { productId: string; trackingId: string; expectedDate?: string | null },
+): Promise<{ ok: boolean; item: VineExpectedItem }> {
+  return vineFetch<{ ok: boolean; item: VineExpectedItem }>(
+    '/api/vine-hub/link-tracking',
+    {
+      method: 'POST',
+      ...resolveAdminFetchAuth(adminAuth),
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export interface VineFixedSaleRow {
+  id: string;
+  source: 'MANUAL' | 'DIRECT_ORDER';
+  soldAt: string;
+  productId: string | null;
+  productName: string;
+  buyerName: string;
+  buyerPhone: string | null;
+  quantity: number;
+  amount: number;
+  status: string;
+  note: string | null;
+}
+
+export function markVineFixedSold(
+  adminAuth: VineAdminAuth,
+  payload: {
+    productId?: string | null;
+    productName?: string;
+    amount: number;
+    buyerName: string;
+    buyerPhone?: string | null;
+    quantity?: number;
+    soldAt?: string;
+    note?: string | null;
+  },
+): Promise<{ ok: boolean; sale: VineFixedSaleRow }> {
+  return vineFetch<{ ok: boolean; sale: VineFixedSaleRow }>(
+    '/api/vine-hub/mark-fixed-sold',
+    {
+      method: 'POST',
+      ...resolveAdminFetchAuth(adminAuth),
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchVineFixedSales(
+  adminAuth: VineAdminAuth,
+  params?: {
+    q?: string;
+    startDate?: string;
+    endDate?: string;
+    limit?: number;
+    skip?: number;
+  },
+): Promise<{
+  items: VineFixedSaleRow[];
+  total: number;
+  hasMore: boolean;
+  totals: { manualTotal: number; ordersTotal: number; grandTotal: number };
+}> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set('q', params.q.trim());
+  if (params?.startDate) qs.set('startDate', params.startDate);
+  if (params?.endDate) qs.set('endDate', params.endDate);
+  qs.set('limit', String(params?.limit ?? 50));
+  qs.set('skip', String(params?.skip ?? 0));
+  return vineFetch(
+    `/api/vine-hub/fixed-sales?${qs.toString()}`,
+    {
+      method: 'GET',
+      ...resolveAdminFetchAuth(adminAuth),
     },
   );
 }

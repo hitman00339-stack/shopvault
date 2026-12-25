@@ -347,6 +347,13 @@ model VineExpected {
   orderNumber            String?   @unique
   productTitle           String
   productImageUrl        String?
+  category               String?
+  pricingMode            String?   @default("REQUEST")
+  sellingPrice           Float?
+  mrp                    Float?
+  available              Int?      @default(1)
+  description            String?
+  linkedProductId        String?
   expectedDate           String?
   recipient              String?
   shipmentId             String?
@@ -381,8 +388,26 @@ model VineExpected {
   @@index([status])
   @@index([amwb])
   @@index([shipmentId])
+  @@index([linkedProductId])
   @@index([createdAt])
   @@map("vine_expected")
+}
+
+model VineFixedSale {
+  id          String   @id @default(uuid())
+  productId   String?
+  productName String
+  quantity    Int      @default(1)
+  amount      Float
+  buyerName   String
+  buyerPhone  String?
+  soldAt      DateTime @default(now())
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@index([soldAt])
+  @@index([productId])
+  @@map("vine_fixed_sales")
 }
 
 model VineReceivedLog {

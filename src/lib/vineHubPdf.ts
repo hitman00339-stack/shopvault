@@ -41,6 +41,14 @@ function statusLabel(status: string): string {
   }
 }
 
+function publishedLabel(item: VineExpectedItem): string {
+  if (!item.publishedProductId) return 'No';
+  if (item.status === 'SENT' || item.status === 'COMPLETED' || item.status === 'HANDED_OVER') {
+    return 'Hidden';
+  }
+  return item.autoPublished ? 'Auto' : 'Yes';
+}
+
 function handoverLabel(item: VineExpectedItem): string {
   const parts: string[] = [];
   if (item.sentToName) parts.push(item.sentToName);
@@ -150,6 +158,7 @@ export async function exportVineHubPdf(
     item.approvedAt
       ? `${formatPdfDate(item.approvedAt)}${item.approvedBy ? `\nBy: ${item.approvedBy}` : ''}`
       : '—',
+    publishedLabel(item),
   ]);
 
   const drawFooterAndWatermark = (pageNum: number, totalPages: number) => {
@@ -181,6 +190,7 @@ export async function exportVineHubPdf(
         'Received At / By',
         'Sent At / By / To',
         'Approved At / By',
+        'Published',
       ],
     ],
     body: tableRows,
@@ -206,12 +216,13 @@ export async function exportVineHubPdf(
       fillColor: STRIPE,
     },
     columnStyles: {
-      0: { cellWidth: 215, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
-      1: { cellWidth: 118 },
-      2: { cellWidth: 86 },
-      3: { cellWidth: 110 },
-      4: { cellWidth: 132 },
-      5: { cellWidth: 108 },
+      0: { cellWidth: 195, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
+      1: { cellWidth: 108 },
+      2: { cellWidth: 78 },
+      3: { cellWidth: 102 },
+      4: { cellWidth: 124 },
+      5: { cellWidth: 102 },
+      6: { cellWidth: 60 },
     },
     didDrawCell: (data) => {
       if (data.section !== 'body' || data.column.index !== 0) return;

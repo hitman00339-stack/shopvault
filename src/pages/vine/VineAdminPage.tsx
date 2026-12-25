@@ -5,19 +5,24 @@ import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   CheckCircle2,
+  ClipboardPaste,
   Download,
   ExternalLink,
+  IndianRupee,
   Layers,
+  Link2,
   Lock,
   LogOut,
   MoreHorizontal,
   Package,
   Plus,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   Sparkles,
+  Store,
   Trash2,
   Upload,
   UserPlus,
@@ -36,7 +41,8 @@ import {
   Toast,
 } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { uploadProductImage } from '../../lib/api';
+import { useCategories } from '../../hooks/useCategories';
+import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import { compressUploadImage } from '../../lib/imageCompression';
 import { useDebounce } from '../../lib/useDebounce';
 import {
@@ -50,19 +56,26 @@ import {
   disableVineReceiver,
   fetchVineAdminList,
   fetchVineByPerson,
+  fetchVineFixedSales,
+  fetchVineFixedStoreProducts,
   fetchVineReceivers,
+  linkVineTrackingToProduct,
   loadVinePin,
+  markVineFixedSold,
   markVineParcelSent,
   publishVineParcelToFixedStore,
   rejectVineSent,
   resetVineReceiverPin,
   saveVinePin,
   unpublishVineParcelFromFixedStore,
+  uploadVineImage,
   upsertVineReceiver,
   VINE_ADMIN_PIN_KEY,
   VineApiError,
   type VineAdminAuth,
   type VineExpectedItem,
+  type VineFixedProductItem,
+  type VineFixedSaleRow,
   type VineReceiverProfile,
   type VineStatus,
   type VineUnknownLog,
@@ -74,6 +87,8 @@ type AdminTab =
   | 'RECEIVED'
   | 'SENT'
   | 'COMPLETED'
+  | 'FIXED_PRODUCTS'
+  | 'FIXED_SALES'
   | 'UNKNOWN'
   | 'BY_PERSON'
   | 'RECEIVERS';
@@ -84,10 +99,58 @@ const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'RECEIVED', label: 'Received at Hub' },
   { id: 'SENT', label: 'Sent (Pending Approval)' },
   { id: 'COMPLETED', label: 'Completed' },
+  { id: 'FIXED_PRODUCTS', label: 'Fixed Store Products' },
+  { id: 'FIXED_SALES', label: 'Fixed Sales' },
   { id: 'UNKNOWN', label: 'Unknown' },
   { id: 'BY_PERSON', label: 'By Person' },
   { id: 'RECEIVERS', label: 'Receivers' },
 ];
+
+type FixedProductFilter = 'all' | 'active' | 'hidden' | 'linked' | 'unlinked';
+
+const FIXED_FILTER_OPTIONS: Array<{ id: FixedProductFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'hidden', label: 'Hidden' },
+  { id: 'linked', label: 'Linked' },
+  { id: 'unlinked', label: 'Unlinked' },
+];
+
+function formatINR(amount: number | null | undefined): string {
+  const num = Number(amount ?? 0);
+  if (!Number.isFinite(num)) return '₹0';
+  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+}
+
+function todayDateInput(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatDateOnly(iso: string | null): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function isNonItemTab(tab: AdminTab): boolean {
+  return (
+    tab === 'ADD' ||
+    tab === 'FIXED_PRODUCTS' ||
+    tab === 'FIXED_SALES' ||
+    tab === 'UNKNOWN' ||
+    tab === 'BY_PERSON' ||
+    tab === 'RECEIVERS'
+  );
+}
 
 function renderTrackingBoldLast6(trackingId: string) {
   const clean = trackingId.trim().toUpperCase();
@@ -162,6 +225,8 @@ function parseInitialTab(raw: string | null): AdminTab {
     upper === 'RECEIVED' ||
     upper === 'SENT' ||
     upper === 'COMPLETED' ||
+    upper === 'FIXED_PRODUCTS' ||
+    upper === 'FIXED_SALES' ||
     upper === 'UNKNOWN' ||
     upper === 'BY_PERSON' ||
     upper === 'RECEIVERS'
@@ -249,9 +314,22 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const [assigning, setAssigning] = useState(false);
 
   // Manual single + bulk parcel entry state (Shared Pool: NO assigned person)
+  const { categories: storeCategories } = useCategories();
+  const categoryOptions = useMemo(() => {
+    const set = new Set<string>(storeCategories);
+    set.add('Other');
+    return Array.from(set);
+  }, [storeCategories]);
+
   const [manualTitle, setManualTitle] = useState('');
   const [manualTrackingId, setManualTrackingId] = useState('');
   const [manualImageUrl, setManualImageUrl] = useState('');
+  const [manualCategory, setManualCategory] = useState('Other');
+  const [manualPricingMode, setManualPricingMode] = useState<'REQUEST' | 'FIXED'>('REQUEST');
+  const [manualSellingPrice, setManualSellingPrice] = useState('');
+  const [manualMrp, setManualMrp] = useState('');
+  const [manualAvailable, setManualAvailable] = useState('1');
+  const [manualDescription, setManualDescription] = useState('');
   const [manualExpectedDate, setManualExpectedDate] = useState('');
   const [manualNote, setManualNote] = useState('');
   const [manualUploadingImg, setManualUploadingImg] = useState(false);
@@ -263,6 +341,40 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     skipped: number;
     errors: string[];
   } | null>(null);
+
+  // Fixed Store Products tab state
+  const [fixedFilter, setFixedFilter] = useState<FixedProductFilter>('all');
+  const [fixedSearch, setFixedSearch] = useState('');
+  const debouncedFixedSearch = useDebounce(fixedSearch, 300);
+  const [fixedExtra, setFixedExtra] = useState<VineFixedProductItem[]>([]);
+  const [fixedSkip, setFixedSkip] = useState(0);
+  const [fixedLoadingMore, setFixedLoadingMore] = useState(false);
+
+  // Link Tracking modal state
+  const [linkTarget, setLinkTarget] = useState<VineFixedProductItem | null>(null);
+  const [linkTrackingId, setLinkTrackingId] = useState('');
+  const [linkExpectedDate, setLinkExpectedDate] = useState('');
+  const [linkingTracking, setLinkingTracking] = useState(false);
+
+  // Fixed Sales tab + Mark as Sold modal state
+  const [salesSearch, setSalesSearch] = useState('');
+  const debouncedSalesSearch = useDebounce(salesSearch, 300);
+  const [salesDateFrom, setSalesDateFrom] = useState('');
+  const [salesDateTo, setSalesDateTo] = useState('');
+  const [salesExtra, setSalesExtra] = useState<VineFixedSaleRow[]>([]);
+  const [salesSkip, setSalesSkip] = useState(0);
+  const [salesLoadingMore, setSalesLoadingMore] = useState(false);
+
+  const [saleModalOpen, setSaleModalOpen] = useState(false);
+  const [saleProduct, setSaleProduct] = useState<VineFixedProductItem | null>(null);
+  const [saleProductName, setSaleProductName] = useState('');
+  const [saleAmount, setSaleAmount] = useState('');
+  const [saleBuyerName, setSaleBuyerName] = useState('');
+  const [saleBuyerPhone, setSaleBuyerPhone] = useState('');
+  const [saleQuantity, setSaleQuantity] = useState('1');
+  const [saleDate, setSaleDate] = useState(() => todayDateInput());
+  const [saleNote, setSaleNote] = useState('');
+  const [savingSale, setSavingSale] = useState(false);
 
   // Receivers management state
   const [newReceiverName, setNewReceiverName] = useState('');
@@ -321,13 +433,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     }
   };
 
-  const queryStatus: VineStatus | 'ALL' =
-    activeTab === 'ADD' ||
-    activeTab === 'UNKNOWN' ||
-    activeTab === 'BY_PERSON' ||
-    activeTab === 'RECEIVERS'
-      ? 'ALL'
-      : activeTab;
+  const queryStatus: VineStatus | 'ALL' = isNonItemTab(activeTab)
+    ? 'ALL'
+    : (activeTab as VineStatus);
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['vine', 'admin', 'list', authKey, queryStatus, holderFilter, debouncedSearch],
@@ -364,6 +472,78 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     enabled: Boolean(adminAuth) && activeTab === 'BY_PERSON',
     staleTime: 60_000,
   });
+
+  const {
+    data: fixedProductsData,
+    isLoading: fixedProductsLoading,
+    isError: fixedProductsError,
+    error: fixedProductsErrObj,
+    refetch: refetchFixedProducts,
+  } = useQuery({
+    queryKey: ['vine', 'admin', 'fixed-products', authKey, fixedFilter, debouncedFixedSearch],
+    queryFn: () =>
+      fetchVineFixedStoreProducts(adminAuth!, {
+        filter: fixedFilter,
+        q: debouncedFixedSearch,
+        limit: PAGE_LIMIT,
+        skip: 0,
+      }),
+    enabled: Boolean(adminAuth) && activeTab === 'FIXED_PRODUCTS',
+    staleTime: 60_000,
+  });
+
+  const {
+    data: fixedSalesData,
+    isLoading: fixedSalesLoading,
+    isError: fixedSalesError,
+    error: fixedSalesErrObj,
+    refetch: refetchFixedSales,
+  } = useQuery({
+    queryKey: [
+      'vine',
+      'admin',
+      'fixed-sales',
+      authKey,
+      debouncedSalesSearch,
+      salesDateFrom,
+      salesDateTo,
+    ],
+    queryFn: () =>
+      fetchVineFixedSales(adminAuth!, {
+        q: debouncedSalesSearch,
+        startDate: salesDateFrom || undefined,
+        endDate: salesDateTo || undefined,
+        limit: PAGE_LIMIT,
+        skip: 0,
+      }),
+    enabled: Boolean(adminAuth) && activeTab === 'FIXED_SALES',
+    staleTime: 60_000,
+  });
+
+  const fixedProductsList = useMemo(() => {
+    const base = fixedProductsData?.items ?? [];
+    const seen = new Set<string>();
+    const merged: VineFixedProductItem[] = [];
+    for (const p of [...base, ...fixedExtra]) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      merged.push(p);
+    }
+    return merged;
+  }, [fixedProductsData, fixedExtra]);
+
+  const fixedSalesList = useMemo(() => {
+    const base = fixedSalesData?.items ?? [];
+    const seen = new Set<string>();
+    const merged: VineFixedSaleRow[] = [];
+    for (const s of [...base, ...salesExtra]) {
+      const k = `${s.source}:${s.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(s);
+    }
+    return merged;
+  }, [fixedSalesData, salesExtra]);
 
   const holderOptions = useMemo(() => {
     const names = new Set<string>();
@@ -413,7 +593,58 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const resetPagination = () => {
     setExtraItems([]);
     setSkipCount(0);
+    setFixedExtra([]);
+    setFixedSkip(0);
+    setSalesExtra([]);
+    setSalesSkip(0);
     setMenuOpenId(null);
+  };
+
+  const handleLoadMoreFixedProducts = async () => {
+    if (!adminAuth || fixedLoadingMore || !fixedProductsData?.hasMore) return;
+    setFixedLoadingMore(true);
+    try {
+      const nextSkip = fixedSkip + PAGE_LIMIT;
+      const res = await fetchVineFixedStoreProducts(adminAuth, {
+        filter: fixedFilter,
+        q: debouncedFixedSearch,
+        limit: PAGE_LIMIT,
+        skip: nextSkip,
+      });
+      setFixedExtra((prev) => [...prev, ...res.items]);
+      setFixedSkip(nextSkip);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to load more products.',
+        'danger',
+      );
+    } finally {
+      setFixedLoadingMore(false);
+    }
+  };
+
+  const handleLoadMoreSales = async () => {
+    if (!adminAuth || salesLoadingMore || !fixedSalesData?.hasMore) return;
+    setSalesLoadingMore(true);
+    try {
+      const nextSkip = salesSkip + PAGE_LIMIT;
+      const res = await fetchVineFixedSales(adminAuth, {
+        q: debouncedSalesSearch,
+        startDate: salesDateFrom || undefined,
+        endDate: salesDateTo || undefined,
+        limit: PAGE_LIMIT,
+        skip: nextSkip,
+      });
+      setSalesExtra((prev) => [...prev, ...res.items]);
+      setSalesSkip(nextSkip);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to load more sales.',
+        'danger',
+      );
+    } finally {
+      setSalesLoadingMore(false);
+    }
   };
 
   const handleLoadOlder = async () => {
@@ -445,13 +676,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     setExportingPdf(true);
     try {
       const pdfTarget = await fetchVineAdminList(adminAuth, {
-        status:
-          activeTab === 'ADD' ||
-          activeTab === 'UNKNOWN' ||
-          activeTab === 'BY_PERSON' ||
-          activeTab === 'RECEIVERS'
-            ? 'ALL'
-            : activeTab,
+        status: isNonItemTab(activeTab) ? 'ALL' : (activeTab as VineStatus),
         holder: holderFilter === 'ALL' ? undefined : holderFilter,
         q: debouncedSearch,
         limit: 200,
@@ -635,23 +860,41 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     }
   };
 
-  const handleManualImageFile = async (file: File | null) => {
-    if (!file || manualUploadingImg) return;
-    setManualUploadingImg(true);
-    try {
-      const compressed = await compressUploadImage(file);
-      const uploadedUrl = await uploadProductImage(compressed);
-      setManualImageUrl(uploadedUrl);
-      showToast('Product image uploaded.', 'success');
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Failed to upload image.',
-        'danger',
-      );
-    } finally {
-      setManualUploadingImg(false);
-    }
-  };
+  const handleManualImageFile = useCallback(
+    async (file: File | null) => {
+      if (!file || !adminAuth || manualUploadingImg) return;
+      if (!isAllowedImageMime(file.type)) {
+        showToast('Only PNG, JPG, or WebP images are supported.', 'danger');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('Image is too large (max 15 MB before compression).', 'danger');
+        return;
+      }
+      setManualUploadingImg(true);
+      try {
+        const compressed = await compressUploadImage(file);
+        const uploaded = await uploadVineImage(adminAuth, compressed);
+        setManualImageUrl(uploaded.url || uploaded.imageUrl);
+        showToast('Product image uploaded ✓', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Failed to upload image.',
+          'danger',
+        );
+      } finally {
+        setManualUploadingImg(false);
+      }
+    },
+    [adminAuth, manualUploadingImg, showToast],
+  );
+
+  useImagePaste(
+    (file) => {
+      void handleManualImageFile(file);
+    },
+    { enabled: activeTab === 'ADD' && Boolean(adminAuth) },
+  );
 
   const handleManualAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -660,18 +903,47 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       showToast('Product Name and Tracking ID are required.', 'danger');
       return;
     }
+    const sellingNum = Number(manualSellingPrice);
+    const mrpNum = Number(manualMrp);
+    const stockNum = Number(manualAvailable);
+    if (
+      manualPricingMode === 'FIXED' &&
+      (!Number.isFinite(sellingNum) || sellingNum <= 0)
+    ) {
+      showToast('Selling price (> 0) is required for Direct Buy mode.', 'danger');
+      return;
+    }
     setManualSaving(true);
     try {
       await createManualVineItem(adminAuth, {
         productTitle: manualTitle.trim(),
         trackingId: manualTrackingId.trim(),
         productImageUrl: manualImageUrl.trim() || null,
+        category: manualCategory.trim() || 'Other',
+        pricingMode: manualPricingMode,
+        sellingPrice:
+          manualPricingMode === 'FIXED' && Number.isFinite(sellingNum) && sellingNum > 0
+            ? sellingNum
+            : null,
+        mrp:
+          manualPricingMode === 'FIXED' && Number.isFinite(mrpNum) && mrpNum > 0
+            ? mrpNum
+            : null,
+        available:
+          Number.isFinite(stockNum) && stockNum >= 1 ? Math.floor(stockNum) : 1,
+        description: manualDescription.trim() || null,
         expectedDate: manualExpectedDate.trim() || null,
         note: manualNote.trim() || null,
       });
       setManualTitle('');
       setManualTrackingId('');
       setManualImageUrl('');
+      setManualCategory('Other');
+      setManualPricingMode('REQUEST');
+      setManualSellingPrice('');
+      setManualMrp('');
+      setManualAvailable('1');
+      setManualDescription('');
       setManualExpectedDate('');
       setManualNote('');
       showToast('Parcel added to Shared Pending pool ✓', 'success');
@@ -683,6 +955,98 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       );
     } finally {
       setManualSaving(false);
+    }
+  };
+
+  const openLinkTrackingModal = (product: VineFixedProductItem) => {
+    setLinkTarget(product);
+    setLinkTrackingId('');
+    setLinkExpectedDate('');
+  };
+
+  const handleLinkTrackingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || !linkTarget || linkingTracking) return;
+    if (!linkTrackingId.trim()) {
+      showToast('Tracking ID / Barcode is required.', 'danger');
+      return;
+    }
+    setLinkingTracking(true);
+    try {
+      await linkVineTrackingToProduct(adminAuth, {
+        productId: linkTarget.id,
+        trackingId: linkTrackingId.trim(),
+        expectedDate: linkExpectedDate.trim() || null,
+      });
+      setLinkTarget(null);
+      setLinkTrackingId('');
+      setLinkExpectedDate('');
+      showToast('Tracking ID linked to Fixed Store product ✓', 'success');
+      invalidateVineCaches();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to link tracking ID.',
+        'danger',
+      );
+    } finally {
+      setLinkingTracking(false);
+    }
+  };
+
+  const openMarkSoldModal = (product: VineFixedProductItem | null) => {
+    setSaleProduct(product);
+    setSaleProductName(product?.name ?? '');
+    setSaleAmount(
+      product && product.offerPrice > 0 ? String(product.offerPrice) : '',
+    );
+    setSaleBuyerName('');
+    setSaleBuyerPhone('');
+    setSaleQuantity('1');
+    setSaleDate(todayDateInput());
+    setSaleNote('');
+    setSaleModalOpen(true);
+  };
+
+  const handleMarkSoldSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || savingSale) return;
+    const amountNum = Number(saleAmount);
+    const qtyNum = Number(saleQuantity);
+    if (!saleProduct && !saleProductName.trim()) {
+      showToast('Product name is required.', 'danger');
+      return;
+    }
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      showToast('Enter a valid sale amount (> 0).', 'danger');
+      return;
+    }
+    if (!saleBuyerName.trim()) {
+      showToast('Buyer name is required.', 'danger');
+      return;
+    }
+    setSavingSale(true);
+    try {
+      await markVineFixedSold(adminAuth, {
+        productId: saleProduct?.id ?? null,
+        productName: (saleProduct?.name ?? saleProductName).trim(),
+        amount: amountNum,
+        buyerName: saleBuyerName.trim(),
+        buyerPhone: saleBuyerPhone.trim() || null,
+        quantity: Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.floor(qtyNum) : 1,
+        soldAt: saleDate || undefined,
+        note: saleNote.trim() || null,
+      });
+      setSaleModalOpen(false);
+      setSaleProduct(null);
+      showToast('Fixed Store sale recorded ✓', 'success');
+      invalidateVineCaches();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to record sale.',
+        'danger',
+      );
+    } finally {
+      setSavingSale(false);
     }
   };
 
@@ -1032,23 +1396,21 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                 <div className="flex flex-col gap-1.5">
                   <span className="sv-label text-ink">Product Image (Optional)</span>
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    {embeddedInAdminShell && (
-                      <label className="sv-btn sv-btn--secondary sv-btn--sm inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-10">
-                        <Upload className="w-4 h-4" aria-hidden="true" />
-                        <span>{manualUploadingImg ? 'Uploading…' : 'Upload Photo'}</span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          className="sr-only"
-                          disabled={manualUploadingImg}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0] ?? null;
-                            e.target.value = '';
-                            void handleManualImageFile(f);
-                          }}
-                        />
-                      </label>
-                    )}
+                    <label className="sv-btn sv-btn--secondary sv-btn--sm inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-11">
+                      <Upload className="w-4 h-4" aria-hidden="true" />
+                      <span>{manualUploadingImg ? 'Uploading…' : 'Upload Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        disabled={manualUploadingImg}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] ?? null;
+                          e.target.value = '';
+                          void handleManualImageFile(f);
+                        }}
+                      />
+                    </label>
                     <div className="flex-1 min-w-0">
                       <Input
                         type="url"
@@ -1059,12 +1421,16 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                       />
                     </div>
                   </div>
+                  <p className="sv-micro text-ink-secondary m-0 inline-flex items-center gap-1.5">
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>or press Ctrl+V (Cmd+V) to paste a screenshot</span>
+                  </p>
                   {manualImageUrl && (
                     <div className="flex items-center gap-2 pt-1">
                       <img
                         src={manualImageUrl}
                         alt="Preview"
-                        className="w-12 h-12 rounded-[var(--r-sm)] object-cover border border-line"
+                        className="w-14 h-14 rounded-[var(--r-sm)] object-cover border border-line"
                       />
                       <Button
                         type="button"
@@ -1076,6 +1442,113 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                       </Button>
                     </div>
                   )}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="manual-category-select" className="sv-label text-ink">
+                    Category (Fixed Store)
+                  </label>
+                  <select
+                    id="manual-category-select"
+                    value={manualCategory}
+                    onChange={(e) => setManualCategory(e.target.value)}
+                    className="sv-input w-full min-h-11"
+                  >
+                    {categoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <span className="sv-label text-ink">Fixed Store Pricing Mode</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={manualPricingMode === 'REQUEST'}
+                      onClick={() => setManualPricingMode('REQUEST')}
+                      className={`sv-chip cursor-pointer min-h-11 justify-center px-3 ${
+                        manualPricingMode === 'REQUEST' ? 'sv-chip--info' : 'sv-chip--neutral'
+                      }`}
+                    >
+                      Price on Request
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={manualPricingMode === 'FIXED'}
+                      onClick={() => setManualPricingMode('FIXED')}
+                      className={`sv-chip cursor-pointer min-h-11 justify-center px-3 ${
+                        manualPricingMode === 'FIXED' ? 'sv-chip--success' : 'sv-chip--neutral'
+                      }`}
+                    >
+                      Direct Buy (Fixed Price)
+                    </button>
+                  </div>
+                </div>
+
+                {manualPricingMode === 'FIXED' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="1"
+                      label="Selling Price (₹) *"
+                      value={manualSellingPrice}
+                      onChange={(e) => setManualSellingPrice(e.target.value)}
+                      placeholder="e.g. 999"
+                      required
+                    />
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0"
+                      label="MRP (₹) (Optional)"
+                      value={manualMrp}
+                      onChange={(e) => setManualMrp(e.target.value)}
+                      placeholder="e.g. 1999"
+                    />
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min="1"
+                      step="1"
+                      label="Stock"
+                      value={manualAvailable}
+                      onChange={(e) => setManualAvailable(e.target.value)}
+                      placeholder="1"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-full sm:w-40">
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min="1"
+                      step="1"
+                      label="Stock"
+                      value={manualAvailable}
+                      onChange={(e) => setManualAvailable(e.target.value)}
+                      placeholder="1"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="manual-description-textarea" className="sv-label text-ink">
+                    Product Description / Details (Optional)
+                  </label>
+                  <textarea
+                    id="manual-description-textarea"
+                    value={manualDescription}
+                    onChange={(e) => setManualDescription(e.target.value)}
+                    rows={3}
+                    placeholder="Key specs, condition, warranty or box details shown on Fixed Store"
+                    className="w-full rounded-[var(--r-sm)] border border-line bg-surface p-3 sv-label text-ink resize-y focus:outline-none"
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1164,10 +1637,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Holder Dropdown + Date Filter + Search (for item tabs) */}
-        {activeTab !== 'ADD' &&
-          activeTab !== 'UNKNOWN' &&
-          activeTab !== 'BY_PERSON' &&
-          activeTab !== 'RECEIVERS' && (
+        {!isNonItemTab(activeTab) && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -1247,10 +1717,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Item Tabs Content */}
-        {activeTab !== 'ADD' &&
-          activeTab !== 'UNKNOWN' &&
-          activeTab !== 'BY_PERSON' &&
-          activeTab !== 'RECEIVERS' &&
+        {!isNonItemTab(activeTab) &&
           (isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
@@ -1338,6 +1805,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               {item.manualEntry && (
                                 <Chip tone="neutral">Manual</Chip>
                               )}
+                              {item.linkedProductId && (
+                                <Chip tone="info">Linked Product</Chip>
+                              )}
                               {isPublished && (
                                 <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
                                   {item.status === 'RECEIVED'
@@ -1385,6 +1855,16 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                             {item.trackingId && (
                               <span className="sv-label tabular-nums text-ink-secondary">
                                 Tracking: {renderTrackingBoldLast6(item.trackingId)}
+                              </span>
+                            )}
+                            {item.pricingMode === 'FIXED' && (item.sellingPrice ?? 0) > 0 && (
+                              <span className="sv-micro font-semibold text-accent tabular-nums">
+                                Direct Buy: {formatINR(item.sellingPrice)}
+                              </span>
+                            )}
+                            {item.category && (
+                              <span className="sv-micro">
+                                Category: {item.category}
                               </span>
                             )}
                             {item.orderNumber && !item.orderNumber.startsWith('MANUAL-') && (
@@ -1489,7 +1969,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                   className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1.5"
                                 >
                                   <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>Open Fixed Catalog</span>
+                                  <span>View in Fixed Store</span>
                                 </Link>
                                 <Button
                                   type="button"
@@ -1575,6 +2055,502 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
               )}
             </>
           ))}
+
+        {/* Fixed Store Products Tab */}
+        {activeTab === 'FIXED_PRODUCTS' && (
+          <section aria-label="Fixed Store products" className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Store className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+                  <h2 className="sv-h2 text-ink m-0">
+                    Fixed Store Products ({fixedProductsData?.total ?? 0})
+                  </h2>
+                </div>
+                <div className="w-full sm:w-80">
+                  <Input
+                    type="search"
+                    value={fixedSearch}
+                    onChange={(e) => {
+                      setFixedSearch(e.target.value);
+                      setFixedExtra([]);
+                      setFixedSkip(0);
+                    }}
+                    onClear={() => {
+                      setFixedSearch('');
+                      setFixedExtra([]);
+                      setFixedSkip(0);
+                    }}
+                    placeholder="Search product or category"
+                    aria-label="Search Fixed Store products"
+                    leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+                  />
+                </div>
+              </div>
+
+              <div className="sv-filter-strip flex items-center gap-2 overflow-x-auto pb-1">
+                {FIXED_FILTER_OPTIONS.map((opt) => {
+                  const active = fixedFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setFixedFilter(opt.id);
+                        setFixedExtra([]);
+                        setFixedSkip(0);
+                      }}
+                      className={`sv-chip shrink-0 cursor-pointer min-h-11 px-4 ${
+                        active ? 'sv-chip--success' : 'sv-chip--neutral'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {fixedProductsLoading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3" aria-busy="true">
+                {[0, 1, 2, 3].map((idx) => (
+                  <Card key={idx} className="p-4 flex gap-3">
+                    <Skeleton variant="card" className="w-24 h-24 shrink-0" />
+                    <div className="flex-1 flex flex-col gap-2">
+                      <Skeleton variant="heading" />
+                      <Skeleton variant="text" />
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            ) : fixedProductsError ? (
+              <EmptyState
+                title="Unable to load Fixed Store products"
+                description={
+                  fixedProductsErrObj instanceof Error
+                    ? fixedProductsErrObj.message
+                    : 'Please retry.'
+                }
+                action={{ label: 'Retry', onClick: () => void refetchFixedProducts() }}
+              />
+            ) : fixedProductsList.length === 0 ? (
+              <EmptyState
+                title="No Fixed Store products found"
+                description="Try another filter or add a new parcel with Fixed Store details."
+                action={{ label: 'Add Parcel', onClick: () => selectTab('ADD') }}
+              />
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {fixedProductsList.map((product, idx) => {
+                    const isDirectPrice =
+                      product.pricingMode?.toUpperCase() === 'FIXED' &&
+                      product.offerPrice > 0;
+                    const vLink = product.vineLink;
+                    return (
+                      <motion.div
+                        key={product.id}
+                        {...fadeProps}
+                        transition={{
+                          duration: 0.2,
+                          delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.025,
+                        }}
+                      >
+                        <Card className="p-4 flex flex-col sm:flex-row gap-4 h-full">
+                          <AdminParcelThumb
+                            src={product.imageUrl || null}
+                            alt={product.name}
+                          />
+                          <div className="flex-1 min-w-0 flex flex-col gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Chip tone={product.isVisible ? 'success' : 'neutral'}>
+                                {product.isVisible ? 'Active' : 'Hidden'}
+                              </Chip>
+                              <Chip tone="neutral">{product.category || 'Other'}</Chip>
+                              {vLink && <Chip tone="info">Linked</Chip>}
+                            </div>
+
+                            <h3 className="sv-body font-semibold text-ink m-0 line-clamp-2">
+                              {product.name}
+                            </h3>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-secondary">
+                              {isDirectPrice ? (
+                                <span className="sv-label font-semibold text-ink tabular-nums">
+                                  {formatINR(product.offerPrice)}
+                                  {product.actualPrice > product.offerPrice && (
+                                    <span className="ml-1.5 sv-micro line-through text-ink-secondary">
+                                      {formatINR(product.actualPrice)}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="sv-label text-ink-secondary">
+                                  Price on Request
+                                </span>
+                              )}
+                              <span className="sv-micro tabular-nums">
+                                Stock: {product.available}
+                              </span>
+                            </div>
+
+                            {vLink && (
+                              <div
+                                className="p-2.5 rounded-[var(--r-sm)] border border-line flex flex-wrap items-center justify-between gap-2"
+                                style={{ backgroundColor: 'var(--info-soft)' }}
+                              >
+                                <span className="sv-micro text-ink-secondary tabular-nums">
+                                  Tracking:{' '}
+                                  {vLink.trackingId
+                                    ? renderTrackingBoldLast6(vLink.trackingId)
+                                    : '—'}
+                                  {vLink.receivedByReceiverName
+                                    ? ` · ${vLink.receivedByReceiverName}`
+                                    : ''}
+                                </span>
+                                <Chip
+                                  tone={
+                                    vLink.status === 'RECEIVED'
+                                      ? 'success'
+                                      : vLink.status === 'SENT'
+                                        ? 'warning'
+                                        : vLink.status === 'EXPECTED'
+                                          ? 'danger'
+                                          : 'neutral'
+                                  }
+                                >
+                                  {vLink.status === 'EXPECTED'
+                                    ? 'Pending Scan'
+                                    : vLink.status === 'RECEIVED'
+                                      ? 'Received'
+                                      : vLink.status === 'SENT'
+                                        ? 'Sent'
+                                        : 'Completed'}
+                                </Chip>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1 mt-auto">
+                              <Button
+                                type="button"
+                                variant={vLink ? 'secondary' : 'primary'}
+                                size="sm"
+                                className="min-h-10"
+                                leftIcon={<Link2 className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => openLinkTrackingModal(product)}
+                              >
+                                Add Tracking ID
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-10"
+                                leftIcon={<IndianRupee className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => openMarkSoldModal(product)}
+                              >
+                                Mark as Sold
+                              </Button>
+                              {embeddedInAdminShell && (
+                                <Link
+                                  to={`/admin/products/${product.id}/edit`}
+                                  className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1 min-h-10"
+                                >
+                                  <span>Edit</span>
+                                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+                        </Card>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+
+                {fixedProductsData?.hasMore && (
+                  <div className="flex justify-center pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      loading={fixedLoadingMore}
+                      onClick={() => void handleLoadMoreFixedProducts()}
+                    >
+                      Load more products
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* Fixed Sales Tab (Manual Sales + Read-Only Direct Orders) */}
+        {activeTab === 'FIXED_SALES' && (
+          <section aria-label="Fixed Store sales ledger" className="flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Fixed Store Sales</h2>
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="min-h-11 sm:min-h-10"
+                leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => openMarkSoldModal(null)}
+              >
+                Record Manual Sale
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Card className="p-4 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary">Manual Sales</span>
+                  <Chip tone="info">Manual</Chip>
+                </div>
+                <span className="sv-h1 font-bold text-ink tabular-nums">
+                  {formatINR(fixedSalesData?.totals?.manualTotal ?? 0)}
+                </span>
+              </Card>
+              <Card className="p-4 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary">Direct Orders</span>
+                  <Chip tone="purple">Orders</Chip>
+                </div>
+                <span className="sv-h1 font-bold text-ink tabular-nums">
+                  {formatINR(fixedSalesData?.totals?.ordersTotal ?? 0)}
+                </span>
+              </Card>
+              <Card className="p-4 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-ink-secondary">Total Fixed Sales</span>
+                  <Chip tone="success">Combined</Chip>
+                </div>
+                <span className="sv-h1 font-bold text-accent tabular-nums">
+                  {formatINR(fixedSalesData?.totals?.grandTotal ?? 0)}
+                </span>
+              </Card>
+            </div>
+
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="w-40">
+                  <Input
+                    type="date"
+                    label="From Date"
+                    value={salesDateFrom}
+                    onChange={(e) => {
+                      setSalesDateFrom(e.target.value);
+                      setSalesExtra([]);
+                      setSalesSkip(0);
+                    }}
+                  />
+                </div>
+                <div className="w-40">
+                  <Input
+                    type="date"
+                    label="To Date"
+                    value={salesDateTo}
+                    onChange={(e) => {
+                      setSalesDateTo(e.target.value);
+                      setSalesExtra([]);
+                      setSalesSkip(0);
+                    }}
+                  />
+                </div>
+                {(salesDateFrom || salesDateTo) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-10"
+                    onClick={() => {
+                      setSalesDateFrom('');
+                      setSalesDateTo('');
+                      setSalesExtra([]);
+                      setSalesSkip(0);
+                    }}
+                  >
+                    Clear Dates
+                  </Button>
+                )}
+              </div>
+
+              <div className="w-full md:w-80">
+                <Input
+                  type="search"
+                  value={salesSearch}
+                  onChange={(e) => {
+                    setSalesSearch(e.target.value);
+                    setSalesExtra([]);
+                    setSalesSkip(0);
+                  }}
+                  onClear={() => {
+                    setSalesSearch('');
+                    setSalesExtra([]);
+                    setSalesSkip(0);
+                  }}
+                  placeholder="Search product, buyer or phone"
+                  aria-label="Search Fixed Store sales"
+                  leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+                />
+              </div>
+            </div>
+
+            {fixedSalesLoading ? (
+              <div className="flex flex-col gap-3" aria-busy="true">
+                {[0, 1, 2].map((idx) => (
+                  <Card key={idx} className="p-4 flex flex-col gap-2">
+                    <Skeleton variant="heading" />
+                    <Skeleton variant="text" />
+                  </Card>
+                ))}
+              </div>
+            ) : fixedSalesError ? (
+              <EmptyState
+                title="Unable to load Fixed Store sales"
+                description={
+                  fixedSalesErrObj instanceof Error
+                    ? fixedSalesErrObj.message
+                    : 'Please retry.'
+                }
+                action={{ label: 'Retry', onClick: () => void refetchFixedSales() }}
+              />
+            ) : fixedSalesList.length === 0 ? (
+              <EmptyState
+                title="No Fixed Store sales yet"
+                description="Mark a Fixed Store product as sold or wait for a direct order."
+                action={{
+                  label: 'Record Manual Sale',
+                  onClick: () => openMarkSoldModal(null),
+                }}
+              />
+            ) : (
+              <>
+                {/* Desktop table */}
+                <Card className="hidden md:block overflow-hidden p-0">
+                  <div className="w-full overflow-x-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead
+                        className="sticky top-0 z-10 border-b border-line"
+                        style={{ backgroundColor: 'var(--surface-elevated)' }}
+                      >
+                        <tr>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary whitespace-nowrap">
+                            Date
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary">
+                            Product
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary">
+                            Buyer
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary text-right whitespace-nowrap">
+                            Qty
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary text-right whitespace-nowrap">
+                            Amount
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary whitespace-nowrap">
+                            Source
+                          </th>
+                          <th scope="col" className="py-3 px-4 sv-micro text-ink-secondary">
+                            Note
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {fixedSalesList.map((row) => (
+                          <tr key={`${row.source}:${row.id}`} className="h-14">
+                            <td className="py-3 px-4 sv-label text-ink-secondary whitespace-nowrap tabular-nums">
+                              {formatDateOnly(row.soldAt)}
+                            </td>
+                            <td className="py-3 px-4 sv-label font-medium text-ink max-w-xs">
+                              {row.productName}
+                            </td>
+                            <td className="py-3 px-4 sv-label text-ink">
+                              <div>{row.buyerName}</div>
+                              {row.buyerPhone && (
+                                <div className="sv-micro text-ink-secondary tabular-nums">
+                                  {row.buyerPhone}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 sv-label text-ink text-right tabular-nums whitespace-nowrap">
+                              {row.quantity}
+                            </td>
+                            <td className="py-3 px-4 sv-label font-semibold text-accent text-right tabular-nums whitespace-nowrap">
+                              {formatINR(row.amount)}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <Chip tone={row.source === 'MANUAL' ? 'info' : 'purple'}>
+                                {row.source === 'MANUAL' ? 'Manual' : 'Direct Order'}
+                              </Chip>
+                            </td>
+                            <td className="py-3 px-4 sv-micro text-ink-secondary max-w-xs truncate">
+                              {row.note || row.status || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+
+                {/* Mobile stacked cards */}
+                <div className="flex flex-col gap-3 md:hidden">
+                  {fixedSalesList.map((row) => (
+                    <Card key={`${row.source}:${row.id}`} className="p-4 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Chip tone={row.source === 'MANUAL' ? 'info' : 'purple'}>
+                            {row.source === 'MANUAL' ? 'Manual' : 'Direct Order'}
+                          </Chip>
+                          <span className="sv-micro text-ink-secondary tabular-nums">
+                            {formatDateOnly(row.soldAt)}
+                          </span>
+                        </div>
+                        <span className="sv-body font-bold text-accent tabular-nums shrink-0">
+                          {formatINR(row.amount)}
+                        </span>
+                      </div>
+                      <span className="sv-body font-semibold text-ink">
+                        {row.productName}
+                      </span>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 sv-label text-ink-secondary">
+                        <span>Buyer: {row.buyerName}</span>
+                        {row.buyerPhone && (
+                          <span className="tabular-nums">{row.buyerPhone}</span>
+                        )}
+                        <span className="tabular-nums">Qty: {row.quantity}</span>
+                      </div>
+                      {row.note && (
+                        <p className="sv-micro text-ink-secondary m-0">{row.note}</p>
+                      )}
+                    </Card>
+                  ))}
+                </div>
+
+                {fixedSalesData?.hasMore && (
+                  <div className="flex justify-center pt-1">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      loading={salesLoadingMore}
+                      onClick={() => void handleLoadMoreSales()}
+                    >
+                      Load more sales
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
 
         {/* By Person Tab (Unclaimed Shared Pool + Held / Sent / Done per receiver) */}
         {activeTab === 'BY_PERSON' && (
@@ -1807,6 +2783,8 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
 
         {/* Unknown Scanned Section */}
         {activeTab !== 'ADD' &&
+          activeTab !== 'FIXED_PRODUCTS' &&
+          activeTab !== 'FIXED_SALES' &&
           activeTab !== 'BY_PERSON' &&
           activeTab !== 'RECEIVERS' &&
           (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
@@ -2128,6 +3106,168 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           >
             Save to Vine Hub
           </Button>
+        </form>
+      </BottomSheet>
+
+      {/* Link Tracking ID to Existing Fixed Store Product Modal */}
+      <BottomSheet
+        open={Boolean(linkTarget)}
+        onClose={() => {
+          if (!linkingTracking) setLinkTarget(null);
+        }}
+        title="Add Tracking ID"
+        variant="modal"
+      >
+        {linkTarget && (
+          <form onSubmit={(e) => void handleLinkTrackingSubmit(e)} className="flex flex-col gap-3">
+            <div className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-0.5">
+              <span className="sv-label font-semibold text-ink">{linkTarget.name}</span>
+              <span className="sv-micro text-ink-secondary">
+                {linkTarget.category || 'Other'} · Existing Fixed Store product (no duplicate created)
+              </span>
+            </div>
+            <Input
+              type="text"
+              label="Tracking ID / Barcode *"
+              value={linkTrackingId}
+              onChange={(e) => setLinkTrackingId(e.target.value.toUpperCase())}
+              placeholder="e.g. 376272876524 or TBA123456789"
+              required
+              autoFocus
+            />
+            <Input
+              type="text"
+              label="Expected Date (Optional)"
+              value={linkExpectedDate}
+              onChange={(e) => setLinkExpectedDate(e.target.value)}
+              placeholder="e.g. 28 Dec 2026"
+            />
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={linkingTracking}
+                onClick={() => setLinkTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={linkingTracking}
+                leftIcon={<Link2 className="w-4 h-4" aria-hidden="true" />}
+              >
+                Link Tracking ID
+              </Button>
+            </div>
+          </form>
+        )}
+      </BottomSheet>
+
+      {/* Mark Fixed Store Product as Sold Modal */}
+      <BottomSheet
+        open={saleModalOpen}
+        onClose={() => {
+          if (!savingSale) setSaleModalOpen(false);
+        }}
+        title="Mark as Sold"
+        variant="modal"
+      >
+        <form onSubmit={(e) => void handleMarkSoldSubmit(e)} className="flex flex-col gap-3">
+          {saleProduct ? (
+            <div className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-0.5">
+              <span className="sv-label font-semibold text-ink">{saleProduct.name}</span>
+              <span className="sv-micro text-ink-secondary tabular-nums">
+                Stock: {saleProduct.available}
+                {saleProduct.offerPrice > 0 ? ` · Listed: ${formatINR(saleProduct.offerPrice)}` : ''}
+              </span>
+            </div>
+          ) : (
+            <Input
+              type="text"
+              label="Product Name *"
+              value={saleProductName}
+              onChange={(e) => setSaleProductName(e.target.value)}
+              placeholder="Product sold"
+              required
+            />
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="1"
+              label="Sale Amount (₹) *"
+              value={saleAmount}
+              onChange={(e) => setSaleAmount(e.target.value)}
+              placeholder="e.g. 999"
+              required
+            />
+            <Input
+              type="number"
+              inputMode="numeric"
+              min="1"
+              step="1"
+              label="Quantity"
+              value={saleQuantity}
+              onChange={(e) => setSaleQuantity(e.target.value)}
+              placeholder="1"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              type="text"
+              label="Buyer Name *"
+              value={saleBuyerName}
+              onChange={(e) => setSaleBuyerName(e.target.value)}
+              placeholder="Customer name"
+              required
+            />
+            <Input
+              type="tel"
+              label="Buyer Phone (Optional)"
+              value={saleBuyerPhone}
+              onChange={(e) => setSaleBuyerPhone(e.target.value)}
+              placeholder="10-digit phone"
+            />
+          </div>
+
+          <Input
+            type="date"
+            label="Sale Date"
+            value={saleDate}
+            onChange={(e) => setSaleDate(e.target.value)}
+          />
+
+          <Input
+            type="text"
+            label="Note (Optional)"
+            value={saleNote}
+            onChange={(e) => setSaleNote(e.target.value)}
+            placeholder="Payment mode, UPI ref, delivery note"
+          />
+
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={savingSale}
+              onClick={() => setSaleModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={savingSale}
+              leftIcon={<IndianRupee className="w-4 h-4" aria-hidden="true" />}
+            >
+              Save Sale
+            </Button>
+          </div>
         </form>
       </BottomSheet>
 
