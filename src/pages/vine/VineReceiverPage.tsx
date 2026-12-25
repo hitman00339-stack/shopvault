@@ -30,9 +30,8 @@ import {
 import { useDebounce } from '../../lib/useDebounce';
 import {
   playAlreadyBeep,
-  playBeep,
-  triggerHaptic,
-  unlockAudio,
+  playSuccessBeep,
+  unlockVineAudio,
 } from '../../lib/vineBeep';
 import type { VineScanFeedback } from '../../components/vine/VineScannerModal';
 import {
@@ -467,8 +466,32 @@ export function VineReceiverPage() {
     return () => clearScanTimers();
   }, [clearScanTimers]);
 
+  // One-time gesture audio unlock on first tap anywhere on the receiver page
+  useEffect(() => {
+    const onFirstTap = () => {
+      unlockVineAudio();
+    };
+    document.addEventListener('pointerdown', onFirstTap, {
+      once: true,
+      passive: true,
+    });
+    return () => {
+      document.removeEventListener('pointerdown', onFirstTap);
+    };
+  }, []);
+
+  // Lock body scroll cleanly while the full-screen scanner overlay is open
+  useEffect(() => {
+    if (!scannerOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [scannerOpen]);
+
   const startContinuousScan = useCallback(() => {
-    unlockAudio();
+    unlockVineAudio();
     resetScanSessionState(true);
     setDisambiguationCandidates([]);
     setMatchedItem(null);
@@ -483,8 +506,9 @@ export function VineReceiverPage() {
     item: VineExpectedItem,
     scanCode?: string,
   ) => {
+    unlockVineAudio();
     if (!pin || submittingId === item.id || confirmSuccess) return;
-    unlockAudio();
+    playSuccessBeep();
     setSubmittingId(item.id);
 
     try {
@@ -497,7 +521,6 @@ export function VineReceiverPage() {
         scanCode: codeForLog,
       });
       setConfirmSuccess(true);
-      await playBeep();
       void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
 
       scanTimerRef.current = window.setTimeout(() => {
@@ -534,7 +557,7 @@ export function VineReceiverPage() {
     },
   ) => {
     if (!pin || submittingId === item.id) return;
-    unlockAudio();
+    unlockVineAudio();
     setSubmittingId(item.id);
     try {
       await markVineParcelSent(
@@ -547,7 +570,7 @@ export function VineReceiverPage() {
         },
         'receiver',
       );
-      void playBeep();
+      playSuccessBeep();
       setHandoverTarget(null);
       setHandoverName('');
       setHandoverPhone('');
@@ -601,7 +624,7 @@ export function VineReceiverPage() {
             title: existingItem.productTitle,
             detail: res.receivedAt ? formatDateTime(res.receivedAt) : undefined,
           });
-          await playAlreadyBeep();
+          playAlreadyBeep();
 
           scanTimerRef.current = window.setTimeout(() => {
             setScannerOpen(false);
@@ -623,19 +646,25 @@ export function VineReceiverPage() {
           clearScanTimers();
           scanActiveRef.current = false;
           codeQueueRef.current = [];
-          setScannerOpen(false);
-          setScanFeedback({ state: 'scanning' });
+          setScanFeedback({
+            state: 'matched',
+            title: (res.item ?? matchedCandidates[0]).productTitle,
+          });
+          playSuccessBeep();
           setLastScanCode(
             sessionRawCodesRef.current.join(' | ').slice(0, 200) || code,
           );
-          triggerHaptic([30]);
 
-          if (matchedCandidates.length > 1) {
-            setDisambiguationCandidates(matchedCandidates);
-          } else {
-            setConfirmSuccess(false);
-            setMatchedItem(res.item ?? matchedCandidates[0]);
-          }
+          scanTimerRef.current = window.setTimeout(() => {
+            setScannerOpen(false);
+            setScanFeedback({ state: 'scanning' });
+            if (matchedCandidates.length > 1) {
+              setDisambiguationCandidates(matchedCandidates);
+            } else {
+              setConfirmSuccess(false);
+              setMatchedItem(res.item ?? matchedCandidates[0]);
+            }
+          }, 260);
           return;
         }
 
@@ -1219,13 +1248,14 @@ export function VineReceiverPage() {
         </Button>
       </div>
 
-      {/* Continuous Barcode Scanner Modal */}
+      {/* Full-Screen Barcode Scanner Overlay */}
       {scannerOpen && (
         <Suspense fallback={null}>
           <VineScannerModal
             open={scannerOpen}
             continuousMode
             readCount={readCount}
+            isMatching={isMatching}
             scanFeedback={scanFeedback}
             onClose={handleScannerClose}
             onCodeDetected={handleCodeDetected}

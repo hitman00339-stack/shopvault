@@ -1,33 +1,19 @@
 let sharedAudioCtx: AudioContext | null = null;
-let audioUnlocked = false;
-const wavCache = new Map<string, string>();
-
-function getOrCreateAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext })
-      .webkitAudioContext;
-  if (!AudioCtx) return null;
-  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-    sharedAudioCtx = new AudioCtx();
-  }
-  return sharedAudioCtx;
-}
+let webAudioUnlocked = false;
+let htmlAudioUnlocked = false;
+let successAudioEl: HTMLAudioElement | null = null;
+let alreadyAudioEl: HTMLAudioElement | null = null;
+let silentAudioEl: HTMLAudioElement | null = null;
 
 /**
- * Generates a short 16-bit mono PCM WAV data-URI sine beep as a fallback
- * when Web Audio AudioContext is suspended or blocked on mobile Chrome/Safari.
+ * Generates a compact 16-bit mono PCM WAV data-URI for a pure sine tone
+ * (or silence when amplitude === 0). Works reliably offline on mobile Chrome & Safari.
  */
-function getBeepWavDataUri(
+function buildWavDataUri(
   frequencyHz: number,
   durationSec: number,
   amplitude: number,
 ): string {
-  const key = `${frequencyHz}:${durationSec}:${amplitude}`;
-  const cached = wavCache.get(key);
-  if (cached) return cached;
-
   const sampleRate = 22050;
   const numSamples = Math.max(1, Math.floor(sampleRate * durationSec));
   const dataSize = numSamples * 2;
@@ -44,21 +30,25 @@ function getBeepWavDataUri(
   view.setUint32(4, 36 + dataSize, true);
   writeAscii(8, 'WAVE');
   writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
   view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeAscii(36, 'data');
   view.setUint32(40, dataSize, true);
 
   for (let i = 0; i < numSamples; i += 1) {
     const t = i / sampleRate;
-    const envelope = Math.max(0.05, 1 - i / numSamples);
+    const envelope = amplitude === 0 ? 0 : Math.max(0.05, 1 - i / numSamples);
     const sample =
-      Math.sin(2 * Math.PI * frequencyHz * t) * Math.min(1, amplitude) * envelope;
+      amplitude === 0
+        ? 0
+        : Math.sin(2 * Math.PI * frequencyHz * t) *
+          Math.min(1, amplitude) *
+          envelope;
     view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
   }
 
@@ -67,68 +57,105 @@ function getBeepWavDataUri(
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
   }
-  const uri = `data:audio/wav;base64,${window.btoa(binary)}`;
-  wavCache.set(key, uri);
-  return uri;
+  if (typeof window === 'undefined' || typeof window.btoa !== 'function') {
+    return '';
+  }
+  return `data:audio/wav;base64,${window.btoa(binary)}`;
 }
 
-async function ensureAudioRunning(ctx: AudioContext): Promise<boolean> {
-  if (ctx.state === 'running') return true;
-  try {
-    await Promise.race([
-      ctx.resume(),
-      new Promise<void>((resolve) => {
-        window.setTimeout(resolve, 250);
-      }),
-    ]);
-  } catch {
-    // Fall through to state check & WAV fallback
+// Pre-generated tiny WAV data URIs (created once at module load)
+const SILENT_10MS_DATA_URI = buildWavDataUri(0, 0.01, 0);
+const BEEP_880_DATA_URI = buildWavDataUri(880, 0.12, 0.65);
+const BEEP_520_DATA_URI = buildWavDataUri(520, 0.08, 0.4);
+
+function getAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new AudioCtx();
   }
-  return (ctx.state as AudioContextState) === 'running';
+  return sharedAudioCtx;
 }
 
-function playWavFallback(
-  frequencyHz: number,
-  durationSec: number,
-  gainPeak: number,
-): void {
-  if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
-  try {
-    const uri = getBeepWavDataUri(frequencyHz, durationSec, Math.min(1, gainPeak * 2.5));
-    const audio = new Audio(uri);
-    audio.volume = 1;
-    void audio.play().catch(() => {});
-  } catch {
-    // Silent fallback
+function getPreloadedAudioElements(): {
+  success: HTMLAudioElement | null;
+  already: HTMLAudioElement | null;
+  silent: HTMLAudioElement | null;
+} {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+    return { success: null, already: null, silent: null };
   }
+  if (!silentAudioEl) {
+    silentAudioEl = new Audio(SILENT_10MS_DATA_URI);
+    silentAudioEl.preload = 'auto';
+    silentAudioEl.muted = true;
+    silentAudioEl.setAttribute('playsinline', 'true');
+  }
+  if (!successAudioEl) {
+    successAudioEl = new Audio(BEEP_880_DATA_URI);
+    successAudioEl.preload = 'auto';
+    successAudioEl.setAttribute('playsinline', 'true');
+  }
+  if (!alreadyAudioEl) {
+    alreadyAudioEl = new Audio(BEEP_520_DATA_URI);
+    alreadyAudioEl.preload = 'auto';
+    alreadyAudioEl.setAttribute('playsinline', 'true');
+  }
+  return {
+    success: successAudioEl,
+    already: alreadyAudioEl,
+    silent: silentAudioEl,
+  };
 }
 
 /**
- * Call synchronously inside a user gesture (e.g. Scan Barcode button click)
- * to create/resume the shared AudioContext and play a silent 1-sample buffer
- * so subsequent async beeps succeed on iOS Safari and Android Chrome.
+ * MUST be called SYNCHRONOUSLY inside a direct user gesture (e.g. "Scan Barcode"
+ * button click, "OK, Received" button click, or first pointerdown tap).
+ * Unlocks both WebAudio AudioContext and HTMLAudio playback on iOS Safari & Android Chrome.
  */
-export function unlockAudio(): void {
+export function unlockVineAudio(): void {
   try {
-    const ctx = getOrCreateAudioContext();
-    if (!ctx) return;
-
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+    const ctx = getAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      if (!webAudioUnlocked) {
+        const buffer = ctx.createBuffer(1, 1, 22050);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        source.start(0);
+        webAudioUnlocked = true;
+      }
     }
+  } catch {
+    // Continue to HTMLAudio unlock
+  }
 
-    if (!audioUnlocked) {
-      const buffer = ctx.createBuffer(1, 1, 22050);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.start(0);
-      audioUnlocked = true;
+  try {
+    const { silent, success, already } = getPreloadedAudioElements();
+    if (silent && !htmlAudioUnlocked) {
+      silent.currentTime = 0;
+      const playPromise = silent.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        void playPromise.catch(() => {});
+      }
+      htmlAudioUnlocked = true;
     }
+    if (success && success.readyState === 0) success.load();
+    if (already && already.readyState === 0) already.load();
   } catch {
     // Silent fallback
   }
 }
+
+/** Backward-compatible alias */
+export const unlockAudio = unlockVineAudio;
 
 export function triggerHaptic(pattern: number | number[] = 40): void {
   try {
@@ -143,53 +170,86 @@ export function triggerHaptic(pattern: number | number[] = 40): void {
   }
 }
 
-async function playTone(
+function playOscillatorIfRunning(
   frequencyHz: number,
   durationSec: number,
   gainPeak: number,
-  vibratePattern: number[],
-): Promise<void> {
-  let played = false;
+): void {
   try {
-    const ctx = getOrCreateAudioContext();
-    if (ctx) {
-      const running = await ensureAudioRunning(ctx);
-      if (running) {
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(frequencyHz, now);
-        gain.gain.setValueAtTime(gainPeak, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + durationSec + 0.01);
-        played = true;
-      }
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    if ((ctx.state as AudioContextState) !== 'running') return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(frequencyHz, now);
+    gain.gain.setValueAtTime(gainPeak, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.01);
+  } catch {
+    // Silent fallback
+  }
+}
+
+function playHtmlAudioElement(
+  el: HTMLAudioElement | null,
+  fallbackUri: string,
+): void {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
+  try {
+    const target = el ?? new Audio(fallbackUri);
+    target.muted = false;
+    target.volume = 1;
+    try {
+      target.currentTime = 0;
+    } catch {
+      // Ignore seek errors before metadata loads
+    }
+    const p = target.play();
+    if (p && typeof p.catch === 'function') {
+      void p.catch(() => {
+        // Fallback fresh instance if reused element fails
+        try {
+          const fresh = new Audio(fallbackUri);
+          fresh.volume = 1;
+          void fresh.play().catch(() => {});
+        } catch {
+          // Silent fallback
+        }
+      });
     }
   } catch {
-    played = false;
+    // Silent fallback
   }
-
-  if (!played) {
-    playWavFallback(frequencyHz, durationSec, gainPeak);
-  }
-
-  triggerHaptic(vibratePattern);
 }
 
 /**
- * Success confirmation beep: 880Hz, 0.12s, gain 0.2, vibrate [50].
+ * Success confirmation beep (synchronous HTMLAudio + WebAudio 880Hz 0.12s gain 0.25 + vibrate [50]).
  */
-export async function playBeep(): Promise<void> {
-  await playTone(880, 0.12, 0.2, [50]);
+export function playSuccessBeep(): void {
+  const { success } = getPreloadedAudioElements();
+  playHtmlAudioElement(success, BEEP_880_DATA_URI);
+  playOscillatorIfRunning(880, 0.12, 0.25);
+  triggerHaptic([50]);
 }
 
+/** Backward-compatible alias */
+export const playBeep = playSuccessBeep;
+
 /**
- * Softer "already received" beep: 520Hz, 0.08s, gain 0.12, vibrate [20].
+ * Softer "already received" beep (HTMLAudio + WebAudio 520Hz 0.08s gain 0.15 + vibrate [20]).
  */
-export async function playAlreadyBeep(): Promise<void> {
-  await playTone(520, 0.08, 0.12, [20]);
+export function playAlreadyBeep(): void {
+  const { already } = getPreloadedAudioElements();
+  playHtmlAudioElement(already, BEEP_520_DATA_URI);
+  playOscillatorIfRunning(520, 0.08, 0.15);
+  triggerHaptic([20]);
 }

@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Flashlight, FlashlightOff, ScanBarcode, X } from 'lucide-react';
-import { unlockAudio } from '../../lib/vineBeep';
-import { BottomSheet, Button, Chip, Input } from '../ui';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import {
+  Camera,
+  Flashlight,
+  FlashlightOff,
+  ScanBarcode,
+  SwitchCamera,
+  X,
+} from 'lucide-react';
+import { unlockVineAudio } from '../../lib/vineBeep';
+import { Button, Input } from '../ui';
 
 const BARCODE_DETECTOR_FORMATS = [
   'code_128',
@@ -27,6 +36,7 @@ export interface VineScannerModalProps {
   onClose: () => void;
   continuousMode?: boolean;
   readCount?: number;
+  isMatching?: boolean;
   scanFeedback?: VineScanFeedback;
   onCodeDetected?: (code: string) => void;
   onDetected?: (code: string) => void;
@@ -41,38 +51,68 @@ type BarcodeDetectorCtor = {
   getSupportedFormats?: () => Promise<string[]>;
 };
 
-const QR_READER_ID = 'vine-qr-reader';
+const READER_ID = 'vine-barcode-reader';
 
-const SCOPED_VIDEO_CSS = `
-#${QR_READER_ID} {
-  width: 100% !important;
-  min-height: 280px;
-  position: relative;
-}
-#${QR_READER_ID} > div,
-#${QR_READER_ID}__scan_region {
-  width: 100% !important;
-  min-height: 280px !important;
-  position: relative;
-}
-#${QR_READER_ID} video {
+const SCOPED_SCANNER_CSS = `
+#${READER_ID},
+#${READER_ID} > div,
+#${READER_ID}__scan_region {
   width: 100% !important;
   height: 100% !important;
-  min-height: 280px !important;
+  position: relative !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+}
+#${READER_ID} video {
+  width: 100% !important;
+  height: 100% !important;
   object-fit: cover !important;
-  border-radius: 12px !important;
   display: block !important;
 }
-#${QR_READER_ID} img[alt="Info icon"],
-#${QR_READER_ID}__dashboard {
+#${READER_ID}__scan_region img,
+#${READER_ID}__dashboard,
+#${READER_ID}__header_message {
   display: none !important;
+}
+#${READER_ID} #qr-shaded-region {
+  display: none !important;
+}
+@keyframes vine-laser-sweep {
+  0% {
+    top: 12%;
+    opacity: 0.9;
+  }
+  50% {
+    top: 86%;
+    opacity: 1;
+  }
+  100% {
+    top: 12%;
+    opacity: 0.9;
+  }
+}
+.vine-laser-line {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--success);
+  box-shadow: 0 0 12px var(--success);
+  animation: vine-laser-sweep 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vine-laser-line {
+    top: 50%;
+    animation: none;
+  }
 }
 `;
 
 function stopAllMediaTracks(container: HTMLElement | null): void {
   if (!container) return;
-  const videos = container.querySelectorAll('video');
-  videos.forEach((video) => {
+  container.querySelectorAll('video').forEach((video) => {
     const src = video.srcObject as MediaStream | null;
     if (src && typeof src.getTracks === 'function') {
       src.getTracks().forEach((track) => {
@@ -112,9 +152,8 @@ function trackSupportsTorch(track: MediaStreamTrack | null): boolean {
     };
     return caps.torch === true;
   } catch {
-    // Ignore capability probe failures
+    return false;
   }
-  return false;
 }
 
 function hardenVideoElement(video: HTMLVideoElement): void {
@@ -127,30 +166,30 @@ function hardenVideoElement(video: HTMLVideoElement): void {
   video.setAttribute('autoplay', 'true');
   video.style.width = '100%';
   video.style.height = '100%';
-  video.style.minHeight = '280px';
   video.style.objectFit = 'cover';
-  video.style.borderRadius = '12px';
   video.style.display = 'block';
 }
 
 /**
- * Lazy-loaded continuous barcode-only shipping label scanner.
- * Keeps camera running across failed reads in continuousMode with zero fail UI.
+ * Full-screen immersive dark barcode-only scanner overlay.
+ * Zero background bleed-through; strictly accepts 1D shipping-label barcodes only.
  */
 export function VineScannerModal({
   open,
   onClose,
   continuousMode = true,
   readCount = 0,
+  isMatching = false,
   scanFeedback = { state: 'scanning' },
   onCodeDetected,
   onDetected,
 }: VineScannerModalProps) {
+  const shouldReduceMotion = useReducedMotion();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const readerWrapRef = useRef<HTMLDivElement>(null);
   const seenCodesRef = useRef<Map<string, number>>(new Map());
   const activeTrackRef = useRef<MediaStreamTrack | null>(null);
   const feedbackStateRef = useRef<VineScanFeedback['state']>(scanFeedback.state);
+  const isMatchingRef = useRef<boolean>(isMatching);
   const callbackRef = useRef<{
     onCodeDetected?: (code: string) => void;
     onDetected?: (code: string) => void;
@@ -160,6 +199,14 @@ export function VineScannerModal({
     feedbackStateRef.current = scanFeedback.state;
   }, [scanFeedback.state]);
 
+  useEffect(() => {
+    isMatchingRef.current = isMatching;
+  }, [isMatching]);
+
+  useEffect(() => {
+    callbackRef.current = { onCodeDetected, onDetected };
+  }, [onCodeDetected, onDetected]);
+
   const [errorText, setErrorText] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualCode, setManualCode] = useState('');
@@ -167,15 +214,34 @@ export function VineScannerModal({
   const [cameraReady, setCameraReady] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>(
+    'environment',
+  );
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
 
+  // Body scroll lock + Escape key close while overlay is mounted
   useEffect(() => {
-    callbackRef.current = { onCodeDetected, onDetected };
-  }, [onCodeDetected, onDetected]);
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
 
   const handleToggleTorch = async () => {
     const track =
       activeTrackRef.current ??
-      getActiveVideoTrack(videoRef.current, document.getElementById(QR_READER_ID));
+      getActiveVideoTrack(videoRef.current, document.getElementById(READER_ID));
     if (!track) return;
     const next = !torchOn;
     try {
@@ -202,6 +268,7 @@ export function VineScannerModal({
       setCameraReady(false);
       setTorchSupported(false);
       setTorchOn(false);
+      setFacingMode('environment');
       activeTrackRef.current = null;
       seenCodesRef.current.clear();
       return;
@@ -210,7 +277,7 @@ export function VineScannerModal({
     seenCodesRef.current.clear();
     let cancelled = false;
     let stream: MediaStream | null = null;
-    let rafId = 0;
+    let detectTimer: number | undefined;
     let initTimer: number | undefined;
     let retryTimer: number | undefined;
     let activeHtml5Scanner: {
@@ -222,15 +289,13 @@ export function VineScannerModal({
     const emitCode = (raw: string) => {
       const code = raw.trim();
       if (!code || cancelled) return;
-      // Pause emitting once a match / already-received hold state is active
-      if (feedbackStateRef.current !== 'scanning') return;
+      if (feedbackStateRef.current !== 'scanning' || isMatchingRef.current) {
+        return;
+      }
       const key = code.toLowerCase();
       const now = Date.now();
       const prevTs = seenCodesRef.current.get(key);
-      // Client 3s dedupe per code so silent misses can retry later if needed
-      if (prevTs !== undefined && now - prevTs < 3000) {
-        return;
-      }
+      if (prevTs !== undefined && now - prevTs < 3000) return;
       seenCodesRef.current.set(key, now);
 
       if (continuousMode && callbackRef.current.onCodeDetected) {
@@ -241,29 +306,42 @@ export function VineScannerModal({
     };
 
     const cleanupReaderDom = () => {
-      const el = document.getElementById(QR_READER_ID);
+      const el = document.getElementById(READER_ID);
       if (el) {
         stopAllMediaTracks(el);
         el.innerHTML = '';
       }
     };
 
+    const refreshCameraCount = () => {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((devices) => {
+          if (cancelled) return;
+          const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+          setHasMultipleCameras(videoInputs.length > 1);
+        })
+        .catch(() => {});
+    };
+
     const probeTorch = (track: MediaStreamTrack | null) => {
       activeTrackRef.current = track;
       setTorchSupported(trackSupportsTorch(track));
+      setTorchOn(false);
     };
 
     const startHtml5Fallback = async () => {
       if (cancelled) return;
       setMode('fallback');
 
-      const readerEl = document.getElementById(QR_READER_ID);
+      const readerEl = document.getElementById(READER_ID);
       if (!readerEl) return;
 
-      if (readerEl.clientWidth === 0) {
+      if (readerEl.clientWidth === 0 || readerEl.clientHeight === 0) {
         retryTimer = window.setTimeout(() => {
           void startHtml5Fallback();
-        }, 100);
+        }, 80);
         return;
       }
 
@@ -287,26 +365,29 @@ export function VineScannerModal({
           Html5QrcodeSupportedFormats.CODABAR,
         ];
 
-        const scanner = new Html5Qrcode(QR_READER_ID, {
+        const scanner = new Html5Qrcode(READER_ID, {
           verbose: false,
           formatsToSupport,
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
         });
         activeHtml5Scanner = scanner;
 
-        const boxW = Math.min(300, Math.max(200, Math.floor(readerEl.clientWidth * 0.85)));
-        const boxH = Math.min(140, Math.max(96, Math.floor(boxW * 0.45)));
-
         await scanner.start(
-          { facingMode: 'environment' },
+          { facingMode },
           {
-            fps: 12,
-            qrbox: { width: boxW, height: boxH },
+            fps: 20,
+            aspectRatio: 1.777,
+            disableFlip: true,
+            qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
+              width: Math.max(160, Math.floor(viewfinderWidth * 0.8)),
+              height: Math.max(84, Math.floor(viewfinderHeight * 0.28)),
+            }),
           },
           (decodedText) => {
             emitCode(decodedText);
           },
           () => {
-            // Silent per-frame miss during continuous scan
+            // Silent per-frame miss during continuous barcode scan
           },
         );
 
@@ -327,6 +408,7 @@ export function VineScannerModal({
           probeTorch(getActiveVideoTrack(null, readerEl));
         }
 
+        refreshCameraCount();
         setCameraReady(true);
       } catch (err) {
         if (!cancelled) {
@@ -335,7 +417,7 @@ export function VineScannerModal({
           setErrorText(
             err instanceof Error
               ? err.message
-              : 'Camera permission denied or unavailable. Enter a code below.',
+              : 'Camera permission denied or unavailable. Type the barcode below.',
           );
         }
       }
@@ -352,9 +434,33 @@ export function VineScannerModal({
 
       if (Detector && navigator.mediaDevices?.getUserMedia && videoRef.current) {
         try {
+          let activeFormats: string[] = [...BARCODE_DETECTOR_FORMATS];
+          if (typeof Detector.getSupportedFormats === 'function') {
+            try {
+              const supported = new Set(
+                (await Detector.getSupportedFormats()).map((f) =>
+                  f.toLowerCase(),
+                ),
+              );
+              activeFormats = BARCODE_DETECTOR_FORMATS.filter((f) =>
+                supported.has(f),
+              );
+            } catch {
+              // Keep explicit 1D barcode allowlist
+            }
+          }
+
+          if (activeFormats.length === 0) {
+            throw new Error('No supported 1D barcode formats in BarcodeDetector');
+          }
+
           setMode('native');
           stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: 'environment' } },
+            video: {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
             audio: false,
           });
           if (cancelled) {
@@ -371,32 +477,27 @@ export function VineScannerModal({
             video.srcObject = stream;
             await video.play();
             probeTorch(stream.getVideoTracks()[0] ?? null);
+            refreshCameraCount();
             setCameraReady(true);
-
-            let activeFormats: string[] = [...BARCODE_DETECTOR_FORMATS];
-            if (typeof Detector.getSupportedFormats === 'function') {
-              try {
-                const supported = new Set(
-                  (await Detector.getSupportedFormats()).map((f) =>
-                    f.toLowerCase(),
-                  ),
-                );
-                activeFormats = BARCODE_DETECTOR_FORMATS.filter((f) =>
-                  supported.has(f),
-                );
-              } catch {
-                // Keep explicit barcode allowlist
-              }
-            }
-
-            if (activeFormats.length === 0) {
-              throw new Error('No supported 1D barcode formats in BarcodeDetector');
-            }
 
             const detector = new Detector({ formats: activeFormats });
 
-            const scanLoop = async () => {
+            const scheduleNext = () => {
               if (cancelled) return;
+              detectTimer = window.setTimeout(() => {
+                void runDetectTick();
+              }, 120);
+            };
+
+            const runDetectTick = async () => {
+              if (cancelled) return;
+              if (
+                feedbackStateRef.current !== 'scanning' ||
+                isMatchingRef.current
+              ) {
+                scheduleNext();
+                return;
+              }
               const vid = videoRef.current;
               if (vid && vid.readyState >= 2) {
                 try {
@@ -408,16 +509,13 @@ export function VineScannerModal({
                     }
                   }
                 } catch {
-                  // Silent frame read failure
+                  // Silent read failure
                 }
               }
-              rafId = window.requestAnimationFrame(() => {
-                void scanLoop();
-              });
+              scheduleNext();
             };
-            rafId = window.requestAnimationFrame(() => {
-              void scanLoop();
-            });
+
+            scheduleNext();
             return;
           }
         } catch {
@@ -425,31 +523,29 @@ export function VineScannerModal({
             stream.getTracks().forEach((t) => t.stop());
             stream = null;
           }
-          // Fall through cleanly to Html5Qrcode fallback
+          // Fall through cleanly to html5-qrcode fallback
         }
       }
 
       await startHtml5Fallback();
     };
 
-    rafId = window.requestAnimationFrame(() => {
-      initTimer = window.setTimeout(() => {
-        void startScanner();
-      }, 120);
-    });
+    initTimer = window.setTimeout(() => {
+      void startScanner();
+    }, 60);
 
     return () => {
       cancelled = true;
       if (initTimer !== undefined) window.clearTimeout(initTimer);
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (detectTimer !== undefined) window.clearTimeout(detectTimer);
 
       if (stream) {
         stream.getTracks().forEach((t) => {
           try {
             t.stop();
           } catch {
-            // Ignore stop error
+            // Ignore stop errors
           }
         });
       }
@@ -466,12 +562,12 @@ export function VineScannerModal({
               await scannerToStop.stop();
             }
           } catch {
-            // Ignore stop error on unmount
+            // Ignore stop errors
           }
           try {
             scannerToStop.clear();
           } catch {
-            // Ignore clear error on unmount
+            // Ignore clear errors
           }
           cleanupReaderDom();
         })();
@@ -479,7 +575,7 @@ export function VineScannerModal({
         cleanupReaderDom();
       }
     };
-  }, [open, continuousMode]);
+  }, [open, continuousMode, facingMode]);
 
   const countLabel =
     readCount === 1 ? '1 code read' : `${readCount} codes read`;
@@ -491,188 +587,327 @@ export function VineScannerModal({
         ? 'var(--info)'
         : 'var(--danger)';
 
-  return (
-    <BottomSheet
-      open={open}
-      onClose={onClose}
-      title="Scan Barcode"
-      variant="modal"
-    >
-      <style>{SCOPED_VIDEO_CSS}</style>
-      <div className="flex flex-col gap-3">
-        {/* BIG RED -> GREEN / BLUE Status Bar */}
-        <div
-          role="status"
-          aria-live="polite"
-          className="w-full rounded-[var(--r-md)] px-4 py-3 flex items-center gap-3 transition-colors duration-200"
-          style={{ backgroundColor: statusBg, color: 'var(--on-accent)' }}
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="vine-scanner-overlay"
+          data-theme="dark"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Scan Barcode"
+          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
+          transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+          className="fixed inset-0 flex flex-col overflow-hidden bg-canvas text-ink"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            backgroundColor: 'var(--canvas)',
+            paddingTop: 'env(safe-area-inset-top)',
+            paddingBottom: 'env(safe-area-inset-bottom)',
+          }}
         >
-          <span
-            className={`w-3 h-3 rounded-full shrink-0 ${
-              scanFeedback.state === 'scanning' ? 'animate-pulse' : ''
-            }`}
-            style={{ backgroundColor: 'var(--on-accent)' }}
-            aria-hidden="true"
-          />
-          <div className="flex-1 min-w-0 flex flex-col">
-            <span className="sv-body font-semibold leading-snug line-clamp-2">
-              {scanFeedback.state === 'matched'
-                ? `Matched ✓ ${scanFeedback.title || ''}`.trim()
-                : scanFeedback.state === 'already'
-                  ? scanFeedback.detail
-                    ? `Already received on ${scanFeedback.detail}`
-                    : 'Already received'
-                  : 'Scanning barcode…'}
-            </span>
-            {scanFeedback.state === 'scanning' && scanFeedback.hasMiss && (
-              <span className="sv-micro opacity-90">
-                No match yet — keep scanning
-              </span>
-            )}
-            {scanFeedback.state === 'already' && scanFeedback.title && (
-              <span className="sv-micro opacity-90 truncate">
-                {scanFeedback.title}
-              </span>
-            )}
-          </div>
-        </div>
+          <style>{SCOPED_SCANNER_CSS}</style>
 
-        {/* Progress chip + Torch toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Chip tone={readCount > 0 ? 'info' : 'neutral'}>
-            {continuousMode ? countLabel : 'Ready to scan'}
-          </Chip>
-
-          {torchSupported && (
-            <Button
+          {/* Immersive Top Bar */}
+          <header className="px-4 py-3 flex items-center justify-between gap-2 shrink-0 border-b border-line">
+            <button
               type="button"
-              variant={torchOn ? 'primary' : 'secondary'}
-              size="sm"
-              onClick={() => void handleToggleTorch()}
-              aria-label={torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
-              leftIcon={
-                torchOn ? (
-                  <FlashlightOff className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Flashlight className="w-4 h-4" aria-hidden="true" />
-                )
-              }
+              onClick={onClose}
+              aria-label="Close scanner"
+              className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-full border border-line text-ink cursor-pointer shrink-0"
+              style={{
+                backgroundColor: 'var(--surface-elevated)',
+                backdropFilter: 'var(--surface-elevated-filter)',
+              }}
             >
-              {torchOn ? 'Light On' : 'Light'}
-            </Button>
-          )}
-        </div>
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
 
-        {/* Non-clipped camera stage always rendered with explicit width/minHeight while open */}
-        <div
-          ref={readerWrapRef}
-          className="relative w-full rounded-[var(--r-lg)] border border-line bg-canvas"
-          style={{ minHeight: '280px', zIndex: 20 }}
-        >
-          <video
-            ref={videoRef}
-            playsInline
-            muted
-            autoPlay
-            className="w-full rounded-[var(--r-md)] object-cover"
-            style={{
-              display: mode === 'fallback' ? 'none' : 'block',
-              width: '100%',
-              height: '280px',
-              minHeight: '280px',
-              objectFit: 'cover',
-              borderRadius: '12px',
-              position: 'relative',
-              zIndex: mode === 'native' ? 2 : 0,
-            }}
-          />
+            <div className="flex-1 min-w-0 flex flex-col items-center text-center">
+              <span className="sv-body font-semibold text-ink leading-tight truncate">
+                Scan Barcode
+              </span>
+              <span className="sv-micro text-ink-secondary leading-tight truncate">
+                Align barcode inside the frame
+              </span>
+            </div>
 
-          <div
-            id={QR_READER_ID}
-            style={{
-              width: '100%',
-              minHeight: '280px',
-              position: mode === 'fallback' ? 'relative' : 'absolute',
-              inset: mode === 'fallback' ? undefined : 0,
-              zIndex: mode === 'fallback' ? 3 : 0,
-              pointerEvents: mode === 'fallback' ? 'auto' : 'none',
-            }}
-          />
+            <div className="flex items-center gap-1.5 shrink-0 min-w-11 justify-end">
+              {torchSupported && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleTorch()}
+                  aria-label={torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
+                  aria-pressed={torchOn}
+                  className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-full border border-line cursor-pointer"
+                  style={{
+                    backgroundColor: torchOn
+                      ? 'var(--success)'
+                      : 'var(--surface-elevated)',
+                    color: torchOn ? 'var(--on-accent)' : 'var(--ink)',
+                    backdropFilter: 'var(--surface-elevated-filter)',
+                  }}
+                >
+                  {torchOn ? (
+                    <FlashlightOff className="w-5 h-5" aria-hidden="true" />
+                  ) : (
+                    <Flashlight className="w-5 h-5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+              {hasMultipleCameras && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFacingMode((m) =>
+                      m === 'environment' ? 'user' : 'environment',
+                    )
+                  }
+                  aria-label="Switch camera"
+                  className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-full border border-line text-ink cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--surface-elevated)',
+                    backdropFilter: 'var(--surface-elevated-filter)',
+                  }}
+                >
+                  <SwitchCamera className="w-5 h-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </header>
 
-          {!cameraReady && !errorText && (
+          {/* Main Centered Camera Stage */}
+          <main className="flex-1 min-h-0 px-4 py-4 flex flex-col items-center justify-center gap-4 overflow-hidden">
+            {/* Status Pill */}
             <div
-              className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-ink-secondary pointer-events-none"
-              style={{ zIndex: 4 }}
+              role="status"
+              aria-live="polite"
+              className="px-4 py-2 rounded-full inline-flex items-center gap-2.5 max-w-full transition-colors duration-200"
+              style={{
+                backgroundColor: statusBg,
+                color: 'var(--on-accent)',
+                boxShadow: 'var(--elev-2)',
+              }}
             >
-              <Camera className="w-8 h-8" aria-hidden="true" />
-              <span className="sv-label">Initializing camera...</span>
-            </div>
-          )}
-        </div>
-
-        {errorText && (
-          <p role="alert" className="sv-label text-danger m-0">
-            {errorText}
-          </p>
-        )}
-
-        {/* Optional manual barcode entry fallback (still verified by server match) */}
-        <div className="flex items-center justify-start pt-1">
-          <button
-            type="button"
-            onClick={() => setManualOpen((v) => !v)}
-            className="sv-label font-medium text-accent border-0 bg-transparent px-1 min-h-11 inline-flex items-center cursor-pointer"
-          >
-            {manualOpen ? 'Hide manual input' : 'Type barcode manually'}
-          </button>
-        </div>
-
-        {manualOpen && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              unlockAudio();
-              const val = manualCode.trim();
-              if (!val) return;
-              setManualCode('');
-              if (continuousMode && onCodeDetected) {
-                onCodeDetected(val);
-              } else {
-                onDetected?.(val);
-              }
-            }}
-            className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-line"
-          >
-            <div className="flex-1 min-w-0">
-              <Input
-                type="text"
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Tracking ID / Barcode"
-                aria-label="Enter tracking barcode manually"
-                leftIcon={<ScanBarcode className="w-4 h-4" aria-hidden="true" />}
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  scanFeedback.state === 'scanning' ? 'animate-pulse' : ''
+                }`}
+                style={{ backgroundColor: 'var(--on-accent)' }}
+                aria-hidden="true"
               />
+              <span className="sv-label font-semibold truncate">
+                {scanFeedback.state === 'matched'
+                  ? 'Match found!'
+                  : scanFeedback.state === 'already'
+                    ? scanFeedback.detail
+                      ? `Already received · ${scanFeedback.detail}`
+                      : 'Already received'
+                    : isMatching
+                      ? 'Checking barcode…'
+                      : 'Scanning barcode…'}
+              </span>
             </div>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!manualCode.trim()}
-              className="shrink-0"
-            >
-              Match
-            </Button>
-          </form>
-        )}
 
-        <Button
-          type="button"
-          variant="ghost"
-          leftIcon={<X className="w-4 h-4" aria-hidden="true" />}
-          onClick={onClose}
-        >
-          Close Scanner
-        </Button>
-      </div>
-    </BottomSheet>
+            {/* Rounded Camera Preview with Horizontal Barcode Guide */}
+            <div
+              className="relative w-full max-w-xl rounded-[var(--r-lg)] overflow-hidden border border-line bg-surface"
+              style={{
+                height: 'min(62dvh, 460px)',
+                minHeight: '260px',
+                backgroundColor: 'var(--canvas)',
+              }}
+            >
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                autoPlay
+                className="w-full h-full object-cover"
+                style={{
+                  display: mode === 'fallback' ? 'none' : 'block',
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  position: 'relative',
+                  zIndex: mode === 'native' ? 2 : 0,
+                }}
+              />
+
+              <div
+                id={READER_ID}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  position: mode === 'fallback' ? 'relative' : 'absolute',
+                  inset: mode === 'fallback' ? undefined : 0,
+                  zIndex: mode === 'fallback' ? 3 : 0,
+                  pointerEvents: mode === 'fallback' ? 'auto' : 'none',
+                }}
+              />
+
+              {/* Horizontal Barcode Frame Guide + Dimmed Outside Mask */}
+              {cameraReady && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+                  style={{ zIndex: 10 }}
+                >
+                  <div
+                    className="relative rounded-[var(--r-md)]"
+                    style={{
+                      width: '80%',
+                      height: '28%',
+                      boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.52)',
+                      border: '1px solid rgba(255, 255, 255, 0.25)',
+                    }}
+                  >
+                    {/* Crisp Corner Brackets */}
+                    <span
+                      className="absolute -top-0.5 -left-0.5 w-6 h-6 rounded-tl-[var(--r-sm)]"
+                      style={{
+                        borderTop: '3px solid var(--success)',
+                        borderLeft: '3px solid var(--success)',
+                      }}
+                    />
+                    <span
+                      className="absolute -top-0.5 -right-0.5 w-6 h-6 rounded-tr-[var(--r-sm)]"
+                      style={{
+                        borderTop: '3px solid var(--success)',
+                        borderRight: '3px solid var(--success)',
+                      }}
+                    />
+                    <span
+                      className="absolute -bottom-0.5 -left-0.5 w-6 h-6 rounded-bl-[var(--r-sm)]"
+                      style={{
+                        borderBottom: '3px solid var(--success)',
+                        borderLeft: '3px solid var(--success)',
+                      }}
+                    />
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-br-[var(--r-sm)]"
+                      style={{
+                        borderBottom: '3px solid var(--success)',
+                        borderRight: '3px solid var(--success)',
+                      }}
+                    />
+                    {/* Animated Green Laser Line */}
+                    {scanFeedback.state === 'scanning' && (
+                      <span className="vine-laser-line" />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom-left Progress Chip */}
+              <div
+                className="pointer-events-none absolute bottom-3 left-3 px-3 py-1 rounded-full border border-line"
+                style={{
+                  zIndex: 12,
+                  backgroundColor: 'var(--surface-elevated)',
+                  backdropFilter: 'var(--surface-elevated-filter)',
+                }}
+              >
+                <span className="sv-micro font-semibold text-ink tabular-nums">
+                  {continuousMode ? countLabel : 'Ready'}
+                </span>
+              </div>
+
+              {!cameraReady && !errorText && (
+                <div
+                  className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-ink-secondary pointer-events-none"
+                  style={{ zIndex: 14, backgroundColor: 'var(--surface)' }}
+                >
+                  <Camera className="w-8 h-8" aria-hidden="true" />
+                  <span className="sv-label">Starting camera…</span>
+                </div>
+              )}
+            </div>
+
+            {errorText && (
+              <p role="alert" className="sv-label text-danger m-0 text-center max-w-md">
+                {errorText}
+              </p>
+            )}
+          </main>
+
+          {/* Self-Contained Bottom Controls */}
+          <footer
+            className="px-4 py-3 border-t border-line shrink-0 flex flex-col gap-3"
+            style={{ backgroundColor: 'var(--surface)' }}
+          >
+            {manualOpen && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  unlockVineAudio();
+                  const val = manualCode.trim();
+                  if (!val) return;
+                  setManualCode('');
+                  if (continuousMode && onCodeDetected) {
+                    onCodeDetected(val);
+                  } else {
+                    onDetected?.(val);
+                  }
+                }}
+                className="flex flex-col sm:flex-row gap-2 max-w-xl w-full mx-auto"
+              >
+                <div className="flex-1 min-w-0">
+                  <Input
+                    type="text"
+                    value={manualCode}
+                    onChange={(e) => setManualCode(e.target.value)}
+                    placeholder="Type tracking barcode"
+                    aria-label="Enter tracking barcode manually"
+                    leftIcon={
+                      <ScanBarcode className="w-4 h-4" aria-hidden="true" />
+                    }
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={!manualCode.trim()}
+                  className="min-h-11 shrink-0"
+                >
+                  Match
+                </Button>
+              </form>
+            )}
+
+            <div className="flex items-center justify-between gap-3 max-w-xl w-full mx-auto">
+              <button
+                type="button"
+                onClick={() => setManualOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 min-h-11 px-4 rounded-full border border-line text-ink sv-label font-medium cursor-pointer"
+                style={{ backgroundColor: 'var(--canvas)' }}
+              >
+                <ScanBarcode className="w-4 h-4 text-accent" aria-hidden="true" />
+                <span>
+                  {manualOpen ? 'Hide input' : 'Type barcode'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 min-h-11 px-5 rounded-full border border-line text-ink sv-label font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--canvas)' }}
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+                <span>Close</span>
+              </button>
+            </div>
+          </footer>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }
