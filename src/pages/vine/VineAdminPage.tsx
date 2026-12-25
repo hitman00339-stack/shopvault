@@ -12,12 +12,14 @@ import {
   LogOut,
   MoreHorizontal,
   Package,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -34,12 +36,15 @@ import {
   Toast,
 } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
+import { uploadProductImage } from '../../lib/api';
+import { compressUploadImage } from '../../lib/imageCompression';
 import { useDebounce } from '../../lib/useDebounce';
 import {
   approveVineSent,
   assignVineUnknownLog,
   clearVinePin,
+  createBulkManualVineItems,
+  createManualVineItem,
   deleteVineItem,
   deleteVineLog,
   disableVineReceiver,
@@ -64,6 +69,7 @@ import {
 } from '../../lib/vineHubApi';
 
 type AdminTab =
+  | 'ADD'
   | 'EXPECTED'
   | 'RECEIVED'
   | 'SENT'
@@ -72,13 +78,55 @@ type AdminTab =
   | 'RECEIVERS';
 
 const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
-  { id: 'EXPECTED', label: 'In Delivery' },
+  { id: 'ADD', label: 'Add Parcel' },
+  { id: 'EXPECTED', label: 'Pending' },
   { id: 'RECEIVED', label: 'Received at Hub' },
   { id: 'SENT', label: 'Sent (Pending Approval)' },
   { id: 'COMPLETED', label: 'Completed' },
   { id: 'UNKNOWN', label: 'Unknown' },
   { id: 'RECEIVERS', label: 'Receivers' },
 ];
+
+function renderTrackingBoldLast6(trackingId: string) {
+  const clean = trackingId.trim().toUpperCase();
+  if (clean.length <= 6) return <strong className="font-bold text-ink">{clean}</strong>;
+  return (
+    <>
+      {clean.slice(0, clean.length - 6)}
+      <strong className="font-bold text-ink">{clean.slice(-6)}</strong>
+    </>
+  );
+}
+
+function AdminParcelThumb({ src, alt }: { src: string | null; alt: string }) {
+  const [errored, setErrored] = useState(false);
+  const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
+  if (!src || errored) {
+    return (
+      <div
+        className="w-24 h-24 rounded-[var(--r-md)] border border-line shrink-0 flex items-center justify-center"
+        style={{ backgroundColor: 'var(--info-soft)' }}
+        aria-label={alt}
+      >
+        <span className="text-2xl font-bold text-ink-secondary select-none">
+          {initial}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="w-24 h-24 rounded-[var(--r-md)] overflow-hidden bg-canvas border border-line shrink-0">
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        onError={() => setErrored(true)}
+        className="w-full h-full object-cover"
+      />
+    </div>
+  );
+}
 
 const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
   { id: 'ALL', label: 'All' },
@@ -116,6 +164,7 @@ export interface VineAdminPageProps {
 function parseInitialTab(raw: string | null): AdminTab {
   const upper = (raw ?? '').trim().toUpperCase();
   if (
+    upper === 'ADD' ||
     upper === 'EXPECTED' ||
     upper === 'RECEIVED' ||
     upper === 'SENT' ||
@@ -125,7 +174,7 @@ function parseInitialTab(raw: string | null): AdminTab {
   ) {
     return upper;
   }
-  return 'RECEIVED';
+  return 'EXPECTED';
 }
 
 export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPageProps = {}) {
@@ -198,11 +247,29 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   // Assign unknown log modal
   const [assignTarget, setAssignTarget] = useState<VineUnknownLog | null>(null);
   const [assignMember, setAssignMember] = useState<VineMemberCode>('A');
+  const [assignTrackingId, setAssignTrackingId] = useState('');
   const [assignOrderNo, setAssignOrderNo] = useState('');
   const [assignTitle, setAssignTitle] = useState('');
   const [assignAmwb, setAssignAmwb] = useState('');
   const [assignMarkReceived, setAssignMarkReceived] = useState(true);
   const [assigning, setAssigning] = useState(false);
+
+  // Manual single + bulk parcel entry state
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualTrackingId, setManualTrackingId] = useState('');
+  const [manualMember, setManualMember] = useState<VineMemberCode>('A');
+  const [manualImageUrl, setManualImageUrl] = useState('');
+  const [manualExpectedDate, setManualExpectedDate] = useState('');
+  const [manualNote, setManualNote] = useState('');
+  const [manualUploadingImg, setManualUploadingImg] = useState(false);
+  const [manualSaving, setManualSaving] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkReport, setBulkReport] = useState<{
+    created: number;
+    skipped: number;
+    errors: string[];
+  } | null>(null);
 
   // Receivers management state
   const [newReceiverName, setNewReceiverName] = useState('');
@@ -262,7 +329,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   };
 
   const queryStatus: VineStatus | 'ALL' =
-    activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS' ? 'ALL' : activeTab;
+    activeTab === 'ADD' || activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS'
+      ? 'ALL'
+      : activeTab;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['vine', 'admin', 'list', authKey, queryStatus, memberFilter, debouncedSearch],
@@ -363,7 +432,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     try {
       const pdfTarget = await fetchVineAdminList(adminAuth, {
         status:
-          activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS'
+          activeTab === 'ADD' ||
+          activeTab === 'UNKNOWN' ||
+          activeTab === 'RECEIVERS'
             ? 'ALL'
             : activeTab,
         member: memberFilter,
@@ -551,31 +622,119 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     }
   };
 
+  const handleManualImageFile = async (file: File | null) => {
+    if (!file || manualUploadingImg) return;
+    setManualUploadingImg(true);
+    try {
+      const compressed = await compressUploadImage(file);
+      const uploadedUrl = await uploadProductImage(compressed);
+      setManualImageUrl(uploadedUrl);
+      showToast('Product image uploaded.', 'success');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to upload image.',
+        'danger',
+      );
+    } finally {
+      setManualUploadingImg(false);
+    }
+  };
+
+  const handleManualAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || manualSaving) return;
+    if (!manualTitle.trim() || !manualTrackingId.trim()) {
+      showToast('Product Name and Tracking ID are required.', 'danger');
+      return;
+    }
+    setManualSaving(true);
+    try {
+      await createManualVineItem(adminAuth, {
+        productTitle: manualTitle.trim(),
+        trackingId: manualTrackingId.trim(),
+        memberCode: manualMember,
+        productImageUrl: manualImageUrl.trim() || null,
+        expectedDate: manualExpectedDate.trim() || null,
+        note: manualNote.trim() || null,
+      });
+      setManualTitle('');
+      setManualTrackingId('');
+      setManualImageUrl('');
+      setManualExpectedDate('');
+      setManualNote('');
+      showToast('Parcel added to Pending list ✓', 'success');
+      invalidateVineCaches();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to add parcel.',
+        'danger',
+      );
+    } finally {
+      setManualSaving(false);
+    }
+  };
+
+  const handleBulkAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || bulkSaving) return;
+    if (!bulkText.trim()) {
+      showToast('Paste at least one line to bulk add.', 'danger');
+      return;
+    }
+    setBulkSaving(true);
+    setBulkReport(null);
+    try {
+      const res = await createBulkManualVineItems(adminAuth, bulkText);
+      setBulkReport({
+        created: res.created,
+        skipped: res.skipped,
+        errors: res.errors,
+      });
+      if (res.created > 0) {
+        setBulkText('');
+        invalidateVineCaches();
+      }
+      showToast(
+        `Bulk import done: ${res.created} added, ${res.skipped} skipped.`,
+        res.errors.length > 0 && res.created === 0 ? 'danger' : 'success',
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Bulk import failed.',
+        'danger',
+      );
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminAuth || !assignTarget || assigning) return;
-    if (!assignOrderNo.trim() || !assignTitle.trim()) {
-      showToast('Order Number and Product Title are required.', 'danger');
+    if (!assignTitle.trim()) {
+      showToast('Product Title is required.', 'danger');
       return;
     }
     setAssigning(true);
     try {
       await assignVineUnknownLog(adminAuth, assignTarget.id, {
         memberCode: assignMember,
-        orderNumber: assignOrderNo.trim(),
+        trackingId: assignTrackingId.trim() || undefined,
+        orderNumber: assignOrderNo.trim() || undefined,
         productTitle: assignTitle.trim(),
         amwb: assignAmwb.trim() || undefined,
         markReceived: assignMarkReceived,
       });
       setAssignTarget(null);
+      setAssignTrackingId('');
       setAssignOrderNo('');
       setAssignTitle('');
       setAssignAmwb('');
-      showToast('Unknown parcel assigned to Vine Hub.', 'success');
+      showToast('Unknown parcel converted to Vine Hub.', 'success');
       invalidateVineCaches();
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Failed to assign parcel.',
+        err instanceof Error ? err.message : 'Failed to convert parcel.',
         'danger',
       );
     } finally {
@@ -724,13 +883,22 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
               <Chip tone="info">Members A / B / C</Chip>
             </div>
             <p className="sv-label text-ink-secondary m-0">
-              Track sealed parcels, approve handovers, manage receiver PINs &amp; publish to Fixed Store.
+              Manually add expected parcels + Tracking IDs, approve handovers, manage receiver PINs &amp; track deliveries.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               type="button"
               variant="primary"
+              size="sm"
+              onClick={() => selectTab('ADD')}
+              leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+            >
+              Add Parcel
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
               size="sm"
               loading={exportingPdf}
               onClick={() => void handleDownloadPdf()}
@@ -771,11 +939,11 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           className="grid grid-cols-2 lg:grid-cols-5 gap-3"
         >
           {[
-            { label: 'In Delivery', value: counters.inDelivery, tone: 'info' as const, tab: 'EXPECTED' as AdminTab },
+            { label: 'Pending', value: counters.inDelivery, tone: 'danger' as const, tab: 'EXPECTED' as AdminTab },
             { label: 'Received at Hub', value: counters.receivedAtHub, tone: 'success' as const, tab: 'RECEIVED' as AdminTab },
             { label: 'Sent (Pending)', value: counters.sentPendingApproval, tone: 'warning' as const, tab: 'SENT' as AdminTab },
             { label: 'Completed', value: counters.completed, tone: 'neutral' as const, tab: 'COMPLETED' as AdminTab },
-            { label: 'Unknown', value: counters.unknown, tone: 'danger' as const, tab: 'UNKNOWN' as AdminTab },
+            { label: 'Unknown', value: counters.unknown, tone: 'warning' as const, tab: 'UNKNOWN' as AdminTab },
           ].map((stat) => (
             <button
               key={stat.label}
@@ -819,8 +987,185 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           })}
         </nav>
 
+        {/* Add Parcel Tab (Single + Bulk Manual Entry) */}
+        {activeTab === 'ADD' && (
+          <section aria-label="Add expected Vine parcels manually" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card className="p-4 sm:p-5 flex flex-col gap-4">
+              <div className="flex items-center gap-2">
+                <Plus className="w-5 h-5 text-accent" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Add Single Parcel</h2>
+              </div>
+              <form onSubmit={(e) => void handleManualAddSubmit(e)} className="flex flex-col gap-3">
+                <Input
+                  type="text"
+                  label="Product Name *"
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  placeholder="Full product name"
+                  required
+                />
+                <Input
+                  type="text"
+                  label="Tracking ID / Barcode *"
+                  value={manualTrackingId}
+                  onChange={(e) => setManualTrackingId(e.target.value.toUpperCase())}
+                  placeholder="e.g. 376272876524 or TBA123456789"
+                  required
+                />
+                <div className="flex flex-col gap-1.5">
+                  <span className="sv-label text-ink">Member</span>
+                  <div className="flex flex-wrap gap-2">
+                    {(['A', 'B', 'C'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setManualMember(m)}
+                        className={`sv-chip min-h-11 px-4 cursor-pointer ${
+                          manualMember === m ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
+                        }`.trim()}
+                      >
+                        Member {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="sv-label text-ink">Product Image (Optional)</span>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    {embeddedInAdminShell && (
+                      <label className="sv-btn sv-btn--secondary sv-btn--sm inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-10">
+                        <Upload className="w-4 h-4" aria-hidden="true" />
+                        <span>{manualUploadingImg ? 'Uploading…' : 'Upload Photo'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="sr-only"
+                          disabled={manualUploadingImg}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] ?? null;
+                            e.target.value = '';
+                            void handleManualImageFile(f);
+                          }}
+                        />
+                      </label>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <Input
+                        type="url"
+                        value={manualImageUrl}
+                        onChange={(e) => setManualImageUrl(e.target.value)}
+                        placeholder="https://... (optional)"
+                        aria-label="Product image URL"
+                      />
+                    </div>
+                  </div>
+                  {manualImageUrl && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <img
+                        src={manualImageUrl}
+                        alt="Preview"
+                        className="w-12 h-12 rounded-[var(--r-sm)] object-cover border border-line"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setManualImageUrl('')}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    type="text"
+                    label="Expected Date (Optional)"
+                    value={manualExpectedDate}
+                    onChange={(e) => setManualExpectedDate(e.target.value)}
+                    placeholder="e.g. 28 Dec 2026"
+                  />
+                  <Input
+                    type="text"
+                    label="Note (Optional)"
+                    value={manualNote}
+                    onChange={(e) => setManualNote(e.target.value)}
+                    placeholder="Size, box color, address hint"
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  loading={manualSaving}
+                  disabled={manualUploadingImg}
+                  leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+                  className="min-h-12 mt-1"
+                >
+                  Add Item
+                </Button>
+              </form>
+            </Card>
+
+            <Card className="p-4 sm:p-5 flex flex-col gap-4">
+              <div className="flex items-center gap-2">
+                <Package className="w-5 h-5 text-accent" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Bulk Paste Parcels</h2>
+              </div>
+              <p className="sv-label text-ink-secondary m-0">
+                One per line: <code>Product Name | Tracking ID | Member (A/B/C) | Expected Date (optional)</code>. Tab-separated sheets also work.
+              </p>
+              <form onSubmit={(e) => void handleBulkAddSubmit(e)} className="flex flex-col gap-3 flex-1">
+                <textarea
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  rows={8}
+                  placeholder={`Wireless Earbuds | 376272876524 | A | 28 Dec\nSmart Watch | TBA99887766 | B | 29 Dec`}
+                  aria-label="Bulk paste parcels"
+                  className="w-full rounded-[var(--r-sm)] border border-line bg-surface p-3 sv-label text-ink resize-y focus:outline-none"
+                />
+                {bulkReport && (
+                  <div
+                    className="p-3 rounded-[var(--r-sm)] border border-line flex flex-col gap-1.5"
+                    style={{ backgroundColor: 'var(--info-soft)' }}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Chip tone="success">{bulkReport.created} added</Chip>
+                      <Chip tone="neutral">{bulkReport.skipped} skipped</Chip>
+                      {bulkReport.errors.length > 0 && (
+                        <Chip tone="danger">{bulkReport.errors.length} errors</Chip>
+                      )}
+                    </div>
+                    {bulkReport.errors.length > 0 && (
+                      <ul className="m-0 pl-4 sv-micro text-danger">
+                        {bulkReport.errors.slice(0, 8).map((errLine, i) => (
+                          <li key={i}>{errLine}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  loading={bulkSaving}
+                  className="min-h-12 mt-auto"
+                >
+                  Bulk Add
+                </Button>
+              </form>
+            </Card>
+          </section>
+        )}
+
         {/* Member Filter Pills + Date Filter + Search (for item tabs) */}
-        {activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' && (
+        {activeTab !== 'ADD' && activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -897,7 +1242,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Item Tabs Content */}
-        {activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' &&
+        {activeTab !== 'ADD' && activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' &&
           (isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
@@ -924,7 +1269,12 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           ) : items.length === 0 ? (
             <EmptyState
               title="No parcels in this view"
-              description="Adjust filters or wait for new inbound Amazon shipment emails."
+              description="Add a parcel manually with its Tracking ID or adjust your filters."
+              action={
+                activeTab === 'EXPECTED'
+                  ? { label: 'Add Parcel', onClick: () => selectTab('ADD') }
+                  : undefined
+              }
             />
           ) : (
             <>
@@ -945,15 +1295,10 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                       }}
                     >
                       <Card className="p-4 flex flex-col sm:flex-row gap-4 relative">
-                        <div className="w-24 h-24 rounded-[var(--r-md)] overflow-hidden bg-canvas border border-line shrink-0">
-                          <img
-                            src={item.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                            alt={item.productTitle}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-contain"
-                          />
-                        </div>
+                        <AdminParcelThumb
+                          src={item.productImageUrl}
+                          alt={item.productTitle}
+                        />
 
                         <div className="flex-1 min-w-0 flex flex-col gap-2">
                           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -967,7 +1312,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                       ? 'warning'
                                       : isCompleted
                                         ? 'neutral'
-                                        : 'info'
+                                        : 'danger'
                                 }
                               >
                                 {item.status === 'RECEIVED'
@@ -976,8 +1321,11 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                     ? 'Sent (Pending Approval)'
                                     : isCompleted
                                       ? 'Completed'
-                                      : 'In Delivery'}
+                                      : 'Pending'}
                               </Chip>
+                              {item.manualEntry && (
+                                <Chip tone="neutral">Manual</Chip>
+                              )}
                               {isPublished && (
                                 <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
                                   {item.status === 'RECEIVED'
@@ -991,7 +1339,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               <button
                                 type="button"
                                 className="sv-icon-btn"
-                                aria-label={`More actions for order ${item.orderNumber}`}
+                                aria-label={`More actions for ${item.trackingId || item.orderNumber || item.productTitle}`}
                                 onClick={() =>
                                   setMenuOpenId((prev) =>
                                     prev === item.id ? null : item.id,
@@ -1020,19 +1368,24 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                           </h2>
 
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
-                            <span className="sv-micro tabular-nums">
-                              Order: {item.orderNumber}
-                            </span>
+                            {item.trackingId && (
+                              <span className="sv-label tabular-nums text-ink-secondary">
+                                Tracking: {renderTrackingBoldLast6(item.trackingId)}
+                              </span>
+                            )}
+                            {item.orderNumber && !item.orderNumber.startsWith('MANUAL-') && (
+                              <span className="sv-micro tabular-nums">
+                                Order: {item.orderNumber}
+                              </span>
+                            )}
                             {item.amwb && (
                               <span className="sv-micro tabular-nums">
                                 AMWB: {item.amwb}
                               </span>
                             )}
-                            {item.trackingId && (
-                              <span className="sv-micro tabular-nums">
-                                Tracking: {item.trackingId}
-                              </span>
-                            )}
+                            <span className="sv-micro tabular-nums">
+                              Added: {formatDateTime(item.createdAt)}
+                            </span>
                             {item.recipient && (
                               <span className="sv-micro">
                                 Ship-To: {item.recipient}
@@ -1335,7 +1688,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Unknown Scanned Section */}
-        {activeTab !== 'RECEIVERS' && (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
+        {activeTab !== 'ADD' && activeTab !== 'RECEIVERS' && (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
           <section
             aria-label="Unknown scanned parcels"
             className="flex flex-col gap-3 pt-4 border-t border-line"
@@ -1395,13 +1748,14 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               ? log.memberCode
                               : 'A',
                           );
-                          setAssignAmwb(log.scanCode ?? '');
+                          setAssignTrackingId(log.scanCode?.toUpperCase() ?? '');
+                          setAssignAmwb('');
                           setAssignOrderNo('');
                           setAssignTitle(log.notes ?? '');
                           setAssignMarkReceived(true);
                         }}
                       >
-                        Save as Expected
+                        Convert to Parcel
                       </Button>
                       <Button
                         type="button"
@@ -1578,11 +1932,11 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         </form>
       </BottomSheet>
 
-      {/* Manual Assign Unknown Log Modal */}
+      {/* Manual Convert Unknown Log Modal */}
       <BottomSheet
         open={Boolean(assignTarget)}
         onClose={() => setAssignTarget(null)}
-        title="Assign Unknown Parcel"
+        title="Convert to Parcel"
         variant="modal"
       >
         <form onSubmit={(e) => void handleAssignSubmit(e)} className="flex flex-col gap-3">
@@ -1606,19 +1960,25 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
 
           <Input
             type="text"
-            label="Order Number *"
-            value={assignOrderNo}
-            onChange={(e) => setAssignOrderNo(e.target.value)}
-            placeholder="407-6772469-9568368"
-            required
-          />
-          <Input
-            type="text"
             label="Product Title *"
             value={assignTitle}
             onChange={(e) => setAssignTitle(e.target.value)}
             placeholder="Full product title"
             required
+          />
+          <Input
+            type="text"
+            label="Tracking ID / Barcode"
+            value={assignTrackingId}
+            onChange={(e) => setAssignTrackingId(e.target.value.toUpperCase())}
+            placeholder="e.g. 376272876524"
+          />
+          <Input
+            type="text"
+            label="Order Number (Optional)"
+            value={assignOrderNo}
+            onChange={(e) => setAssignOrderNo(e.target.value)}
+            placeholder="Auto-generated if blank"
           />
           <Input
             type="text"

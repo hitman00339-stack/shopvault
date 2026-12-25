@@ -28,7 +28,7 @@ function formatPdfDate(iso: string | null): string {
 function statusLabel(status: string): string {
   switch (status) {
     case 'EXPECTED':
-      return 'In Delivery';
+      return 'Pending';
     case 'RECEIVED':
       return 'Received';
     case 'SENT':
@@ -47,18 +47,6 @@ function handoverLabel(item: VineExpectedItem): string {
   else if (item.sentToMemberCode) parts.push(`Member ${item.sentToMemberCode}`);
   if (item.sentToPhone) parts.push(item.sentToPhone);
   return parts.length > 0 ? parts.join('\n') : '—';
-}
-
-function publishedLabel(item: VineExpectedItem): string {
-  if (!item.publishedProductId) return 'No';
-  if (
-    item.status === 'SENT' ||
-    item.status === 'COMPLETED' ||
-    item.status === 'HANDED_OVER'
-  ) {
-    return 'Hidden';
-  }
-  return 'Published';
 }
 
 async function blobToDataUrl(blob: Blob): Promise<string | null> {
@@ -152,20 +140,18 @@ export async function exportVineHubPdf(
   const tableRows = items.map((item) => [
     item.productTitle,
     `Member ${item.memberCode}`,
-    item.orderNumber,
-    item.amwb || '—',
+    item.trackingId || item.amwb || item.orderNumber || '—',
     statusLabel(item.status),
+    formatPdfDate(item.createdAt),
     item.receivedAt
       ? `${formatPdfDate(item.receivedAt)}${item.receivedByReceiverName ? `\nBy: ${item.receivedByReceiverName}` : ''}`
       : '—',
     item.sentAt
-      ? `${formatPdfDate(item.sentAt)}${item.sentByReceiverName || item.sentBy ? `\nBy: ${item.sentByReceiverName || item.sentBy}` : ''}`
+      ? `${formatPdfDate(item.sentAt)}${item.sentByReceiverName || item.sentBy ? `\nBy: ${item.sentByReceiverName || item.sentBy}` : ''}\nTo: ${handoverLabel(item).replace(/\n/g, ' ')}`
       : '—',
-    handoverLabel(item),
     item.approvedAt
       ? `${formatPdfDate(item.approvedAt)}${item.approvedBy ? `\nBy: ${item.approvedBy}` : ''}`
       : '—',
-    publishedLabel(item),
   ]);
 
   const drawFooterAndWatermark = (pageNum: number, totalPages: number) => {
@@ -193,14 +179,12 @@ export async function exportVineHubPdf(
       [
         'Product',
         'Member',
-        'Order No',
-        'AMWB',
+        'Tracking ID',
         'Status',
-        'Received At',
-        'Sent/Gone At',
-        'Handed Over To',
-        'Approved At',
-        'Published',
+        'Added At',
+        'Received At / By',
+        'Sent At / By / To',
+        'Approved At / By',
       ],
     ],
     body: tableRows,
@@ -226,16 +210,14 @@ export async function exportVineHubPdf(
       fillColor: STRIPE,
     },
     columnStyles: {
-      0: { cellWidth: 185, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
-      1: { cellWidth: 52 },
-      2: { cellWidth: 88 },
+      0: { cellWidth: 195, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
+      1: { cellWidth: 56 },
+      2: { cellWidth: 108 },
       3: { cellWidth: 72 },
-      4: { cellWidth: 66 },
-      5: { cellWidth: 68 },
-      6: { cellWidth: 68 },
-      7: { cellWidth: 72 },
-      8: { cellWidth: 68 },
-      9: { cellWidth: 46 },
+      4: { cellWidth: 76 },
+      5: { cellWidth: 84 },
+      6: { cellWidth: 104 },
+      7: { cellWidth: 76 },
     },
     didDrawCell: (data) => {
       if (data.section !== 'body' || data.column.index !== 0) return;

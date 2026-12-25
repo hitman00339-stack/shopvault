@@ -344,16 +344,17 @@ model VineReceiver {
 model VineExpected {
   id                     String    @id @default(uuid())
   memberCode             String
-  orderNumber            String    @unique
+  orderNumber            String?   @unique
   productTitle           String
   productImageUrl        String?
   expectedDate           String?
   recipient              String?
   shipmentId             String?
-  trackingId             String?
+  trackingId             String?   @unique
   amwb                   String?
   qrPayload              String?
   rawEmailSnippet        String?
+  manualEntry            Boolean   @default(false)
   status                 String    @default("EXPECTED") // EXPECTED | RECEIVED | SENT | COMPLETED | HANDED_OVER
   receivedAt             DateTime?
   receivedByReceiverId   String?
@@ -377,7 +378,6 @@ model VineExpected {
   @@index([status])
   @@index([amwb])
   @@index([shipmentId])
-  @@index([trackingId])
   @@index([createdAt])
   @@map("vine_expected")
 }

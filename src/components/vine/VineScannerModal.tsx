@@ -3,11 +3,19 @@ import { Camera, Flashlight, FlashlightOff, QrCode, X } from 'lucide-react';
 import { unlockAudio } from '../../lib/vineBeep';
 import { BottomSheet, Button, Chip, Input } from '../ui';
 
+export interface VineScanFeedback {
+  state: 'scanning' | 'matched' | 'already';
+  title?: string;
+  detail?: string;
+  hasMiss?: boolean;
+}
+
 export interface VineScannerModalProps {
   open: boolean;
   onClose: () => void;
   continuousMode?: boolean;
   readCount?: number;
+  scanFeedback?: VineScanFeedback;
   onCodeDetected?: (code: string) => void;
   onPickManually?: () => void;
   onDetected?: (code: string) => void;
@@ -122,6 +130,7 @@ export function VineScannerModal({
   onClose,
   continuousMode = true,
   readCount = 0,
+  scanFeedback = { state: 'scanning' },
   onCodeDetected,
   onPickManually,
   onDetected,
@@ -130,10 +139,15 @@ export function VineScannerModal({
   const readerWrapRef = useRef<HTMLDivElement>(null);
   const seenCodesRef = useRef<Map<string, number>>(new Map());
   const activeTrackRef = useRef<MediaStreamTrack | null>(null);
+  const feedbackStateRef = useRef<VineScanFeedback['state']>(scanFeedback.state);
   const callbackRef = useRef<{
     onCodeDetected?: (code: string) => void;
     onDetected?: (code: string) => void;
   }>({ onCodeDetected, onDetected });
+
+  useEffect(() => {
+    feedbackStateRef.current = scanFeedback.state;
+  }, [scanFeedback.state]);
 
   const [errorText, setErrorText] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
@@ -197,11 +211,13 @@ export function VineScannerModal({
     const emitCode = (raw: string) => {
       const code = raw.trim();
       if (!code || cancelled) return;
+      // Pause emitting once a match / already-received hold state is active
+      if (feedbackStateRef.current !== 'scanning') return;
       const key = code.toLowerCase();
       const now = Date.now();
       const prevTs = seenCodesRef.current.get(key);
-      // In continuous mode ignore any code already read in this session (or within 3s)
-      if (prevTs !== undefined && (continuousMode || now - prevTs < 3000)) {
+      // Client 3s dedupe per code so silent misses can retry later if needed
+      if (prevTs !== undefined && now - prevTs < 3000) {
         return;
       }
       seenCodesRef.current.set(key, now);
@@ -247,14 +263,14 @@ export function VineScannerModal({
         );
         if (cancelled) return;
 
+        // Barcode formats prioritized for shipping labels
         const formatsToSupport = [
-          Html5QrcodeSupportedFormats.QR_CODE,
-          Html5QrcodeSupportedFormats.DATA_MATRIX,
           Html5QrcodeSupportedFormats.CODE_128,
           Html5QrcodeSupportedFormats.CODE_39,
           Html5QrcodeSupportedFormats.CODE_93,
           Html5QrcodeSupportedFormats.ITF,
-          Html5QrcodeSupportedFormats.PDF_417,
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.DATA_MATRIX,
         ];
 
         const scanner = new Html5Qrcode(QR_READER_ID, {
@@ -347,13 +363,12 @@ export function VineScannerModal({
             try {
               detector = new Detector({
                 formats: [
-                  'qr_code',
-                  'data_matrix',
                   'code_128',
                   'code_39',
                   'code_93',
                   'itf',
-                  'pdf417',
+                  'qr_code',
+                  'data_matrix',
                 ],
               });
             } catch {
@@ -449,21 +464,63 @@ export function VineScannerModal({
   const countLabel =
     readCount === 1 ? '1 code read' : `${readCount} codes read`;
 
+  const statusBg =
+    scanFeedback.state === 'matched'
+      ? 'var(--success)'
+      : scanFeedback.state === 'already'
+        ? 'var(--info)'
+        : 'var(--danger)';
+
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
-      title="Scan Label QR / Barcode"
+      title="Scan Barcode"
       variant="modal"
     >
       <style>{SCOPED_VIDEO_CSS}</style>
       <div className="flex flex-col gap-3">
+        {/* BIG RED -> GREEN / BLUE Status Bar */}
+        <div
+          role="status"
+          aria-live="polite"
+          className="w-full rounded-[var(--r-md)] px-4 py-3 flex items-center gap-3 transition-colors duration-200"
+          style={{ backgroundColor: statusBg, color: 'var(--on-accent)' }}
+        >
+          <span
+            className={`w-3 h-3 rounded-full shrink-0 ${
+              scanFeedback.state === 'scanning' ? 'animate-pulse' : ''
+            }`}
+            style={{ backgroundColor: 'var(--on-accent)' }}
+            aria-hidden="true"
+          />
+          <div className="flex-1 min-w-0 flex flex-col">
+            <span className="sv-body font-semibold leading-snug line-clamp-2">
+              {scanFeedback.state === 'matched'
+                ? `Matched ✓ ${scanFeedback.title || ''}`.trim()
+                : scanFeedback.state === 'already'
+                  ? scanFeedback.detail
+                    ? `Already received on ${scanFeedback.detail}`
+                    : 'Already received'
+                  : 'Scanning barcode…'}
+            </span>
+            {scanFeedback.state === 'scanning' && scanFeedback.hasMiss && (
+              <span className="sv-micro opacity-90">
+                No match yet — keep scanning
+              </span>
+            )}
+            {scanFeedback.state === 'already' && scanFeedback.title && (
+              <span className="sv-micro opacity-90 truncate">
+                {scanFeedback.title}
+              </span>
+            )}
+          </div>
+        </div>
+
         {/* Progress chip + Torch toggle */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Chip tone={readCount > 0 ? 'info' : 'neutral'}>
-            {continuousMode
-              ? `Scanning label… ${countLabel}`
-              : 'Ready to scan'}
+            {continuousMode ? countLabel : 'Ready to scan'}
           </Chip>
 
           {torchSupported && (
@@ -485,10 +542,6 @@ export function VineScannerModal({
             </Button>
           )}
         </div>
-
-        <p className="sv-label text-ink-secondary m-0">
-          Hold over the label — we’ll read all codes automatically.
-        </p>
 
         {/* Non-clipped camera stage always rendered with explicit width/minHeight while open */}
         <div
@@ -585,8 +638,8 @@ export function VineScannerModal({
                 type="text"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Order last-4 / AMWB / scan code"
-                aria-label="Enter printed code manually"
+                placeholder="Tracking ID / Barcode"
+                aria-label="Enter tracking barcode manually"
                 leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
               />
             </div>

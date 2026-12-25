@@ -271,6 +271,7 @@ const VINE_EXPECTED_SELECT = {
   shipmentId: true,
   trackingId: true,
   amwb: true,
+  manualEntry: true,
   status: true,
   receivedAt: true,
   receivedByReceiverId: true,
@@ -316,10 +317,30 @@ const VINE_RECEIVER_PUBLIC_SELECT = {
   createdAt: true,
 } as const;
 
+function generateManualOrderNumber(): string {
+  return `MANUAL-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function sanitizeImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/')) return trimmed.slice(0, 1000);
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 1000);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function serializeExpected(row: {
   id: string;
   memberCode: string;
-  orderNumber: string;
+  orderNumber: string | null;
   productTitle: string;
   productImageUrl: string | null;
   expectedDate: string | null;
@@ -327,6 +348,7 @@ function serializeExpected(row: {
   shipmentId: string | null;
   trackingId: string | null;
   amwb: string | null;
+  manualEntry?: boolean;
   status: string;
   receivedAt: Date | null;
   receivedByReceiverId: string | null;
@@ -346,12 +368,16 @@ function serializeExpected(row: {
   createdAt: Date;
   updatedAt: Date;
 }) {
-  const digits = row.orderNumber.replace(/\D/g, '');
+  const digits = (row.orderNumber ?? '').replace(/\D/g, '');
+  const trackingClean = (row.trackingId ?? '').replace(/\s+/g, '').toUpperCase();
+  const trackingLast6 = trackingClean ? trackingClean.slice(-6) : '';
   return {
     id: row.id,
     memberCode: row.memberCode,
-    orderNumber: row.orderNumber,
-    last4: digits.slice(-4),
+    orderNumber: row.orderNumber ?? '',
+    last4: digits ? digits.slice(-4) : trackingClean.slice(-4),
+    trackingLast6,
+    manualEntry: Boolean(row.manualEntry),
     productTitle: row.productTitle,
     productImageUrl: row.productImageUrl,
     expectedDate: row.expectedDate,
@@ -962,7 +988,7 @@ function extractScanTokens(rawCode: string): {
       const parsed = JSON.parse(normalized) as unknown;
       collectJsonTokens(parsed, addTok);
     } catch {
-      // Ignore invalid JSON
+      // Ignore invalid JSONc:\Users\HP\AppData\Local\Packages\5319275A.WhatsAppDesktop_cv1g1gvanyjgm\LocalState\sessions\9B786447562DB0A5FE1317D6B367618377FFE042\transfers\2026-52\WhatsApp Image 2026-12-25 at 9.25.50 AM.jpeg
     }
   }
 
@@ -1490,6 +1516,190 @@ router.post(
 );
 
 // ---------------------------------------------------------------------
+// 1c. POST /api/vine-hub/manual-item (Admin JWT or Admin PIN)
+//     PRIMARY entry point: Admin manually adds expected parcel + trackingId
+// ---------------------------------------------------------------------
+
+router.post(
+  '/manual-item',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as {
+        productTitle?: unknown;
+        trackingId?: unknown;
+        memberCode?: unknown;
+        productImageUrl?: unknown;
+        expectedDate?: unknown;
+        note?: unknown;
+        orderNumber?: unknown;
+      };
+
+      const productTitle =
+        typeof body.productTitle === 'string'
+          ? body.productTitle.trim().slice(0, 300)
+          : '';
+      const trackingId =
+        typeof body.trackingId === 'string'
+          ? body.trackingId.trim().toUpperCase().slice(0, 80)
+          : '';
+
+      if (!productTitle) {
+        res.status(400).json({ error: 'Product name is required.' });
+        return;
+      }
+      if (!trackingId) {
+        res.status(400).json({ error: 'Tracking ID / Barcode is required.' });
+        return;
+      }
+
+      const existing = await prisma.vineExpected.findFirst({
+        where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (existing) {
+        res.status(409).json({
+          error: `Tracking ID "${trackingId}" already exists.`,
+          existing: serializeExpected(existing),
+        });
+        return;
+      }
+
+      const memberCode = normalizeMemberCode(body.memberCode) ?? 'A';
+      const productImageUrl = sanitizeImageUrl(body.productImageUrl);
+      const expectedDate =
+        typeof body.expectedDate === 'string' && body.expectedDate.trim()
+          ? body.expectedDate.trim().slice(0, 48)
+          : null;
+      const note =
+        typeof body.note === 'string' && body.note.trim()
+          ? body.note.trim().slice(0, 240)
+          : null;
+      const providedOrderNo =
+        typeof body.orderNumber === 'string' && body.orderNumber.trim()
+          ? body.orderNumber.trim().slice(0, 64)
+          : null;
+
+      const created = await prisma.vineExpected.create({
+        data: {
+          memberCode,
+          orderNumber: providedOrderNo || generateManualOrderNumber(),
+          productTitle,
+          productImageUrl,
+          trackingId,
+          expectedDate,
+          recipient: note,
+          manualEntry: true,
+          status: 'EXPECTED',
+        },
+        select: VINE_EXPECTED_SELECT,
+      });
+
+      res.status(201).json({ ok: true, item: serializeExpected(created) });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'P2002') {
+        res.status(409).json({ error: 'Tracking ID or Order Number already exists.' });
+        return;
+      }
+      console.error('Vine manual-item error:', err);
+      res.status(500).json({ error: 'Failed to add manual parcel.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 1d. POST /api/vine-hub/manual-bulk (Admin JWT or Admin PIN)
+//     Line format: Product Name | TrackingID | Member(A/B/C) | ExpectedDate
+// ---------------------------------------------------------------------
+
+router.post(
+  '/manual-bulk',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const rawText =
+        typeof (req.body as { text?: unknown })?.text === 'string'
+          ? (req.body as { text: string }).text
+          : '';
+      const lines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 200);
+
+      if (lines.length === 0) {
+        res.status(400).json({ error: 'Paste at least one parcel line.' });
+        return;
+      }
+
+      let created = 0;
+      let skipped = 0;
+      const errors: string[] = [];
+      const createdItems: ReturnType<typeof serializeExpected>[] = [];
+
+      for (let i = 0; i < lines.length; i++) {
+        const lineNo = i + 1;
+        const line = lines[i];
+        const parts = (line.includes('|') ? line.split('|') : line.split('\t')).map(
+          (p) => p.trim(),
+        );
+        const productTitle = (parts[0] ?? '').slice(0, 300);
+        const trackingId = (parts[1] ?? '').toUpperCase().slice(0, 80);
+        const memberRaw = parts[2] ?? '';
+        const expectedDate = (parts[3] ?? '').slice(0, 48) || null;
+
+        if (!productTitle || !trackingId) {
+          errors.push(
+            `Line ${lineNo}: expected "Product Name | TrackingID | Member | ExpectedDate".`,
+          );
+          continue;
+        }
+
+        const existing = await prisma.vineExpected.findFirst({
+          where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existing) {
+          skipped += 1;
+          continue;
+        }
+
+        const memberCode = normalizeMemberCode(memberRaw) ?? 'A';
+        try {
+          const row = await prisma.vineExpected.create({
+            data: {
+              memberCode,
+              orderNumber: generateManualOrderNumber(),
+              productTitle,
+              trackingId,
+              expectedDate,
+              manualEntry: true,
+              status: 'EXPECTED',
+            },
+            select: VINE_EXPECTED_SELECT,
+          });
+          created += 1;
+          createdItems.push(serializeExpected(row));
+        } catch (err) {
+          const errCode = (err as { code?: string })?.code;
+          if (errCode === 'P2002') {
+            skipped += 1;
+          } else {
+            errors.push(`Line ${lineNo}: failed to save "${trackingId}".`);
+          }
+        }
+      }
+
+      res.json({ created, skipped, errors, items: createdItems });
+    } catch (err) {
+      console.error('Vine manual-bulk error:', err);
+      res.status(500).json({ error: 'Failed to process bulk import.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
 // 2. GET /api/vine-hub/expected (Receiver PIN)
 // ---------------------------------------------------------------------
 
@@ -1668,7 +1878,7 @@ const VINE_SCAN_SELECT = {
 router.post(
   '/scan-match',
   requireReceiverPin,
-  async (req: Request, res: Response): Promise<void> => {
+  async (req: VineRequest, res: Response): Promise<void> => {
     try {
       const body = (req.body ?? {}) as { code?: unknown; sessionId?: unknown };
       const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
@@ -1682,8 +1892,9 @@ router.post(
 
       sweepExpiredScanSessions();
 
+      const upperCode = rawCode.toUpperCase();
       const pin = getHeaderString(req, 'x-vine-receiver-pin');
-      const dedupeKey = `${pin}:${rawSessionId || 'nosess'}:${rawCode.toLowerCase()}`;
+      const dedupeKey = `${pin}:${rawSessionId || 'nosess'}:${upperCode}`;
       const cached = getScanCache(dedupeKey);
       if (cached !== undefined) {
         res.json(cached);
@@ -1706,10 +1917,14 @@ router.post(
       }
 
       const allItems = await prisma.vineExpected.findMany({
-        where: { status: { in: ['EXPECTED', 'RECEIVED'] } },
+        where: {
+          status: {
+            in: ['EXPECTED', 'RECEIVED', 'SENT', 'COMPLETED', 'HANDED_OVER'],
+          },
+        },
         select: VINE_SCAN_SELECT,
         orderBy: [{ createdAt: 'asc' }],
-        take: 250,
+        take: 300,
       });
 
       const tokensLower = Array.from(session.tokens);
@@ -1721,6 +1936,7 @@ router.post(
       const combinedNorm = session.rawCodes
         .map((c) => c.toLowerCase())
         .join(' | ');
+      const upperCompact = upperCode.replace(/\s+/g, '');
 
       const scored: Array<{
         item: (typeof allItems)[number];
@@ -1729,117 +1945,97 @@ router.post(
       }> = [];
 
       for (const item of allItems) {
-        const ordLower = item.orderNumber.toLowerCase();
-        const ordDigits = item.orderNumber.replace(/\D/g, '');
+        const trackUpper = (item.trackingId ?? '').trim().toUpperCase();
+        const trackCompact = trackUpper.replace(/\s+/g, '');
+        const trackLower = trackUpper.toLowerCase();
+        const ordLower = (item.orderNumber ?? '').toLowerCase();
+        const ordDigits = (item.orderNumber ?? '').replace(/\D/g, '');
         const last4 = ordDigits.slice(-4);
         const amwbLower = (item.amwb ?? '').trim().toLowerCase();
         const shipLower = (item.shipmentId ?? '').trim().toLowerCase();
-        const trackLower = (item.trackingId ?? '').trim().toLowerCase();
         const sellerRefs = extractStoredRefTokens(item);
         const recipientLower = (item.recipient ?? '').trim().toLowerCase();
         const pincodeHits = recipientLower.match(/\b[1-9]\d{5}\b/g) ?? [];
 
         let score = 0;
-        let matchedBy = 'ORDER_LAST4';
+        let matchedBy = 'TRACKING_TOKEN';
 
-        // Priority a: Exact Order Number
+        // Primary Priority a: Exact Tracking ID (case-insensitive)
         if (
-          orderNumbersLower.includes(ordLower) ||
-          combinedNorm.includes(ordLower) ||
-          (ordDigits.length >= 15 && combinedCompact.includes(ordDigits))
+          trackUpper &&
+          (upperCode === trackUpper ||
+            upperCompact === trackCompact ||
+            tokensLower.includes(trackLower))
         ) {
-          score = 100;
+          score = 120;
+          matchedBy = 'TRACKING_ID';
+        }
+
+        // Primary Priority b: Contains / ends-with Tracking ID or token match
+        if (
+          score < 105 &&
+          trackCompact.length >= 4 &&
+          (upperCompact.includes(trackCompact) ||
+            upperCompact.endsWith(trackCompact) ||
+            combinedCompact.includes(trackCompact) ||
+            tokensLower.some(
+              (tok) =>
+                tok.length >= 5 &&
+                (trackLower.includes(tok) || tok.includes(trackLower)),
+            ))
+        ) {
+          score = 105;
+          matchedBy = 'TRACKING_TOKEN';
+        }
+
+        // Legacy fallback c: Order Number / AMWB / Shipment ID / Seller Ref / Last4 / Pincode
+        if (
+          score === 0 &&
+          ordLower &&
+          !ordLower.startsWith('manual-') &&
+          (orderNumbersLower.includes(ordLower) ||
+            combinedNorm.includes(ordLower) ||
+            (ordDigits.length >= 15 && combinedCompact.includes(ordDigits)))
+        ) {
+          score = 90;
           matchedBy = 'ORDER';
         }
-
-        // Priority c: Exact/contains AMWB, Tracking ID, Shipment ID, packageId/sellerRef
         if (
-          score < 95 &&
-          trackLower &&
-          (tokensLower.includes(trackLower) || combinedNorm.includes(trackLower))
-        ) {
-          score = 95;
-          matchedBy = 'TRACKING';
-        }
-        if (
-          score < 94 &&
+          score === 0 &&
           amwbLower &&
           (tokensLower.includes(amwbLower) || combinedCompact.includes(amwbLower))
         ) {
-          score = 94;
+          score = 88;
           matchedBy = 'AMWB';
         }
         if (
-          score < 90 &&
+          score === 0 &&
           shipLower &&
           (tokensLower.includes(shipLower) || combinedNorm.includes(shipLower))
         ) {
-          score = 90;
+          score = 85;
           matchedBy = 'SHIPMENT';
         }
         if (
-          score < 88 &&
+          score === 0 &&
           sellerRefs.length > 0 &&
           sellerRefs.some(
             (ref) => tokensLower.includes(ref) || combinedNorm.includes(ref),
           )
         ) {
-          score = 88;
+          score = 82;
           matchedBy = 'SELLER_REF';
         }
-
-        // Priority d: Any token equals/contains stored IDs
-        if (score === 0) {
-          for (const tok of tokensLower) {
-            if (tok.length < 5) continue;
-            if (
-              trackLower &&
-              (trackLower.includes(tok) || tok.includes(trackLower))
-            ) {
-              score = 76;
-              matchedBy = 'TRACKING';
-              break;
-            }
-            if (
-              amwbLower &&
-              (amwbLower.includes(tok) || tok.includes(amwbLower))
-            ) {
-              score = 75;
-              matchedBy = 'AMWB';
-              break;
-            }
-            if (
-              shipLower &&
-              (shipLower.includes(tok) || tok.includes(shipLower))
-            ) {
-              score = 74;
-              matchedBy = 'SHIPMENT';
-              break;
-            }
-            if (
-              sellerRefs.length > 0 &&
-              sellerRefs.some((ref) => ref.includes(tok) || tok.includes(ref))
-            ) {
-              score = 72;
-              matchedBy = 'SELLER_REF';
-              break;
-            }
-            if (ordLower.includes(tok) || ordDigits.includes(tok)) {
-              score = 70;
-              matchedBy = 'ORDER';
-              break;
-            }
-          }
-        }
-
-        // Priority b: Order last 4 digits
-        if (score === 0 && last4.length === 4 && last4List.includes(last4)) {
+        if (
+          score === 0 &&
+          last4.length === 4 &&
+          !ordLower.startsWith('manual-') &&
+          last4List.includes(last4)
+        ) {
           score = 60;
           matchedBy = 'ORDER_LAST4';
         }
-
-        // Priority e: Recipient pincode/city + any token
-        if (score === 0 && recipientLower) {
+        if (score === 0 && recipientLower && pincodeHits.length > 0) {
           const pinMatched = pincodeHits.some((pinCode) =>
             tokensLower.includes(pinCode) || combinedCompact.includes(pinCode),
           );
@@ -1858,7 +2054,7 @@ router.post(
         }
 
         if (score > 0) {
-          // Prefer EXPECTED parcels over already RECEIVED ones on ties
+          // Prefer EXPECTED parcels over already-received ones on ties
           const adjusted = item.status === 'EXPECTED' ? score + 5 : score;
           scored.push({ item, score: adjusted, matchedBy });
         }
@@ -1870,49 +2066,118 @@ router.post(
         allItems.filter((i) => i.status === 'EXPECTED'),
       );
       const tokensCount = session.tokens.size;
-      let payload: Record<string, unknown>;
 
       if (scored.length > 0) {
         const bestScore = scored[0].score;
         const tiedBest = scored.filter((s) => s.score === bestScore);
-        if (tiedBest.length > 1) {
-          const topCandidates = sortByExpectedDateAsc(
-            tiedBest.map((s) => s.item),
-          ).slice(0, 5);
-          payload = {
+
+        if (tiedBest.length === 1) {
+          const best = tiedBest[0].item;
+          const matchedBy = scored[0].matchedBy;
+
+          // Already received / sent / completed -> report cleanly without modifying
+          if (best.status !== 'EXPECTED') {
+            res.json({
+              matched: true,
+              autoReceive: false,
+              alreadyReceived: true,
+              sessionId: session.id,
+              tokensCount,
+              matchedBy,
+              item: serializeExpected(best),
+              candidates: [],
+            });
+            return;
+          }
+
+          // Unique EXPECTED match -> AUTO-RECEIVE atomically with receiver attribution
+          const attr = resolveReceiverAttribution(req);
+          const now = new Date();
+          const receiveResult = await prisma.$transaction(async (tx) => {
+            const updatedCount = await tx.vineExpected.updateMany({
+              where: { id: best.id, status: 'EXPECTED' },
+              data: {
+                status: 'RECEIVED',
+                receivedAt: now,
+                receivedByReceiverId: attr.receiverId,
+                receivedByReceiverName: attr.receiverName,
+              },
+            });
+            const latest = await tx.vineExpected.findUnique({
+              where: { id: best.id },
+              select: VINE_EXPECTED_SELECT,
+            });
+            if (!latest) return { row: null, didReceive: false };
+            if (updatedCount.count > 0) {
+              await tx.vineReceivedLog.create({
+                data: {
+                  expectedId: latest.id,
+                  orderNumber: latest.orderNumber,
+                  memberCode: latest.memberCode,
+                  productTitle: latest.productTitle,
+                  productImageUrl: latest.productImageUrl,
+                  receivedBy: attr.receiverName,
+                  receiverId: attr.receiverId,
+                  receiverName: attr.receiverName,
+                  receivedAt: now,
+                  isUnknown: false,
+                  scanCode: rawCode.slice(0, 200),
+                  notes: latest.trackingId
+                    ? `Auto-received via scan (${latest.trackingId})`
+                    : 'Auto-received via scan',
+                },
+              });
+              return { row: latest, didReceive: true };
+            }
+            return { row: latest, didReceive: false };
+          });
+
+          const row = receiveResult.row ?? best;
+          res.json({
             matched: true,
+            autoReceive: receiveResult.didReceive,
+            alreadyReceived: !receiveResult.didReceive,
             sessionId: session.id,
             tokensCount,
-            matchedBy: scored[0].matchedBy,
-            item: serializeExpected(topCandidates[0]),
-            candidates: topCandidates.map(serializeExpected),
-          };
-        } else {
-          payload = {
-            matched: true,
-            sessionId: session.id,
-            tokensCount,
-            matchedBy: scored[0].matchedBy,
-            item: serializeExpected(scored[0].item),
+            matchedBy,
+            item: serializeExpected(row),
             candidates: [],
-          };
+          });
+          return;
         }
-      } else {
-        payload = {
-          matched: false,
+
+        // Multiple tied matches -> let receiver pick (do not auto-receive wrong parcel)
+        const topCandidates = sortByExpectedDateAsc(
+          tiedBest.map((s) => s.item),
+        ).slice(0, 5);
+        const tiedPayload = {
+          matched: true,
+          autoReceive: false,
+          alreadyReceived: false,
           sessionId: session.id,
           tokensCount,
-          matchedBy: null,
-          candidates: pendingExpected.slice(0, 10).map(serializeExpected),
-          singleCandidate:
-            pendingExpected.length === 1
-              ? serializeExpected(pendingExpected[0])
-              : null,
+          matchedBy: scored[0].matchedBy,
+          item: serializeExpected(topCandidates[0]),
+          candidates: topCandidates.map(serializeExpected),
         };
+        setScanCache(dedupeKey, tiedPayload);
+        res.json(tiedPayload);
+        return;
       }
 
-      setScanCache(dedupeKey, payload);
-      res.json(payload);
+      const missPayload = {
+        matched: false,
+        sessionId: session.id,
+        tokensCount,
+        matchedBy: null,
+        candidates: pendingExpected.slice(0, 10).map(serializeExpected),
+        singleCandidate:
+          pendingExpected.length === 1
+            ? serializeExpected(pendingExpected[0])
+            : null,
+      };
+      setScanCache(dedupeKey, missPayload);
+      res.json(missPayload);
     } catch (err) {
       console.error('Vine scan-match error:', err);
       res.status(500).json({ error: 'Failed to match scanned label.' });
@@ -2396,6 +2661,7 @@ router.get(
           { orderNumber: { contains: q, mode: 'insensitive' } },
           { productTitle: { contains: q, mode: 'insensitive' } },
 
+
           { amwb: { contains: q, mode: 'insensitive' } },
           { trackingId: { contains: q, mode: 'insensitive' } },
           { shipmentId: { contains: q, mode: 'insensitive' } },
@@ -2486,7 +2752,9 @@ router.get(
         hasMore: skip + items.length < total,
         publishedProductIds,
         counters: {
+          pending: inDelivery,
           inDelivery,
+          received: receivedAtHub,
           receivedAtHub,
           sentPendingApproval,
           completed,
@@ -2526,20 +2794,19 @@ router.post(
       const body = (req.body ?? {}) as {
         memberCode?: string;
         orderNumber?: string;
+        trackingId?: string;
         productTitle?: string;
         amwb?: string;
         markReceived?: boolean;
       };
 
       const memberCode = normalizeMemberCode(body.memberCode);
-      const orderNumber = (body.orderNumber ?? '').trim();
+      const rawTrackingId = (body.trackingId ?? '').trim().toUpperCase();
+      const orderNumber =
+        (body.orderNumber ?? '').trim() || generateManualOrderNumber();
       const productTitle = (body.productTitle ?? '').trim();
       if (!memberCode) {
         res.status(400).json({ error: 'Select Member A, B, or C.' });
-        return;
-      }
-      if (!orderNumber) {
-        res.status(400).json({ error: 'Order Number is required.' });
         return;
       }
       if (!productTitle) {
@@ -2556,6 +2823,22 @@ router.post(
         return;
       }
 
+      const trackingId =
+        rawTrackingId || (log.scanCode ? log.scanCode.trim().toUpperCase().slice(0, 80) : null);
+
+      if (trackingId) {
+        const dup = await prisma.vineExpected.findFirst({
+          where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (dup) {
+          res.status(409).json({
+            error: `Tracking ID "${trackingId}" already exists.`,
+          });
+          return;
+        }
+      }
+
       const status = body.markReceived ? 'RECEIVED' : 'EXPECTED';
       const now = new Date();
       const saved = await prisma.$transaction(async (tx) => {
@@ -2564,14 +2847,17 @@ router.post(
           update: {
             memberCode,
             productTitle,
+            trackingId: trackingId || undefined,
             amwb: (body.amwb ?? '').trim() || undefined,
           },
           create: {
             memberCode,
             orderNumber,
             productTitle,
-            amwb: (body.amwb ?? '').trim() || log.scanCode || null,
+            trackingId,
+            amwb: (body.amwb ?? '').trim() || null,
             qrPayload: log.scanCode,
+            manualEntry: true,
             status,
             receivedAt: status === 'RECEIVED' ? now : null,
           },

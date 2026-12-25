@@ -2167,7 +2167,7 @@ export function DashboardPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {[
                     {
-                      label: 'In Delivery',
+                      label: 'Pending',
                       value: vineSummaryQuery.data?.counters.inDelivery ?? 0,
                       tab: 'EXPECTED',
                       tone: 'info' as const,

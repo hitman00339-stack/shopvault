@@ -30,7 +30,8 @@ import {
 } from '../../components/ui';
 import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
-import { playBeep, unlockAudio } from '../../lib/vineBeep';
+import { playAlreadyBeep, playBeep, unlockAudio } from '../../lib/vineBeep';
+import type { VineScanFeedback } from '../../components/vine/VineScannerModal';
 import {
   clearVineReceiverIdentity,
   fetchVineExpected,
@@ -59,7 +60,7 @@ const STATUS_TABS: Array<{
   id: Extract<VineStatus, 'EXPECTED' | 'RECEIVED' | 'SENT'>;
   label: string;
 }> = [
-  { id: 'EXPECTED', label: 'To Receive' },
+  { id: 'EXPECTED', label: 'Pending' },
   { id: 'RECEIVED', label: 'Received' },
   { id: 'SENT', label: 'Sent' },
 ];
@@ -75,6 +76,10 @@ const PAGE_LIMIT = 50;
 
 function formatMatchedByLabel(code: string | null): string {
   switch (code) {
+    case 'TRACKING_ID':
+      return 'TRACKING_ID';
+    case 'TRACKING_TOKEN':
+      return 'TRACKING_TOKEN';
     case 'ORDER':
     case 'ORDER_NO':
       return 'ORDER';
@@ -82,7 +87,6 @@ function formatMatchedByLabel(code: string | null): string {
     case 'LAST4':
       return 'ORDER_LAST4';
     case 'TRACKING':
-    case 'TRACKING_ID':
       return 'TRACKING';
     case 'AMWB':
       return 'AMWB';
@@ -118,7 +122,7 @@ function getStatusBadge(status: VineStatus): { cls: string; label: string } {
     case 'HANDED_OVER':
       return { cls: 'sv-chip sv-chip--success', label: 'Completed' };
     default:
-      return { cls: 'sv-chip sv-chip--warning', label: 'Expected' };
+      return { cls: 'sv-chip sv-chip--danger', label: 'Pending' };
   }
 }
 
@@ -204,6 +208,19 @@ function useFinePointer(): boolean {
   return fine;
 }
 
+function renderTrackingIdBoldLast6(trackingId: string) {
+  const clean = trackingId.trim().toUpperCase();
+  if (clean.length <= 6) {
+    return <strong className="font-bold text-ink">{clean}</strong>;
+  }
+  return (
+    <>
+      {clean.slice(0, clean.length - 6)}
+      <strong className="font-bold text-ink">{clean.slice(-6)}</strong>
+    </>
+  );
+}
+
 function ParcelImage({
   src,
   alt,
@@ -216,7 +233,25 @@ function ParcelImage({
   roundedClass?: string;
 }) {
   const [loaded, setLoaded] = useState(false);
-  const resolved = src || DEFAULT_PRODUCT_IMAGE;
+  const [errored, setErrored] = useState(false);
+  const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
+
+  if (!src || errored) {
+    return (
+      <div
+        className={`relative w-full ${aspectClass} ${roundedClass} overflow-hidden flex items-center justify-center border border-line`}
+        style={{ backgroundColor: 'var(--info-soft)' }}
+        aria-label={alt}
+      >
+        <span
+          className="text-4xl font-bold select-none"
+          style={{ color: 'var(--ink-secondary)' }}
+        >
+          {initial}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -230,17 +265,14 @@ function ParcelImage({
         />
       )}
       <img
-        src={resolved}
+        src={src}
         alt={alt}
         loading="lazy"
         decoding="async"
         onLoad={() => setLoaded(true)}
-        onError={(e) => {
+        onError={() => {
           setLoaded(true);
-          const img = e.currentTarget;
-          if (img.src !== DEFAULT_PRODUCT_IMAGE) {
-            img.src = DEFAULT_PRODUCT_IMAGE;
-          }
+          setErrored(true);
         }}
         className={`w-full h-full object-cover transition-opacity duration-200 ${
           loaded ? 'opacity-100' : 'opacity-0'
@@ -281,6 +313,9 @@ export function VineReceiverPage() {
   const [scanSessionId, setScanSessionId] = useState<string | null>(null);
   const [readCount, setReadCount] = useState(0);
   const [isMatching, setIsMatching] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<VineScanFeedback>({
+    state: 'scanning',
+  });
   const [matchedItem, setMatchedItem] = useState<VineExpectedItem | null>(null);
   const [matchedBy, setMatchedBy] = useState<string | null>(null);
   const [lastScanCode, setLastScanCode] = useState('');
@@ -296,7 +331,7 @@ export function VineReceiverPage() {
   const [fallbackSearch, setFallbackSearch] = useState('');
 
   const scanSessionIdRef = useRef<string | null>(null);
-  const pendingCodesRef = useRef<Set<string>>(new Set());
+  const pendingCodesRef = useRef<Map<string, number>>(new Map());
   const sessionRawCodesRef = useRef<string[]>([]);
   const codeQueueRef = useRef<string[]>([]);
   const debounceTimerRef = useRef<number | null>(null);
@@ -539,16 +574,9 @@ export function VineReceiverPage() {
     setFallbackCandidates([]);
     setFallbackSingleCandidate(null);
     setConfirmTapId(null);
+    setScanFeedback({ state: 'scanning', hasMiss: false });
     scanActiveRef.current = true;
     setScannerOpen(true);
-
-    // 15s timeout -> gracefully stop camera and open candidate fallback sheet
-    scanTimerRef.current = window.setTimeout(() => {
-      if (!scanActiveRef.current) return;
-      scanActiveRef.current = false;
-      setScannerOpen(false);
-      setFallbackOpen(true);
-    }, 15_000);
   }, [resetScanSessionState]);
 
   const handleReceive = async (item: VineExpectedItem, scanCode?: string) => {
@@ -692,7 +720,67 @@ export function VineReceiverPage() {
           ? res.candidates
           : [];
 
+        if (res.matched && res.autoReceive && res.item) {
+          // Backend auto-received! Turn status bar GREEN, beep/vibrate, auto-close after ~700ms
+          clearScanTimers();
+          scanActiveRef.current = false;
+          codeQueueRef.current = [];
+          const receivedItem = res.item;
+          setReceivedIdsOptimistic((prev) => {
+            const next = new Set(prev);
+            next.add(receivedItem.id);
+            return next;
+          });
+          setScanFeedback({
+            state: 'matched',
+            title: receivedItem.productTitle,
+          });
+          void playBeep();
+          void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
+
+          scanTimerRef.current = window.setTimeout(() => {
+            setScannerOpen(false);
+            setScanFeedback({ state: 'scanning' });
+            resetScanSessionState(true);
+            showToast(
+              `Received by ${receivedItem.receivedByReceiverName || receiverName} · ${formatTimeOnly(receivedItem.receivedAt)}`,
+              'success',
+            );
+          }, 700);
+          return;
+        }
+
+        if (res.matched && res.alreadyReceived && res.item) {
+          // Already received earlier -> BLUE/GREY status bar, soft 520Hz beep, auto-close after ~800ms
+          clearScanTimers();
+          scanActiveRef.current = false;
+          codeQueueRef.current = [];
+          const existingItem = res.item;
+          setScanFeedback({
+            state: 'already',
+            title: existingItem.productTitle,
+            detail: existingItem.receivedAt
+              ? formatDateTime(existingItem.receivedAt)
+              : undefined,
+          });
+          void playAlreadyBeep();
+
+          scanTimerRef.current = window.setTimeout(() => {
+            setScannerOpen(false);
+            setScanFeedback({ state: 'scanning' });
+            resetScanSessionState(true);
+            showToast(
+              existingItem.receivedAt
+                ? `Already received on ${formatDateTime(existingItem.receivedAt)}`
+                : 'Parcel was already received',
+              'success',
+            );
+          }, 800);
+          return;
+        }
+
         if (res.matched && (res.item || matchedCandidates.length > 0)) {
+          // Legacy tied match fallback -> close camera & open disambiguation/confirm sheet
           clearScanTimers();
           scanActiveRef.current = false;
           codeQueueRef.current = [];
@@ -700,7 +788,7 @@ export function VineReceiverPage() {
           setLastScanCode(
             sessionRawCodesRef.current.join(' | ').slice(0, 200) || code,
           );
-          setMatchedBy(res.matchedBy ?? 'TOKEN');
+          setMatchedBy(res.matchedBy ?? 'TRACKING_TOKEN');
           void playBeep();
 
           if (matchedCandidates.length > 1) {
@@ -711,7 +799,10 @@ export function VineReceiverPage() {
           return;
         }
 
-        // Silent miss during continuous scanning — keep latest fallback candidates only
+        // Silent miss -> stay RED, show quiet hint under status bar
+        setScanFeedback((prev) =>
+          prev.state === 'scanning' ? { ...prev, hasMiss: true } : prev,
+        );
         if (Array.isArray(res.candidates)) {
           setFallbackCandidates(res.candidates);
         }
@@ -729,7 +820,7 @@ export function VineReceiverPage() {
         setIsMatching(false);
       }
     },
-    [pin, clearScanTimers],
+    [pin, clearScanTimers, queryClient, receiverName, resetScanSessionState, showToast],
   );
 
   const flushCodeQueue = useCallback(async () => {
@@ -750,8 +841,11 @@ export function VineReceiverPage() {
     (code: string) => {
       if (!pin || !scanActiveRef.current) return;
       const key = code.trim().toLowerCase();
-      if (!key || pendingCodesRef.current.has(key)) return;
-      pendingCodesRef.current.add(key);
+      if (!key) return;
+      const now = Date.now();
+      const prevTs = pendingCodesRef.current.get(key);
+      if (prevTs !== undefined && now - prevTs < 3000) return;
+      pendingCodesRef.current.set(key, now);
       sessionRawCodesRef.current.push(code.trim());
       readCountRef.current += 1;
       setReadCount(readCountRef.current);
@@ -975,11 +1069,11 @@ export function VineReceiverPage() {
             <span
               className="sv-chip shrink-0 tabular-nums"
               style={{
-                backgroundColor: 'var(--accent-soft)',
-                color: 'var(--ink-on-accent-soft)',
+                backgroundColor: 'var(--danger-soft)',
+                color: 'var(--danger)',
               }}
             >
-              To Receive {counters.toReceive}
+              Pending {counters.toReceive}
             </span>
             <span
               className="sv-chip shrink-0 tabular-nums"
@@ -1051,11 +1145,11 @@ export function VineReceiverPage() {
             leftIcon={<QrCode className="w-6 h-6" aria-hidden="true" />}
             className="min-h-14"
           >
-            Scan Label QR / Barcode
+            Scan Barcode
           </Button>
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <p className="sv-micro text-ink-secondary m-0 leading-snug flex-1 min-w-0">
-              Hold over the label — reads all codes automatically. Do NOT open the box.
+              RED while scanning · GREEN on match (auto-saves parcel &amp; time).
             </p>
             <button
               type="button"
@@ -1081,7 +1175,7 @@ export function VineReceiverPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onClear={() => setSearch('')}
-              placeholder="Search order last4 / AMWB / product / pincode"
+              placeholder="Search tracking last6 / product / member"
               aria-label="Search parcels"
               leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
             />
@@ -1190,7 +1284,17 @@ export function VineReceiverPage() {
                     }}
                     className="flex min-w-0"
                   >
-                    <Card className="p-0 overflow-hidden flex flex-col w-full min-w-0">
+                    <Card
+                      className="p-0 overflow-hidden flex flex-col w-full min-w-0"
+                      style={{
+                        borderLeft:
+                          item.status === 'EXPECTED'
+                            ? '4px solid var(--danger)'
+                            : item.status === 'RECEIVED'
+                              ? '4px solid var(--success)'
+                              : undefined,
+                      }}
+                    >
                       {/* Large product image with floating Member & Status badges */}
                       <div className="relative p-2 pb-0">
                         <ParcelImage
@@ -1224,7 +1328,12 @@ export function VineReceiverPage() {
                         </h2>
 
                         <div className="flex flex-col gap-1 text-ink-secondary min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {item.trackingId ? (
+                            <span className="sv-label text-ink-secondary tabular-nums break-all">
+                              Tracking:{' '}
+                              {renderTrackingIdBoldLast6(item.trackingId)}
+                            </span>
+                          ) : (
                             <span className="sv-micro tabular-nums break-all">
                               Order{' '}
                               {renderOrderNumberParts(
@@ -1232,18 +1341,19 @@ export function VineReceiverPage() {
                                 item.last4,
                               )}
                             </span>
+                          )}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             {item.expectedDate && activeTab === 'EXPECTED' && (
                               <span className="sv-micro text-ink-tertiary">
-                                · {item.expectedDate}
+                                Expected: {item.expectedDate}
+                              </span>
+                            )}
+                            {item.amwb && (
+                              <span className="sv-micro tabular-nums">
+                                AMWB {item.amwb}
                               </span>
                             )}
                           </div>
-
-                          {item.amwb && (
-                            <span className="sv-micro tabular-nums">
-                              AMWB {item.amwb}
-                            </span>
-                          )}
 
                           {compactShipTo && (
                             <span
@@ -1255,8 +1365,8 @@ export function VineReceiverPage() {
                           )}
 
                           {item.receivedAt && activeTab !== 'EXPECTED' && (
-                            <span className="sv-micro text-success tabular-nums">
-                              Received
+                            <span className="sv-chip sv-chip--success self-start tabular-nums">
+                              Received ✓
                               {item.receivedByReceiverName
                                 ? ` by ${item.receivedByReceiverName}`
                                 : ''}{' '}
@@ -1336,7 +1446,7 @@ export function VineReceiverPage() {
                                   }}
                                   className="min-h-13"
                                 >
-                                  Received ✓
+                                  Mark Received
                                 </Button>
                               )}
                             </>
@@ -1550,6 +1660,7 @@ export function VineReceiverPage() {
             open={scannerOpen}
             continuousMode
             readCount={readCount}
+            scanFeedback={scanFeedback}
             onClose={handleScannerClose}
             onCodeDetected={handleCodeDetected}
             onPickManually={handlePickManuallyOpen}

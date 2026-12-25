@@ -24,6 +24,8 @@ export interface VineExpectedItem {
   memberCode: VineMemberCode | string;
   orderNumber: string;
   last4: string;
+  trackingLast6?: string;
+  manualEntry?: boolean;
   productTitle: string;
   productImageUrl: string | null;
   expectedDate: string | null;
@@ -89,7 +91,9 @@ export interface VineAdminListResponse {
   hasMore: boolean;
   publishedProductIds?: string[];
   counters: {
+    pending?: number;
     inDelivery: number;
+    received?: number;
     receivedAtHub: number;
     sentPendingApproval: number;
     completed: number;
@@ -276,6 +280,8 @@ export function fetchVineReceivedToday(
 
 export interface VineScanMatchResponse {
   matched: boolean;
+  autoReceive?: boolean;
+  alreadyReceived?: boolean;
   sessionId?: string;
   tokensCount?: number;
   matchedBy?: string | null;
@@ -555,12 +561,56 @@ export function deleteVineLog(
   });
 }
 
+export function createManualVineItem(
+  adminAuth: VineAdminAuth,
+  payload: {
+    productTitle: string;
+    trackingId: string;
+    memberCode?: VineMemberCode;
+    productImageUrl?: string | null;
+    expectedDate?: string | null;
+    note?: string | null;
+    orderNumber?: string | null;
+  },
+): Promise<{ ok: boolean; item: VineExpectedItem }> {
+  return vineFetch<{ ok: boolean; item: VineExpectedItem }>(
+    '/api/vine-hub/manual-item',
+    {
+      method: 'POST',
+      ...resolveAdminFetchAuth(adminAuth),
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function createBulkManualVineItems(
+  adminAuth: VineAdminAuth,
+  text: string,
+): Promise<{
+  created: number;
+  skipped: number;
+  errors: string[];
+  items: VineExpectedItem[];
+}> {
+  return vineFetch<{
+    created: number;
+    skipped: number;
+    errors: string[];
+    items: VineExpectedItem[];
+  }>('/api/vine-hub/manual-bulk', {
+    method: 'POST',
+    ...resolveAdminFetchAuth(adminAuth),
+    body: JSON.stringify({ text }),
+  });
+}
+
 export function assignVineUnknownLog(
   adminAuth: VineAdminAuth,
   logId: string,
   payload: {
     memberCode: VineMemberCode;
-    orderNumber: string;
+    trackingId?: string;
+    orderNumber?: string;
     productTitle: string;
     amwb?: string;
     markReceived?: boolean;

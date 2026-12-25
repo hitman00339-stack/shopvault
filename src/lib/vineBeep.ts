@@ -54,11 +54,12 @@ export function triggerHaptic(durationMs = 40): void {
   }
 }
 
-/**
- * Plays a short 880Hz confirmation beep (0.12s, gain 0.15 with exponential ramp)
- * on the shared AudioContext, always falling back gracefully to vibration.
- */
-export async function playBeep(): Promise<void> {
+async function playTone(
+  frequencyHz: number,
+  durationSec: number,
+  gainPeak: number,
+  vibrateMs: number,
+): Promise<void> {
   let played = false;
   try {
     const ctx = getOrCreateAudioContext();
@@ -71,13 +72,13 @@ export async function playBeep(): Promise<void> {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(880, now);
-        gain.gain.setValueAtTime(0.15, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        osc.frequency.setValueAtTime(frequencyHz, now);
+        gain.gain.setValueAtTime(gainPeak, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.start(now);
-        osc.stop(now + 0.125);
+        osc.stop(now + durationSec + 0.01);
         played = true;
       }
     }
@@ -85,6 +86,19 @@ export async function playBeep(): Promise<void> {
     played = false;
   }
 
-  // Tactile confirmation (and guaranteed fallback if audio fails/is unsupported)
-  triggerHaptic(played ? 40 : 60);
+  triggerHaptic(played ? vibrateMs : Math.max(vibrateMs, 50));
+}
+
+/**
+ * Success confirmation beep: 880Hz, 0.12s, vibrate 50ms.
+ */
+export async function playBeep(): Promise<void> {
+  await playTone(880, 0.12, 0.15, 50);
+}
+
+/**
+ * Softer "already received" beep: 520Hz, 0.08s, vibrate 20ms.
+ */
+export async function playAlreadyBeep(): Promise<void> {
+  await playTone(520, 0.08, 0.1, 20);
 }
