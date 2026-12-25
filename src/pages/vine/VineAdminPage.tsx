@@ -49,6 +49,7 @@ import {
   deleteVineLog,
   disableVineReceiver,
   fetchVineAdminList,
+  fetchVineByPerson,
   fetchVineReceivers,
   loadVinePin,
   markVineParcelSent,
@@ -62,7 +63,6 @@ import {
   VineApiError,
   type VineAdminAuth,
   type VineExpectedItem,
-  type VineMemberCode,
   type VineReceiverProfile,
   type VineStatus,
   type VineUnknownLog,
@@ -75,6 +75,7 @@ type AdminTab =
   | 'SENT'
   | 'COMPLETED'
   | 'UNKNOWN'
+  | 'BY_PERSON'
   | 'RECEIVERS';
 
 const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
@@ -84,6 +85,7 @@ const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'SENT', label: 'Sent (Pending Approval)' },
   { id: 'COMPLETED', label: 'Completed' },
   { id: 'UNKNOWN', label: 'Unknown' },
+  { id: 'BY_PERSON', label: 'By Person' },
   { id: 'RECEIVERS', label: 'Receivers' },
 ];
 
@@ -128,13 +130,6 @@ function AdminParcelThumb({ src, alt }: { src: string | null; alt: string }) {
   );
 }
 
-const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
-  { id: 'ALL', label: 'All' },
-  { id: 'A', label: 'Member A' },
-  { id: 'B', label: 'Member B' },
-  { id: 'C', label: 'Member C' },
-];
-
 const PAGE_LIMIT = 50;
 
 function formatDateTime(iso: string | null): string {
@@ -151,9 +146,7 @@ function formatDateTime(iso: string | null): string {
 }
 
 function formatHandover(item: VineExpectedItem): string {
-  const base =
-    item.sentToName ||
-    (item.sentToMemberCode ? `Member ${item.sentToMemberCode}` : '—');
+  const base = item.sentToName || item.assignedToName || 'Gone';
   return item.sentToPhone ? `${base} (${item.sentToPhone})` : base;
 }
 
@@ -170,6 +163,7 @@ function parseInitialTab(raw: string | null): AdminTab {
     upper === 'SENT' ||
     upper === 'COMPLETED' ||
     upper === 'UNKNOWN' ||
+    upper === 'BY_PERSON' ||
     upper === 'RECEIVERS'
   ) {
     return upper;
@@ -191,7 +185,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const [activeTab, setActiveTab] = useState<AdminTab>(() =>
     parseInitialTab(searchParams.get('tab')),
   );
-  const [memberFilter, setMemberFilter] = useState<'ALL' | VineMemberCode>('ALL');
+  const [assignedFilter, setAssignedFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -246,7 +240,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
 
   // Assign unknown log modal
   const [assignTarget, setAssignTarget] = useState<VineUnknownLog | null>(null);
-  const [assignMember, setAssignMember] = useState<VineMemberCode>('A');
+  const [assignPersonName, setAssignPersonName] = useState('');
   const [assignTrackingId, setAssignTrackingId] = useState('');
   const [assignOrderNo, setAssignOrderNo] = useState('');
   const [assignTitle, setAssignTitle] = useState('');
@@ -257,7 +251,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   // Manual single + bulk parcel entry state
   const [manualTitle, setManualTitle] = useState('');
   const [manualTrackingId, setManualTrackingId] = useState('');
-  const [manualMember, setManualMember] = useState<VineMemberCode>('A');
+  const [manualAssignedTo, setManualAssignedTo] = useState('');
   const [manualImageUrl, setManualImageUrl] = useState('');
   const [manualExpectedDate, setManualExpectedDate] = useState('');
   const [manualNote, setManualNote] = useState('');
@@ -329,16 +323,19 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   };
 
   const queryStatus: VineStatus | 'ALL' =
-    activeTab === 'ADD' || activeTab === 'UNKNOWN' || activeTab === 'RECEIVERS'
+    activeTab === 'ADD' ||
+    activeTab === 'UNKNOWN' ||
+    activeTab === 'BY_PERSON' ||
+    activeTab === 'RECEIVERS'
       ? 'ALL'
       : activeTab;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['vine', 'admin', 'list', authKey, queryStatus, memberFilter, debouncedSearch],
+    queryKey: ['vine', 'admin', 'list', authKey, queryStatus, assignedFilter, debouncedSearch],
     queryFn: () =>
       fetchVineAdminList(adminAuth!, {
         status: queryStatus,
-        member: memberFilter,
+        assignedToName: assignedFilter === 'ALL' ? undefined : assignedFilter,
         q: debouncedSearch,
         limit: PAGE_LIMIT,
         skip: 0,
@@ -357,10 +354,28 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   } = useQuery({
     queryKey: ['vine', 'admin', 'receivers', authKey],
     queryFn: () => fetchVineReceivers(adminAuth!),
-    enabled: Boolean(adminAuth) && activeTab === 'RECEIVERS',
+    enabled: Boolean(adminAuth) && (activeTab === 'RECEIVERS' || activeTab === 'ADD'),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
+
+  const { data: byPersonData, isLoading: byPersonLoading } = useQuery({
+    queryKey: ['vine', 'admin', 'by-person', authKey],
+    queryFn: () => fetchVineByPerson(adminAuth!),
+    enabled: Boolean(adminAuth) && activeTab === 'BY_PERSON',
+    staleTime: 60_000,
+  });
+
+  const assignedNameOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const n of data?.assignedNames ?? []) {
+      if (n.trim()) names.add(n.trim());
+    }
+    for (const r of receiversData?.receivers ?? []) {
+      if (r.name?.trim()) names.add(r.name.trim());
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [data?.assignedNames, receiversData?.receivers]);
 
   useEffect(() => {
     if (
@@ -409,7 +424,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       const nextSkip = skipCount + PAGE_LIMIT;
       const res = await fetchVineAdminList(adminAuth, {
         status: queryStatus,
-        member: memberFilter,
+        assignedToName: assignedFilter === 'ALL' ? undefined : assignedFilter,
         q: debouncedSearch,
         limit: PAGE_LIMIT,
         skip: nextSkip,
@@ -434,10 +449,11 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         status:
           activeTab === 'ADD' ||
           activeTab === 'UNKNOWN' ||
+          activeTab === 'BY_PERSON' ||
           activeTab === 'RECEIVERS'
             ? 'ALL'
             : activeTab,
-        member: memberFilter,
+        assignedToName: assignedFilter === 'ALL' ? undefined : assignedFilter,
         q: debouncedSearch,
         limit: 200,
         skip: 0,
@@ -446,7 +462,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       const tabLabel =
         STATUS_TABS.find((t) => t.id === activeTab)?.label ?? 'All';
       await exportVineHubPdf(pdfTarget.items, {
-        filterLabel: `${tabLabel} · ${memberFilter === 'ALL' ? 'All Members' : `Member ${memberFilter}`}`,
+        filterLabel: `${tabLabel} · ${assignedFilter === 'ALL' ? 'All People' : assignedFilter}`,
       });
       showToast(`PDF downloaded (${pdfTarget.items.length} item(s)).`, 'success');
     } catch (err) {
@@ -497,17 +513,12 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     if (!adminAuth || busyId === item.id) return;
     setBusyId(item.id);
     try {
-      const memberCode =
-        item.memberCode === 'A' || item.memberCode === 'B' || item.memberCode === 'C'
-          ? item.memberCode
-          : '';
       await markVineParcelSent(
         adminAuth,
         item.id,
         {
           sentBy: authUser?.name || 'Admin',
-          sentToMemberCode: memberCode,
-          sentToName: `Member ${item.memberCode}`,
+          sentToName: item.assignedToName || 'Gone',
         },
         'admin',
       );
@@ -533,7 +544,10 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     setBusyId(item.id);
     try {
       await approveVineSent(adminAuth, item.id, authUser?.name || 'Admin');
-      showToast(`Handover approved ✓ (Member ${item.memberCode}).`, 'success');
+      showToast(
+        `Handover approved ✓${item.assignedToName ? ` (${item.assignedToName})` : ''}.`,
+        'success',
+      );
       invalidateVineCaches();
     } catch (err) {
       showToast(
@@ -643,8 +657,8 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const handleManualAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminAuth || manualSaving) return;
-    if (!manualTitle.trim() || !manualTrackingId.trim()) {
-      showToast('Product Name and Tracking ID are required.', 'danger');
+    if (!manualTitle.trim() || !manualTrackingId.trim() || !manualAssignedTo.trim()) {
+      showToast('Product Name, Tracking ID, and Assigned To are required.', 'danger');
       return;
     }
     setManualSaving(true);
@@ -652,7 +666,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       await createManualVineItem(adminAuth, {
         productTitle: manualTitle.trim(),
         trackingId: manualTrackingId.trim(),
-        memberCode: manualMember,
+        assignedToName: manualAssignedTo.trim(),
         productImageUrl: manualImageUrl.trim() || null,
         expectedDate: manualExpectedDate.trim() || null,
         note: manualNote.trim() || null,
@@ -662,7 +676,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       setManualImageUrl('');
       setManualExpectedDate('');
       setManualNote('');
-      showToast('Parcel added to Pending list ✓', 'success');
+      showToast(`Parcel added & assigned to ${manualAssignedTo.trim()} ✓`, 'success');
       invalidateVineCaches();
     } catch (err) {
       showToast(
@@ -718,7 +732,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     setAssigning(true);
     try {
       await assignVineUnknownLog(adminAuth, assignTarget.id, {
-        memberCode: assignMember,
+        assignedToName: assignPersonName.trim() || undefined,
         trackingId: assignTrackingId.trim() || undefined,
         orderNumber: assignOrderNo.trim() || undefined,
         productTitle: assignTitle.trim(),
@@ -726,6 +740,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         markReceived: assignMarkReceived,
       });
       setAssignTarget(null);
+      setAssignPersonName('');
       setAssignTrackingId('');
       setAssignOrderNo('');
       setAssignTitle('');
@@ -880,7 +895,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
             <div className="flex flex-wrap items-center gap-2">
               <Package className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
               <h1 className="sv-h1 text-ink m-0">Vine Hub</h1>
-              <Chip tone="info">Members A / B / C</Chip>
+              <Chip tone="info">Assigned-Person Flow</Chip>
             </div>
             <p className="sv-label text-ink-secondary m-0">
               Manually add expected parcels + Tracking IDs, approve handovers, manage receiver PINs &amp; track deliveries.
@@ -1013,21 +1028,24 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                   required
                 />
                 <div className="flex flex-col gap-1.5">
-                  <span className="sv-label text-ink">Member</span>
-                  <div className="flex flex-wrap gap-2">
-                    {(['A', 'B', 'C'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setManualMember(m)}
-                        className={`sv-chip min-h-11 px-4 cursor-pointer ${
-                          manualMember === m ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
-                        }`.trim()}
-                      >
-                        Member {m}
-                      </button>
+                  <label htmlFor="vine-assigned-to-input" className="sv-label text-ink">
+                    Assigned To *
+                  </label>
+                  <input
+                    id="vine-assigned-to-input"
+                    type="text"
+                    list="vine-assigned-names"
+                    value={manualAssignedTo}
+                    onChange={(e) => setManualAssignedTo(e.target.value)}
+                    placeholder="e.g. Sudhanshu, Kaleen, Nirmal"
+                    required
+                    className="sv-input w-full"
+                  />
+                  <datalist id="vine-assigned-names">
+                    {assignedNameOptions.map((name) => (
+                      <option key={name} value={name} />
                     ))}
-                  </div>
+                  </datalist>
                 </div>
 
                 <div className="flex flex-col gap-1.5">
@@ -1117,14 +1135,14 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                 <h2 className="sv-h2 text-ink m-0">Bulk Paste Parcels</h2>
               </div>
               <p className="sv-label text-ink-secondary m-0">
-                One per line: <code>Product Name | Tracking ID | Member (A/B/C) | Expected Date (optional)</code>. Tab-separated sheets also work.
+                One per line: <code>Product Name | Tracking ID | AssignedToName | Expected Date (optional)</code>. Tab-separated sheets also work.
               </p>
               <form onSubmit={(e) => void handleBulkAddSubmit(e)} className="flex flex-col gap-3 flex-1">
                 <textarea
                   value={bulkText}
                   onChange={(e) => setBulkText(e.target.value)}
                   rows={8}
-                  placeholder={`Wireless Earbuds | 376272876524 | A | 28 Dec\nSmart Watch | TBA99887766 | B | 29 Dec`}
+                  placeholder={`Wireless Earbuds | 376272876524 | Sudhanshu | 28 Dec\nSmart Watch | TBA99887766 | Kaleen | 29 Dec`}
                   aria-label="Bulk paste parcels"
                   className="w-full rounded-[var(--r-sm)] border border-line bg-surface p-3 sv-label text-ink resize-y focus:outline-none"
                 />
@@ -1164,27 +1182,33 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           </section>
         )}
 
-        {/* Member Filter Pills + Date Filter + Search (for item tabs) */}
-        {activeTab !== 'ADD' && activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' && (
+        {/* Assigned-To Dropdown + Date Filter + Search (for item tabs) */}
+        {activeTab !== 'ADD' &&
+          activeTab !== 'UNKNOWN' &&
+          activeTab !== 'BY_PERSON' &&
+          activeTab !== 'RECEIVERS' && (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                {MEMBER_FILTERS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => {
-                      setMemberFilter(f.id);
+                <label className="sv-label text-ink-secondary inline-flex items-center gap-2">
+                  <span>Assigned To:</span>
+                  <select
+                    aria-label="Filter by assigned person"
+                    value={assignedFilter}
+                    onChange={(e) => {
+                      setAssignedFilter(e.target.value);
                       resetPagination();
                     }}
-                    aria-pressed={memberFilter === f.id}
-                    className={`sv-chip cursor-pointer min-h-10 px-3.5 ${
-                      memberFilter === f.id ? 'sv-chip--info' : 'sv-chip--neutral'
-                    }`.trim()}
+                    className="sv-input min-h-10 py-1.5 px-3"
                   >
-                    {f.label}
-                  </button>
-                ))}
+                    <option value="ALL">All People</option>
+                    {assignedNameOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <div className="w-full sm:w-80">
@@ -1242,7 +1266,10 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Item Tabs Content */}
-        {activeTab !== 'ADD' && activeTab !== 'UNKNOWN' && activeTab !== 'RECEIVERS' &&
+        {activeTab !== 'ADD' &&
+          activeTab !== 'UNKNOWN' &&
+          activeTab !== 'BY_PERSON' &&
+          activeTab !== 'RECEIVERS' &&
           (isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {[0, 1, 2, 3].map((idx) => (
@@ -1303,7 +1330,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                         <div className="flex-1 min-w-0 flex flex-col gap-2">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
-                              <Chip tone="info">Member {item.memberCode}</Chip>
+                              <Chip tone="purple">
+                                {item.assignedToName || item.receivedByReceiverName || 'Unassigned'}
+                              </Chip>
                               <Chip
                                 tone={
                                   item.status === 'RECEIVED'
@@ -1329,7 +1358,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               {isPublished && (
                                 <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
                                   {item.status === 'RECEIVED'
-                                    ? 'Published ✓'
+                                    ? item.autoPublished
+                                      ? 'Auto-published ✓'
+                                      : 'Published ✓'
                                     : 'Hidden on handover'}
                                 </Chip>
                               )}
@@ -1401,8 +1432,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                 to="/admin/users"
                                 className="sv-micro text-accent no-underline font-medium"
                               >
-                                Member: {item.memberCode} (Linked Mediator:{' '}
-                                {item.linkedMediatorName})
+                                Linked Mediator: {item.linkedMediatorName}
                               </Link>
                             )}
                             {item.publishedProductId && (
@@ -1563,6 +1593,87 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
             </>
           ))}
 
+        {/* By Person Tab (Held / Pending / Sent / Completed per person) */}
+        {activeTab === 'BY_PERSON' && (
+          <section aria-label="Products grouped by person" className="flex flex-col gap-4">
+            {byPersonLoading ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[0, 1].map((idx) => (
+                  <Card key={idx} className="p-4 flex flex-col gap-3">
+                    <Skeleton variant="heading" />
+                    <Skeleton variant="text" />
+                  </Card>
+                ))}
+              </div>
+            ) : (byPersonData?.people ?? []).length === 0 ? (
+              <EmptyState
+                title="No assigned parcels yet"
+                description="Add a parcel and assign it to a person to track what each receiver holds."
+                action={{ label: 'Add Parcel', onClick: () => selectTab('ADD') }}
+              />
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {(byPersonData?.people ?? []).map((person) => (
+                  <Card key={person.name} className="p-4 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="sv-h2 text-ink m-0">{person.name}</h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Chip tone="danger">{person.pending} pending</Chip>
+                        <Chip tone="success">{person.receivedHeld} held</Chip>
+                        <Chip tone="warning">{person.sentPending} sent</Chip>
+                        <Chip tone="neutral">{person.completed} done</Chip>
+                      </div>
+                    </div>
+
+                    {person.items.length === 0 ? (
+                      <p className="sv-label text-ink-secondary m-0">
+                        No parcels assigned or held.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col divide-y divide-line max-h-80 overflow-y-auto">
+                        {person.items.map((pItem) => (
+                          <div
+                            key={pItem.id}
+                            className="py-2.5 flex items-center justify-between gap-3 min-w-0"
+                          >
+                            <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                              <span className="sv-label font-medium text-ink truncate">
+                                {pItem.productTitle}
+                              </span>
+                              <span className="sv-micro text-ink-secondary tabular-nums">
+                                {pItem.trackingId ? renderTrackingBoldLast6(pItem.trackingId) : 'No tracking'}
+                              </span>
+                            </div>
+                            <Chip
+                              tone={
+                                pItem.status === 'RECEIVED'
+                                  ? 'success'
+                                  : pItem.status === 'SENT'
+                                    ? 'warning'
+                                    : pItem.status === 'EXPECTED'
+                                      ? 'danger'
+                                      : 'neutral'
+                              }
+                            >
+                              {pItem.status === 'EXPECTED'
+                                ? 'Pending'
+                                : pItem.status === 'RECEIVED'
+                                  ? 'Held'
+                                  : pItem.status === 'SENT'
+                                    ? 'Sent'
+                                    : 'Done'}
+                            </Chip>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Receivers Management Tab */}
         {activeTab === 'RECEIVERS' && (
           <section aria-label="Manage Vine receivers" className="flex flex-col gap-4">
@@ -1688,7 +1799,10 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         )}
 
         {/* Unknown Scanned Section */}
-        {activeTab !== 'ADD' && activeTab !== 'RECEIVERS' && (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
+        {activeTab !== 'ADD' &&
+          activeTab !== 'BY_PERSON' &&
+          activeTab !== 'RECEIVERS' &&
+          (activeTab === 'UNKNOWN' || unknownLogs.length > 0) && (
           <section
             aria-label="Unknown scanned parcels"
             className="flex flex-col gap-3 pt-4 border-t border-line"
@@ -1721,7 +1835,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                   <Card key={log.id} className="p-4 flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Chip tone="warning">
-                        {log.memberCode ? `Member ${log.memberCode}` : 'Unassigned'}
+                        {log.receivedBy ? `By ${log.receivedBy}` : 'Unassigned'}
                       </Chip>
                       <span className="sv-micro text-ink-secondary tabular-nums">
                         {formatDateTime(log.receivedAt)}
@@ -1743,11 +1857,7 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                         leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
                         onClick={() => {
                           setAssignTarget(log);
-                          setAssignMember(
-                            log.memberCode === 'B' || log.memberCode === 'C'
-                              ? log.memberCode
-                              : 'A',
-                          );
+                          setAssignPersonName(log.receivedBy ?? '');
                           setAssignTrackingId(log.scanCode?.toUpperCase() ?? '');
                           setAssignAmwb('');
                           setAssignOrderNo('');
@@ -1855,8 +1965,12 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                   {deleteItemTarget.productTitle}
                 </span>
                 <span className="sv-micro text-ink-secondary tabular-nums">
-                  Order: {deleteItemTarget.orderNumber} · Member{' '}
-                  {deleteItemTarget.memberCode}
+                  {deleteItemTarget.trackingId
+                    ? `Tracking: ${deleteItemTarget.trackingId}`
+                    : `Order: ${deleteItemTarget.orderNumber || '—'}`}
+                  {deleteItemTarget.assignedToName
+                    ? ` · ${deleteItemTarget.assignedToName}`
+                    : ''}
                 </span>
               </>
             ) : deleteLogTarget ? (
@@ -1941,21 +2055,23 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       >
         <form onSubmit={(e) => void handleAssignSubmit(e)} className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
-            <span className="sv-label text-ink">Member</span>
-            <div className="flex gap-2">
-              {(['A', 'B', 'C'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setAssignMember(m)}
-                  className={`sv-chip min-h-10 px-4 cursor-pointer ${
-                    assignMember === m ? 'sv-chip--info' : 'sv-chip--neutral'
-                  }`.trim()}
-                >
-                  Member {m}
-                </button>
+            <label htmlFor="assign-person-input" className="sv-label text-ink">
+              Assigned To
+            </label>
+            <input
+              id="assign-person-input"
+              type="text"
+              list="assign-person-options"
+              value={assignPersonName}
+              onChange={(e) => setAssignPersonName(e.target.value)}
+              placeholder="e.g. Sudhanshu"
+              className="sv-input w-full"
+            />
+            <datalist id="assign-person-options">
+              {assignedNameOptions.map((name) => (
+                <option key={name} value={name} />
               ))}
-            </div>
+            </datalist>
           </div>
 
           <Input

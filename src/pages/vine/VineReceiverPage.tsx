@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Info,
   ListFilter,
   Lock,
   LogOut,
@@ -16,21 +17,25 @@ import {
   RefreshCw,
   Search,
   Send,
+  User,
 } from 'lucide-react';
 import {
   BottomSheet,
   Button,
   Card,
-  Chip,
   EmptyState,
   Input,
   Logo,
   Skeleton,
   Toast,
 } from '../../components/ui';
-import { DEFAULT_PRODUCT_IMAGE } from '../../data/products';
 import { useDebounce } from '../../lib/useDebounce';
-import { playAlreadyBeep, playBeep, unlockAudio } from '../../lib/vineBeep';
+import {
+  playAlreadyBeep,
+  playBeep,
+  triggerHaptic,
+  unlockAudio,
+} from '../../lib/vineBeep';
 import type { VineScanFeedback } from '../../components/vine/VineScannerModal';
 import {
   clearVineReceiverIdentity,
@@ -46,7 +51,6 @@ import {
   scanMatchVineParcel,
   VineApiError,
   type VineExpectedItem,
-  type VineMemberCode,
   type VineStatus,
 } from '../../lib/vineHubApi';
 
@@ -65,52 +69,7 @@ const STATUS_TABS: Array<{
   { id: 'SENT', label: 'Sent' },
 ];
 
-const MEMBER_FILTERS: Array<{ id: 'ALL' | VineMemberCode; label: string }> = [
-  { id: 'ALL', label: 'All' },
-  { id: 'A', label: 'A' },
-  { id: 'B', label: 'B' },
-  { id: 'C', label: 'C' },
-];
-
 const PAGE_LIMIT = 50;
-
-function formatMatchedByLabel(code: string | null): string {
-  switch (code) {
-    case 'TRACKING_ID':
-      return 'TRACKING_ID';
-    case 'TRACKING_TOKEN':
-      return 'TRACKING_TOKEN';
-    case 'ORDER':
-    case 'ORDER_NO':
-      return 'ORDER';
-    case 'ORDER_LAST4':
-    case 'LAST4':
-      return 'ORDER_LAST4';
-    case 'TRACKING':
-      return 'TRACKING';
-    case 'AMWB':
-      return 'AMWB';
-    case 'SHIPMENT':
-    case 'SHIPMENT_ID':
-      return 'SHIPMENT';
-    case 'SELLER_REF':
-      return 'SELLER_REF';
-    case 'PINCODE_MATCH':
-      return 'PINCODE_MATCH';
-    case 'TOKEN':
-      return 'TOKEN';
-    case 'MANUAL':
-      return 'MANUAL';
-    default:
-      return code || 'MATCHED';
-  }
-}
-
-function getMemberChipClass(memberCode: string): string {
-  if (memberCode === 'B') return 'sv-chip sv-chip--orange';
-  if (memberCode === 'C') return 'sv-chip sv-chip--purple';
-  return 'sv-chip sv-chip--blue';
-}
 
 function getStatusBadge(status: VineStatus): { cls: string; label: string } {
   switch (status) {
@@ -151,44 +110,21 @@ function formatTimeOnly(iso: string | null): string {
 }
 
 function formatHandover(item: VineExpectedItem): string {
-  const label =
-    item.sentToName ||
-    (item.sentToMemberCode
-      ? `Member ${item.sentToMemberCode}`
-      : `Member ${item.memberCode}`);
+  const label = item.sentToName || item.assignedToName || 'Gone';
   return item.sentToPhone ? `${label} (${item.sentToPhone})` : label;
 }
 
-function extractCompactShipTo(recipient: string | null): string | null {
-  if (!recipient) return null;
-  const cleaned = recipient.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return null;
-  const pinMatch = cleaned.match(/\b[1-9]\d{5}\b/);
-  const parts = cleaned
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length >= 2) {
-    const tail = parts[parts.length - 1];
-    const cityPart = parts[parts.length - 2];
-    if (pinMatch && !tail.includes(pinMatch[0])) {
-      return `${cityPart}, ${tail} ${pinMatch[0]}`.slice(0, 72);
-    }
-    return `${cityPart}, ${tail}`.slice(0, 72);
+function renderTrackingBoldLast6(trackingId: string) {
+  const clean = trackingId.trim().toUpperCase();
+  if (clean.length <= 6) {
+    return <strong className="font-bold text-ink">{clean}</strong>;
   }
-  return cleaned.slice(0, 72);
-}
-
-function renderOrderNumberParts(orderNumber: string, last4: string) {
-  if (last4 && orderNumber.endsWith(last4)) {
-    return (
-      <>
-        {orderNumber.slice(0, orderNumber.length - last4.length)}
-        <strong className="font-bold text-ink">{last4}</strong>
-      </>
-    );
-  }
-  return orderNumber;
+  return (
+    <>
+      {clean.slice(0, clean.length - 6)}
+      <strong className="font-bold text-ink">{clean.slice(-6)}</strong>
+    </>
+  );
 }
 
 function useFinePointer(): boolean {
@@ -206,19 +142,6 @@ function useFinePointer(): boolean {
     return () => mq.removeListener(sync);
   }, []);
   return fine;
-}
-
-function renderTrackingIdBoldLast6(trackingId: string) {
-  const clean = trackingId.trim().toUpperCase();
-  if (clean.length <= 6) {
-    return <strong className="font-bold text-ink">{clean}</strong>;
-  }
-  return (
-    <>
-      {clean.slice(0, clean.length - 6)}
-      <strong className="font-bold text-ink">{clean.slice(-6)}</strong>
-    </>
-  );
 }
 
 function ParcelImage({
@@ -243,10 +166,7 @@ function ParcelImage({
         style={{ backgroundColor: 'var(--info-soft)' }}
         aria-label={alt}
       >
-        <span
-          className="text-4xl font-bold select-none"
-          style={{ color: 'var(--ink-secondary)' }}
-        >
+        <span className="text-4xl font-bold text-ink-secondary select-none">
           {initial}
         </span>
       </div>
@@ -282,6 +202,31 @@ function ParcelImage({
   );
 }
 
+function SmallThumb({ src, alt }: { src: string | null; alt: string }) {
+  const [errored, setErrored] = useState(false);
+  const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
+  if (!src || errored) {
+    return (
+      <div
+        className="w-12 h-12 rounded-[var(--r-sm)] border border-line flex items-center justify-center shrink-0"
+        style={{ backgroundColor: 'var(--info-soft)' }}
+      >
+        <span className="sv-label font-bold text-ink-secondary">{initial}</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      onError={() => setErrored(true)}
+      className="w-12 h-12 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
+    />
+  );
+}
+
 export function VineReceiverPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
@@ -296,28 +241,33 @@ export function VineReceiverPage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState(false);
 
+  const [viewScope, setViewScope] = useState<'MINE' | 'ALL'>('MINE');
   const [activeTab, setActiveTab] = useState<'EXPECTED' | 'RECEIVED' | 'SENT'>(
     'EXPECTED',
   );
-  const [memberFilter, setMemberFilter] = useState<'ALL' | VineMemberCode>('ALL');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
 
   const [extraItems, setExtraItems] = useState<VineExpectedItem[]>([]);
   const [skipCount, setSkipCount] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [confirmTapId, setConfirmTapId] = useState<string | null>(null);
   const [receivedTodayOpen, setReceivedTodayOpen] = useState(false);
 
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [scanSessionId, setScanSessionId] = useState<string | null>(null);
   const [readCount, setReadCount] = useState(0);
   const [isMatching, setIsMatching] = useState(false);
   const [scanFeedback, setScanFeedback] = useState<VineScanFeedback>({
     state: 'scanning',
   });
+
+  // Smooth Confirm Popup state ("OK, Received ✓")
   const [matchedItem, setMatchedItem] = useState<VineExpectedItem | null>(null);
-  const [matchedBy, setMatchedBy] = useState<string | null>(null);
+  const [confirmSuccess, setConfirmSuccess] = useState(false);
+  const [alreadyReceivedNotice, setAlreadyReceivedNotice] = useState<{
+    title: string;
+    receivedBy: string | null;
+    receivedAt: string | null;
+  } | null>(null);
   const [lastScanCode, setLastScanCode] = useState('');
   const [disambiguationCandidates, setDisambiguationCandidates] = useState<
     VineExpectedItem[]
@@ -326,8 +276,6 @@ export function VineReceiverPage() {
   const [fallbackCandidates, setFallbackCandidates] = useState<
     VineExpectedItem[]
   >([]);
-  const [fallbackSingleCandidate, setFallbackSingleCandidate] =
-    useState<VineExpectedItem | null>(null);
   const [fallbackSearch, setFallbackSearch] = useState('');
 
   const scanSessionIdRef = useRef<string | null>(null);
@@ -345,19 +293,16 @@ export function VineReceiverPage() {
   );
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  // Handover recipient quick-select sheet
+  // Handover recipient sheet
   const [handoverTarget, setHandoverTarget] = useState<VineExpectedItem | null>(
     null,
   );
-  const [handoverChoice, setHandoverChoice] = useState<
-    'ORIGINAL' | 'A' | 'B' | 'C' | 'OTHER'
-  >('ORIGINAL');
   const [handoverName, setHandoverName] = useState('');
   const [handoverPhone, setHandoverPhone] = useState('');
 
+  // Unknown Package modal (no A/B/C)
   const [unknownOpen, setUnknownOpen] = useState(false);
   const [unknownNote, setUnknownNote] = useState('');
-  const [unknownMember, setUnknownMember] = useState<VineMemberCode | ''>('');
   const [unknownScanCode, setUnknownScanCode] = useState('');
   const [savingUnknown, setSavingUnknown] = useState(false);
 
@@ -372,6 +317,11 @@ export function VineReceiverPage() {
     [],
   );
 
+  const assignedFilter =
+    viewScope === 'MINE' && receiverName && receiverName !== 'Receiver'
+      ? receiverName
+      : undefined;
+
   const handleLock = useCallback(() => {
     clearVineReceiverIdentity();
     setPin('');
@@ -380,8 +330,8 @@ export function VineReceiverPage() {
     setPinError(null);
     setExtraItems([]);
     setSkipCount(0);
-    setConfirmTapId(null);
     setReceivedTodayOpen(false);
+    setViewScope('MINE');
     queryClient.removeQueries({ queryKey: ['vine', 'receiver'] });
   }, [queryClient]);
 
@@ -422,10 +372,10 @@ export function VineReceiverPage() {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['vine', 'receiver', activeTab, pin, memberFilter],
+    queryKey: ['vine', 'receiver', activeTab, pin, viewScope, assignedFilter ?? 'ALL'],
     queryFn: () =>
       fetchVineExpected(pin, {
-        member: memberFilter,
+        assignedTo: assignedFilter,
         status: activeTab,
         limit: PAGE_LIMIT,
         skip: 0,
@@ -437,7 +387,6 @@ export function VineReceiverPage() {
       !(err instanceof VineApiError && err.status === 401) && failureCount < 1,
   });
 
-  // Lazy-fetch last 20 received-today items only when collapsible section expands
   const receivedTodayQuery = useQuery({
     queryKey: ['vine', 'receiver', 'today', pin],
     queryFn: () => fetchVineReceivedToday(pin, 20),
@@ -445,7 +394,6 @@ export function VineReceiverPage() {
     staleTime: 60_000,
   });
 
-  // Lazy-fetch pending EXPECTED items if user opens manual picker while on another tab
   const fallbackExpectedQuery = useQuery({
     queryKey: ['vine', 'receiver', 'fallback-expected', pin],
     queryFn: () =>
@@ -454,9 +402,7 @@ export function VineReceiverPage() {
         limit: 50,
         skip: 0,
       }),
-    enabled: Boolean(
-      pin && fallbackOpen && fallbackCandidates.length === 0 && activeTab !== 'EXPECTED',
-    ),
+    enabled: Boolean(pin && fallbackOpen),
     staleTime: 60_000,
   });
 
@@ -484,11 +430,10 @@ export function VineReceiverPage() {
     return allItems.filter((item) => {
       const hay = [
         item.productTitle,
-        item.orderNumber,
-        item.last4,
-        item.amwb ?? '',
-        item.shipmentId ?? '',
         item.trackingId ?? '',
+        item.trackingLast6 ?? '',
+        item.assignedToName ?? '',
+        item.receivedByReceiverName ?? '',
         item.recipient ?? '',
         item.sentToName ?? '',
       ]
@@ -501,7 +446,6 @@ export function VineReceiverPage() {
   const resetPagination = () => {
     setExtraItems([]);
     setSkipCount(0);
-    setConfirmTapId(null);
   };
 
   const handleLoadOlder = async () => {
@@ -510,7 +454,7 @@ export function VineReceiverPage() {
     try {
       const nextSkip = skipCount + PAGE_LIMIT;
       const res = await fetchVineExpected(pin, {
-        member: memberFilter,
+        assignedTo: assignedFilter,
         status: activeTab,
         limit: PAGE_LIMIT,
         skip: nextSkip,
@@ -549,7 +493,6 @@ export function VineReceiverPage() {
       sessionRawCodesRef.current = [];
       scanSessionIdRef.current = null;
       readCountRef.current = 0;
-      setScanSessionId(null);
       setReadCount(0);
       setIsMatching(false);
       if (notifyBackend && pin && oldSessionId) {
@@ -570,20 +513,21 @@ export function VineReceiverPage() {
     setFallbackSearch('');
     setDisambiguationCandidates([]);
     setMatchedItem(null);
-    setMatchedBy(null);
+    setConfirmSuccess(false);
+    setAlreadyReceivedNotice(null);
     setFallbackCandidates([]);
-    setFallbackSingleCandidate(null);
-    setConfirmTapId(null);
     setScanFeedback({ state: 'scanning', hasMiss: false });
     scanActiveRef.current = true;
     setScannerOpen(true);
   }, [resetScanSessionState]);
 
-  const handleReceive = async (item: VineExpectedItem, scanCode?: string) => {
-    if (!pin || submittingId === item.id) return;
+  const handleConfirmReceive = async (
+    item: VineExpectedItem,
+    scanCode?: string,
+  ) => {
+    if (!pin || submittingId === item.id || confirmSuccess) return;
     unlockAudio();
     setSubmittingId(item.id);
-    setConfirmTapId(null);
     setReceivedIdsOptimistic((prev) => {
       const next = new Set(prev);
       next.add(item.id);
@@ -594,17 +538,25 @@ export function VineReceiverPage() {
       const codeForLog =
         scanCode ||
         sessionRawCodesRef.current.join(' | ').slice(0, 200) ||
+        item.trackingId ||
         undefined;
-      await markVineParcelReceived(pin, item.id, { scanCode: codeForLog });
+      const saved = await markVineParcelReceived(pin, item.id, {
+        scanCode: codeForLog,
+      });
+      setConfirmSuccess(true);
       void playBeep();
-      resetScanSessionState(true);
-      setMatchedItem(null);
-      setMatchedBy(null);
-      setDisambiguationCandidates([]);
-      setFallbackOpen(false);
-      setLastScanCode('');
-      showToast('Received ✓', 'success');
       void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
+
+      scanTimerRef.current = window.setTimeout(() => {
+        setMatchedItem(null);
+        setConfirmSuccess(false);
+        setLastScanCode('');
+        resetScanSessionState(true);
+        showToast(
+          `Received ✓ by ${saved.receivedByReceiverName || receiverName}`,
+          'success',
+        );
+      }, 650);
     } catch (err) {
       setReceivedIdsOptimistic((prev) => {
         const next = new Set(prev);
@@ -623,7 +575,6 @@ export function VineReceiverPage() {
   const handleMarkSent = async (
     item: VineExpectedItem,
     recipientOpts?: {
-      sentToMemberCode?: VineMemberCode | '';
       sentToName?: string;
       sentToPhone?: string;
     },
@@ -632,20 +583,13 @@ export function VineReceiverPage() {
     unlockAudio();
     setSubmittingId(item.id);
     try {
-      const defaultMember =
-        item.memberCode === 'A' ||
-        item.memberCode === 'B' ||
-        item.memberCode === 'C'
-          ? item.memberCode
-          : '';
       await markVineParcelSent(
         pin,
         item.id,
         {
           sentBy: receiverName,
-          sentToMemberCode: recipientOpts?.sentToMemberCode ?? defaultMember,
           sentToName:
-            recipientOpts?.sentToName ?? `Member ${item.memberCode}`,
+            recipientOpts?.sentToName || item.assignedToName || receiverName,
           sentToPhone: recipientOpts?.sentToPhone,
         },
         'receiver',
@@ -654,13 +598,7 @@ export function VineReceiverPage() {
       setHandoverTarget(null);
       setHandoverName('');
       setHandoverPhone('');
-      setHandoverChoice('ORIGINAL');
-      showToast(
-        item.publishedProductId
-          ? 'Marked Sent / Gone — hidden from Fixed Store, awaiting Admin approval.'
-          : 'Marked Sent / Gone — awaiting Admin approval.',
-        'success',
-      );
+      showToast('Marked Sent / Gone — awaiting Admin approval.', 'success');
       void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
     } catch (err) {
       showToast(
@@ -675,27 +613,9 @@ export function VineReceiverPage() {
   const handleHandoverSheetSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!handoverTarget) return;
-    if (handoverChoice === 'OTHER') {
-      if (!handoverName.trim()) {
-        showToast('Enter recipient name or select a member.', 'danger');
-        return;
-      }
-      void handleMarkSent(handoverTarget, {
-        sentToMemberCode: '',
-        sentToName: handoverName.trim(),
-        sentToPhone: handoverPhone.trim() || undefined,
-      });
-      return;
-    }
-    const code: VineMemberCode =
-      handoverChoice === 'ORIGINAL'
-        ? handoverTarget.memberCode === 'B' || handoverTarget.memberCode === 'C'
-          ? handoverTarget.memberCode
-          : 'A'
-        : handoverChoice;
+    const recipient = handoverName.trim() || handoverTarget.assignedToName || 'Gone';
     void handleMarkSent(handoverTarget, {
-      sentToMemberCode: code,
-      sentToName: `Member ${code}`,
+      sentToName: recipient,
       sentToPhone: handoverPhone.trim() || undefined,
     });
   };
@@ -713,45 +633,13 @@ export function VineReceiverPage() {
         if (!scanActiveRef.current) return;
         if (res.sessionId) {
           scanSessionIdRef.current = res.sessionId;
-          setScanSessionId(res.sessionId);
         }
 
         const matchedCandidates = Array.isArray(res.candidates)
           ? res.candidates
           : [];
 
-        if (res.matched && res.autoReceive && res.item) {
-          // Backend auto-received! Turn status bar GREEN, beep/vibrate, auto-close after ~700ms
-          clearScanTimers();
-          scanActiveRef.current = false;
-          codeQueueRef.current = [];
-          const receivedItem = res.item;
-          setReceivedIdsOptimistic((prev) => {
-            const next = new Set(prev);
-            next.add(receivedItem.id);
-            return next;
-          });
-          setScanFeedback({
-            state: 'matched',
-            title: receivedItem.productTitle,
-          });
-          void playBeep();
-          void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
-
-          scanTimerRef.current = window.setTimeout(() => {
-            setScannerOpen(false);
-            setScanFeedback({ state: 'scanning' });
-            resetScanSessionState(true);
-            showToast(
-              `Received by ${receivedItem.receivedByReceiverName || receiverName} · ${formatTimeOnly(receivedItem.receivedAt)}`,
-              'success',
-            );
-          }, 700);
-          return;
-        }
-
         if (res.matched && res.alreadyReceived && res.item) {
-          // Already received earlier -> BLUE/GREY status bar, soft 520Hz beep, auto-close after ~800ms
           clearScanTimers();
           scanActiveRef.current = false;
           codeQueueRef.current = [];
@@ -759,9 +647,7 @@ export function VineReceiverPage() {
           setScanFeedback({
             state: 'already',
             title: existingItem.productTitle,
-            detail: existingItem.receivedAt
-              ? formatDateTime(existingItem.receivedAt)
-              : undefined,
+            detail: res.receivedAt ? formatDateTime(res.receivedAt) : undefined,
           });
           void playAlreadyBeep();
 
@@ -769,46 +655,47 @@ export function VineReceiverPage() {
             setScannerOpen(false);
             setScanFeedback({ state: 'scanning' });
             resetScanSessionState(true);
-            showToast(
-              existingItem.receivedAt
-                ? `Already received on ${formatDateTime(existingItem.receivedAt)}`
-                : 'Parcel was already received',
-              'success',
-            );
-          }, 800);
+            setAlreadyReceivedNotice({
+              title: existingItem.productTitle,
+              receivedBy:
+                res.receivedByReceiverName ??
+                existingItem.receivedByReceiverName ??
+                null,
+              receivedAt: res.receivedAt ?? existingItem.receivedAt ?? null,
+            });
+          }, 650);
           return;
         }
 
         if (res.matched && (res.item || matchedCandidates.length > 0)) {
-          // Legacy tied match fallback -> close camera & open disambiguation/confirm sheet
+          // Close camera, light tick, open SMOOTH popup with "OK, Received ✓"
           clearScanTimers();
           scanActiveRef.current = false;
           codeQueueRef.current = [];
           setScannerOpen(false);
+          setScanFeedback({ state: 'scanning' });
           setLastScanCode(
             sessionRawCodesRef.current.join(' | ').slice(0, 200) || code,
           );
-          setMatchedBy(res.matchedBy ?? 'TRACKING_TOKEN');
-          void playBeep();
+          triggerHaptic(30);
 
           if (matchedCandidates.length > 1) {
             setDisambiguationCandidates(matchedCandidates);
           } else {
+            setConfirmSuccess(false);
             setMatchedItem(res.item ?? matchedCandidates[0]);
           }
           return;
         }
 
-        // Silent miss -> stay RED, show quiet hint under status bar
+        // Silent miss -> stay RED, keep camera open
         setScanFeedback((prev) =>
           prev.state === 'scanning' ? { ...prev, hasMiss: true } : prev,
         );
         if (Array.isArray(res.candidates)) {
           setFallbackCandidates(res.candidates);
         }
-        setFallbackSingleCandidate(res.singleCandidate ?? null);
       } catch {
-        // Silent failure during continuous scan; retry once after 1.5s
         if (attempt < 1 && scanActiveRef.current) {
           window.setTimeout(() => {
             if (scanActiveRef.current) {
@@ -820,7 +707,7 @@ export function VineReceiverPage() {
         setIsMatching(false);
       }
     },
-    [pin, clearScanTimers, queryClient, receiverName, resetScanSessionState, showToast],
+    [pin, clearScanTimers, resetScanSessionState],
   );
 
   const flushCodeQueue = useCallback(async () => {
@@ -863,16 +750,12 @@ export function VineReceiverPage() {
   );
 
   const handleScannerClose = useCallback(() => {
-    const hadReadsWithoutMatch = readCountRef.current > 0;
     clearScanTimers();
     scanActiveRef.current = false;
     codeQueueRef.current = [];
     setScannerOpen(false);
-    if (hadReadsWithoutMatch) {
-      setFallbackOpen(true);
-    } else {
-      resetScanSessionState(true);
-    }
+    setScanFeedback({ state: 'scanning' });
+    resetScanSessionState(true);
   }, [clearScanTimers, resetScanSessionState]);
 
   const handlePickManuallyOpen = useCallback(() => {
@@ -884,12 +767,12 @@ export function VineReceiverPage() {
     setFallbackOpen(true);
   }, [clearScanTimers]);
 
-  const handleCancelConfirm = useCallback(() => {
+  const handleCancelPopup = useCallback(() => {
+    if (confirmSuccess) return;
     setMatchedItem(null);
-    setMatchedBy(null);
     setLastScanCode('');
     resetScanSessionState(true);
-  }, [resetScanSessionState]);
+  }, [confirmSuccess, resetScanSessionState]);
 
   const handleSaveUnknown = async (
     e?: React.FormEvent,
@@ -902,14 +785,12 @@ export function VineReceiverPage() {
       const joinedCodes = sessionRawCodesRef.current.join(' | ').slice(0, 200);
       await reportVineUnknownParcel(pin, {
         note: unknownNote.trim() || undefined,
-        memberCode: unknownMember || undefined,
         scanCode:
           (presetScan ?? (unknownScanCode || joinedCodes)).trim() || undefined,
       });
       setUnknownOpen(false);
       setFallbackOpen(false);
       setUnknownNote('');
-      setUnknownMember('');
       setUnknownScanCode('');
       resetScanSessionState(true);
       showToast('Saved to Unknown Tray for Admin review.', 'success');
@@ -925,13 +806,8 @@ export function VineReceiverPage() {
 
   const fallbackSource = useMemo(() => {
     if (fallbackCandidates.length > 0) return fallbackCandidates;
-    if (activeTab === 'EXPECTED') return allItems;
     return fallbackExpectedQuery.data?.items ?? [];
-  }, [fallbackCandidates, activeTab, allItems, fallbackExpectedQuery.data]);
-
-  const effectiveSingleCandidate =
-    fallbackSingleCandidate ??
-    (fallbackSource.length === 1 ? fallbackSource[0] : null);
+  }, [fallbackCandidates, fallbackExpectedQuery.data]);
 
   const fallbackList = useMemo(() => {
     const q = fallbackSearch.trim().toLowerCase();
@@ -940,16 +816,15 @@ export function VineReceiverPage() {
       : fallbackSource.filter((item) =>
           [
             item.productTitle,
-            item.orderNumber,
-            item.last4,
-            item.amwb ?? '',
-            item.recipient ?? '',
+            item.trackingId ?? '',
+            item.trackingLast6 ?? '',
+            item.assignedToName ?? '',
           ]
             .join(' ')
             .toLowerCase()
             .includes(q),
         );
-    return list.slice(0, 10);
+    return list.slice(0, 12);
   }, [fallbackSource, fallbackSearch]);
 
   if (!pin) {
@@ -960,7 +835,7 @@ export function VineReceiverPage() {
             <Logo size="md" />
             <h1 className="sv-h2 text-ink m-0">Vine Receiver</h1>
             <p className="sv-label text-ink-secondary m-0">
-              Sealed parcels intake for Members A, B &amp; C.
+              Sign in with your Receiver PIN to scan parcels.
             </p>
           </div>
           <form onSubmit={handlePinSubmit} className="flex flex-col gap-3">
@@ -1003,7 +878,6 @@ export function VineReceiverPage() {
   const fadeProps = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
     : { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 } };
-
   const cardHover =
     !shouldReduceMotion && isFinePointer ? { scale: 1.02 } : undefined;
   const cardTap = !shouldReduceMotion ? { scale: 0.98 } : undefined;
@@ -1013,10 +887,9 @@ export function VineReceiverPage() {
       className="min-h-dvh bg-canvas text-ink overflow-x-hidden"
       style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 96px)' }}
     >
-      {/* STICKY 3-ROW GLASS TOP BAR */}
+      {/* Sticky 3-Row Glass Top Bar */}
       <header className="sticky top-0 z-20 sv-glass border-b border-line">
         <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-2.5 pb-2 flex flex-col gap-2">
-          {/* Row 1: Brand + Receiver pill + Switch/Logout */}
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <Logo size="sm" />
@@ -1024,7 +897,6 @@ export function VineReceiverPage() {
                 Vine Receiver
               </span>
             </div>
-
             <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
               <span
                 className="sv-chip sv-chip--info max-w-44 truncate"
@@ -1061,7 +933,6 @@ export function VineReceiverPage() {
             </div>
           </div>
 
-          {/* Row 2: Sticky Color-Coded Counters Strip */}
           <div
             className="sv-filter-strip flex items-center gap-2 overflow-x-auto"
             aria-label="Parcel counters"
@@ -1095,9 +966,8 @@ export function VineReceiverPage() {
             </span>
           </div>
 
-          {/* Row 3: Horizontal Filter Tabs */}
           <nav
-            aria-label="Parcel workflow status"
+            aria-label="Parcel status filter"
             className="sv-filter-strip flex items-center gap-2 overflow-x-auto pb-0.5"
           >
             {STATUS_TABS.map((tab) => {
@@ -1130,11 +1000,8 @@ export function VineReceiverPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-3 sm:px-6 pt-3 flex flex-col gap-3">
-        {/* SCAN CTA BLOCK — always immediately below sticky top bar */}
-        <section
-          aria-label="Barcode and QR scanner"
-          className="flex flex-col gap-2"
-        >
+        {/* Scan CTA Block */}
+        <section aria-label="Barcode scanner" className="flex flex-col gap-2">
           <Button
             type="button"
             variant="primary"
@@ -1149,7 +1016,7 @@ export function VineReceiverPage() {
           </Button>
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <p className="sv-micro text-ink-secondary m-0 leading-snug flex-1 min-w-0">
-              RED while scanning · GREEN on match (auto-saves parcel &amp; time).
+              RED while scanning · popup opens on match to tap OK, Received ✓.
             </p>
             <button
               type="button"
@@ -1160,54 +1027,58 @@ export function VineReceiverPage() {
               <span>Pick Manually</span>
             </button>
           </div>
-          {scanSessionId && !scannerOpen && readCount > 0 && !matchedItem && (
-            <span className="sv-micro text-ink-tertiary px-1 tabular-nums">
-              {readCount === 1 ? '1 code read' : `${readCount} codes read`} in last scan
-            </span>
-          )}
         </section>
 
-        {/* SEARCH + MEMBER FILTER PILLS */}
+        {/* Scope Toggle ("My Products" default vs "All Pending") + Search */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label="Product list scope"
+            className="flex items-center gap-2 shrink-0"
+          >
+            <button
+              type="button"
+              aria-pressed={viewScope === 'MINE'}
+              onClick={() => {
+                setViewScope('MINE');
+                resetPagination();
+              }}
+              className={`sv-chip cursor-pointer min-h-11 px-4 ${
+                viewScope === 'MINE' ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
+              }`.trim()}
+            >
+              <User className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>My Products</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewScope === 'ALL'}
+              onClick={() => {
+                setViewScope('ALL');
+                resetPagination();
+              }}
+              className={`sv-chip cursor-pointer min-h-11 px-4 ${
+                viewScope === 'ALL' ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
+              }`.trim()}
+            >
+              All Pending
+            </button>
+          </div>
+
           <div className="w-full sm:flex-1 sm:max-w-sm">
             <Input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onClear={() => setSearch('')}
-              placeholder="Search tracking last6 / product / member"
+              placeholder="Search tracking last6 / title / person"
               aria-label="Search parcels"
               leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
             />
           </div>
-
-          <nav
-            aria-label="Filter by Vine member"
-            className="sv-filter-strip flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0"
-          >
-            {MEMBER_FILTERS.map((f) => {
-              const active = memberFilter === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => {
-                    setMemberFilter(f.id);
-                    resetPagination();
-                  }}
-                  aria-pressed={active}
-                  className={`sv-chip shrink-0 cursor-pointer min-h-11 px-4 ${
-                    active ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
-                  }`.trim()}
-                >
-                  {f.id === 'ALL' ? 'All' : `Member ${f.label}`}
-                </button>
-              );
-            })}
-          </nav>
         </div>
 
-        {/* PARCELS GRID */}
+        {/* Cards Grid */}
         {isLoading ? (
           <div
             className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
@@ -1240,24 +1111,28 @@ export function VineReceiverPage() {
         ) : filteredItems.length === 0 ? (
           <EmptyState
             title={
-              activeTab === 'EXPECTED'
-                ? 'No expected parcels waiting'
-                : activeTab === 'RECEIVED'
-                  ? 'No received parcels waiting handover'
-                  : 'No sent parcels awaiting approval'
+              viewScope === 'MINE'
+                ? activeTab === 'EXPECTED'
+                  ? `No pending parcels assigned to ${receiverName}`
+                  : activeTab === 'RECEIVED'
+                    ? 'No received parcels held by you'
+                    : 'No sent parcels awaiting approval'
+                : activeTab === 'EXPECTED'
+                  ? 'No pending parcels waiting'
+                  : activeTab === 'RECEIVED'
+                    ? 'No received parcels waiting handover'
+                    : 'No sent parcels awaiting approval'
             }
             description={
-              activeTab === 'EXPECTED'
-                ? 'Forwarded Amazon shipment emails appear here automatically. Unlisted boxes can be saved to the Unknown Tray.'
-                : activeTab === 'RECEIVED'
-                  ? 'Mark incoming sealed parcels Received ✓ to see them here for Sent / Gone handover.'
-                  : 'Parcels you mark Sent / Gone appear here until Admin approves them.'
+              viewScope === 'MINE' && activeTab === 'EXPECTED'
+                ? 'Switch to "All Pending" to check unassigned parcels or scan any barcode directly.'
+                : 'Use Scan Barcode above when a parcel arrives.'
             }
             action={
-              activeTab === 'EXPECTED'
+              viewScope === 'MINE'
                 ? {
-                    label: 'Add Unknown Package',
-                    onClick: () => setUnknownOpen(true),
+                    label: 'View All Pending',
+                    onClick: () => setViewScope('ALL'),
                   }
                 : undefined
             }
@@ -1268,9 +1143,8 @@ export function VineReceiverPage() {
               {filteredItems.map((item, idx) => {
                 const isOptimisticDone = receivedIdsOptimistic.has(item.id);
                 const isBusy = submittingId === item.id;
-                const isConfirmingTap = confirmTapId === item.id;
                 const statusBadge = getStatusBadge(item.status);
-                const compactShipTo = extractCompactShipTo(item.recipient);
+                const assignedLabel = item.assignedToName || 'Unassigned';
 
                 return (
                   <motion.div
@@ -1295,7 +1169,6 @@ export function VineReceiverPage() {
                               : undefined,
                       }}
                     >
-                      {/* Large product image with floating Member & Status badges */}
                       <div className="relative p-2 pb-0">
                         <ParcelImage
                           src={item.productImageUrl}
@@ -1304,15 +1177,15 @@ export function VineReceiverPage() {
                           roundedClass="rounded-[var(--r-md)]"
                         />
                         <span
-                          className="absolute top-4 left-4 rounded-full bg-surface border border-line inline-flex"
+                          className="absolute top-4 left-4 max-w-[52%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
                           style={{ boxShadow: 'var(--elev-1)' }}
                         >
-                          <span className={getMemberChipClass(item.memberCode)}>
-                            Member {item.memberCode}
+                          <span className="sv-chip sv-chip--purple truncate">
+                            {assignedLabel}
                           </span>
                         </span>
                         <span
-                          className="absolute top-4 right-4 max-w-[60%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
+                          className="absolute top-4 right-4 max-w-[46%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
                           style={{ boxShadow: 'var(--elev-1)' }}
                         >
                           <span className={`${statusBadge.cls} truncate`}>
@@ -1321,49 +1194,22 @@ export function VineReceiverPage() {
                         </span>
                       </div>
 
-                      {/* Card Body */}
                       <div className="p-3 flex flex-col gap-2 flex-1 min-w-0">
                         <h2 className="sv-body font-semibold text-ink m-0 line-clamp-2 leading-snug">
                           {item.productTitle}
                         </h2>
 
                         <div className="flex flex-col gap-1 text-ink-secondary min-w-0">
-                          {item.trackingId ? (
-                            <span className="sv-label text-ink-secondary tabular-nums break-all">
-                              Tracking:{' '}
-                              {renderTrackingIdBoldLast6(item.trackingId)}
-                            </span>
-                          ) : (
-                            <span className="sv-micro tabular-nums break-all">
-                              Order{' '}
-                              {renderOrderNumberParts(
-                                item.orderNumber,
-                                item.last4,
-                              )}
+                          {item.trackingId && (
+                            <span className="sv-label tabular-nums break-all">
+                              Tracking: {renderTrackingBoldLast6(item.trackingId)}
                             </span>
                           )}
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {item.expectedDate && activeTab === 'EXPECTED' && (
-                              <span className="sv-micro text-ink-tertiary">
-                                Expected: {item.expectedDate}
-                              </span>
-                            )}
-                            {item.amwb && (
-                              <span className="sv-micro tabular-nums">
-                                AMWB {item.amwb}
-                              </span>
-                            )}
-                          </div>
-
-                          {compactShipTo && (
-                            <span
-                              className="sv-micro text-ink-tertiary truncate"
-                              title={item.recipient ?? undefined}
-                            >
-                              {compactShipTo}
+                          {item.expectedDate && activeTab === 'EXPECTED' && (
+                            <span className="sv-micro text-ink-tertiary">
+                              Expected: {item.expectedDate}
                             </span>
                           )}
-
                           {item.receivedAt && activeTab !== 'EXPECTED' && (
                             <span className="sv-chip sv-chip--success self-start tabular-nums">
                               Received ✓
@@ -1373,7 +1219,6 @@ export function VineReceiverPage() {
                               · {formatTimeOnly(item.receivedAt)}
                             </span>
                           )}
-
                           {item.sentAt &&
                             (activeTab === 'SENT' ||
                               item.status === 'COMPLETED' ||
@@ -1388,68 +1233,31 @@ export function VineReceiverPage() {
                             )}
                         </div>
 
-                        {/* Card Primary Actions pinned to bottom */}
                         <div className="mt-auto pt-1.5 flex flex-col gap-2">
                           {activeTab === 'EXPECTED' && (
-                            <>
-                              {isConfirmingTap && !isOptimisticDone ? (
-                                <div className="flex items-center gap-2">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="md"
-                                    disabled={isBusy}
-                                    onClick={() => setConfirmTapId(null)}
-                                    className="min-h-13 px-3"
-                                  >
-                                    Cancel
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="primary"
-                                    size="lg"
-                                    fullWidth
-                                    loading={isBusy}
-                                    leftIcon={
-                                      <CheckCircle2
-                                        className="w-5 h-5"
-                                        aria-hidden="true"
-                                      />
-                                    }
-                                    onClick={() => void handleReceive(item)}
-                                    className="min-h-13 flex-1"
-                                  >
-                                    Mark as Received?
-                                  </Button>
-                                </div>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  variant={
-                                    isOptimisticDone ? 'secondary' : 'primary'
-                                  }
-                                  size="lg"
-                                  fullWidth
-                                  loading={isBusy}
-                                  disabled={isOptimisticDone}
-                                  leftIcon={
-                                    <CheckCircle2
-                                      className={`w-5 h-5 ${
-                                        isOptimisticDone ? 'text-success' : ''
-                                      }`.trim()}
-                                      aria-hidden="true"
-                                    />
-                                  }
-                                  onClick={() => {
-                                    unlockAudio();
-                                    setConfirmTapId(item.id);
-                                  }}
-                                  className="min-h-13"
-                                >
-                                  Mark Received
-                                </Button>
-                              )}
-                            </>
+                            <Button
+                              type="button"
+                              variant={isOptimisticDone ? 'secondary' : 'primary'}
+                              size="lg"
+                              fullWidth
+                              disabled={isOptimisticDone}
+                              leftIcon={
+                                <CheckCircle2
+                                  className={`w-5 h-5 ${
+                                    isOptimisticDone ? 'text-success' : ''
+                                  }`.trim()}
+                                  aria-hidden="true"
+                                />
+                              }
+                              onClick={() => {
+                                unlockAudio();
+                                setConfirmSuccess(false);
+                                setMatchedItem(item);
+                              }}
+                              className="min-h-13"
+                            >
+                              Mark Received
+                            </Button>
                           )}
 
                           {activeTab === 'RECEIVED' && (
@@ -1460,12 +1268,7 @@ export function VineReceiverPage() {
                                 size="lg"
                                 fullWidth
                                 loading={isBusy}
-                                leftIcon={
-                                  <Send
-                                    className="w-5 h-5"
-                                    aria-hidden="true"
-                                  />
-                                }
+                                leftIcon={<Send className="w-5 h-5" aria-hidden="true" />}
                                 onClick={() => void handleMarkSent(item)}
                                 className="min-h-13 flex-1"
                               >
@@ -1474,19 +1277,15 @@ export function VineReceiverPage() {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                aria-label="Sent to other receiver"
+                                aria-label="Send to another person"
                                 onClick={() => {
                                   setHandoverTarget(item);
-                                  setHandoverChoice('ORIGINAL');
-                                  setHandoverName('');
+                                  setHandoverName(item.assignedToName || '');
                                   setHandoverPhone('');
                                 }}
                                 className="inline-flex items-center justify-center min-w-13 min-h-13 rounded-[var(--r-md)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
                               >
-                                <MoreHorizontal
-                                  className="w-5 h-5"
-                                  aria-hidden="true"
-                                />
+                                <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
                               </button>
                             </div>
                           )}
@@ -1494,10 +1293,7 @@ export function VineReceiverPage() {
                           {activeTab === 'SENT' && (
                             <div className="pt-2 border-t border-line flex flex-col gap-1">
                               <span className="sv-chip sv-chip--blue self-start">
-                                <Clock
-                                  className="w-3.5 h-3.5"
-                                  aria-hidden="true"
-                                />
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>Sent — Awaiting Admin Approval</span>
                               </span>
                               <span className="sv-micro text-ink-tertiary tabular-nums">
@@ -1505,21 +1301,6 @@ export function VineReceiverPage() {
                               </span>
                             </div>
                           )}
-
-                          {(item.status === 'COMPLETED' ||
-                            item.status === 'HANDED_OVER') &&
-                            activeTab !== 'SENT' && (
-                              <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                                <span className="sv-chip sv-chip--success">
-                                  Completed
-                                </span>
-                                {item.approvedAt && (
-                                  <span className="sv-micro text-ink-tertiary tabular-nums">
-                                    {formatDateTime(item.approvedAt)}
-                                  </span>
-                                )}
-                              </div>
-                            )}
                         </div>
                       </div>
                     </Card>
@@ -1544,11 +1325,8 @@ export function VineReceiverPage() {
           </>
         )}
 
-        {/* COLLAPSIBLE RECEIVED TODAY SECTION */}
-        <section
-          aria-label="Received today"
-          className="pt-2 border-t border-line"
-        >
+        {/* Received Today Collapsible Section */}
+        <section aria-label="Received today" className="pt-2 border-t border-line">
           <button
             type="button"
             onClick={() => setReceivedTodayOpen((v) => !v)}
@@ -1556,13 +1334,8 @@ export function VineReceiverPage() {
             className="w-full min-h-12 px-3 py-2.5 rounded-[var(--r-md)] border border-line bg-surface flex items-center justify-between gap-2 cursor-pointer text-left"
           >
             <span className="flex items-center gap-2 min-w-0">
-              <PackageCheck
-                className="w-4 h-4 text-success shrink-0"
-                aria-hidden="true"
-              />
-              <span className="sv-label font-semibold text-ink">
-                Received Today
-              </span>
+              <PackageCheck className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+              <span className="sv-label font-semibold text-ink">Received Today</span>
               <span
                 className="sv-chip tabular-nums"
                 style={{
@@ -1574,15 +1347,9 @@ export function VineReceiverPage() {
               </span>
             </span>
             {receivedTodayOpen ? (
-              <ChevronUp
-                className="w-4 h-4 text-ink-secondary shrink-0"
-                aria-hidden="true"
-              />
+              <ChevronUp className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronDown
-                className="w-4 h-4 text-ink-secondary shrink-0"
-                aria-hidden="true"
-              />
+              <ChevronDown className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
             )}
           </button>
 
@@ -1603,23 +1370,17 @@ export function VineReceiverPage() {
                     key={it.id}
                     className="p-2.5 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 min-w-0"
                   >
-                    <img
-                      src={it.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                      alt={it.productTitle}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-12 h-12 rounded-[var(--r-sm)] object-cover bg-canvas shrink-0"
-                    />
+                    <SmallThumb src={it.productImageUrl} alt={it.productTitle} />
                     <div className="flex-1 min-w-0 flex flex-col gap-0.5">
                       <span className="sv-label font-medium text-ink truncate">
                         {it.productTitle}
                       </span>
                       <span className="sv-micro text-ink-secondary tabular-nums truncate">
-                        Member {it.memberCode} · …{it.last4}
+                        {it.assignedToName ? `${it.assignedToName} · ` : ''}
                         {it.receivedByReceiverName
-                          ? ` · ${it.receivedByReceiverName}`
-                          : ''}{' '}
-                        · {formatTimeOnly(it.receivedAt)}
+                          ? `by ${it.receivedByReceiverName} · `
+                          : ''}
+                        {formatTimeOnly(it.receivedAt)}
                       </span>
                     </div>
                   </div>
@@ -1630,7 +1391,7 @@ export function VineReceiverPage() {
         </section>
       </main>
 
-      {/* FLOATING + UNKNOWN PACKAGE BUTTON */}
+      {/* Floating + Unknown Button */}
       <div
         className="fixed right-4 z-30"
         style={{ bottom: 'calc(env(safe-area-inset-bottom) + 20px)' }}
@@ -1649,11 +1410,11 @@ export function VineReceiverPage() {
           className="rounded-full min-h-13"
           style={{ boxShadow: 'var(--elev-2)' }}
         >
-          Unknown Package
+          Unknown
         </Button>
       </div>
 
-      {/* Camera Scanner (lazy-loaded continuous multi-code session) */}
+      {/* Continuous Barcode Scanner Modal */}
       {scannerOpen && (
         <Suspense fallback={null}>
           <VineScannerModal
@@ -1668,7 +1429,140 @@ export function VineReceiverPage() {
         </Suspense>
       )}
 
-      {/* Disambiguation Sheet (multiple matches) */}
+      {/* SMOOTH SCAN MATCH POPUP ("OK, Received ✓") */}
+      <BottomSheet
+        open={Boolean(matchedItem)}
+        onClose={handleCancelPopup}
+        title={confirmSuccess ? 'Parcel Received ✓' : 'Confirm Parcel Received'}
+        variant="modal"
+      >
+        {matchedItem && (
+          <motion.div
+            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
+            className="flex flex-col gap-3"
+          >
+            {confirmSuccess ? (
+              <div className="py-6 flex flex-col items-center justify-center gap-3 text-center">
+                <motion.div
+                  initial={shouldReduceMotion ? false : { scale: 0.6, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 320, damping: 20 }}
+                  className="w-16 h-16 rounded-full flex items-center justify-center"
+                  style={{ backgroundColor: 'var(--success-soft)' }}
+                >
+                  <CheckCircle2 className="w-10 h-10 text-success" aria-hidden="true" />
+                </motion.div>
+                <span className="sv-h2 text-ink">Received ✓</span>
+                <span className="sv-label text-ink-secondary">
+                  Recorded under {receiverName}
+                </span>
+              </div>
+            ) : (
+              <>
+                <ParcelImage
+                  src={matchedItem.productImageUrl}
+                  alt={matchedItem.productTitle}
+                  aspectClass="aspect-[4/3]"
+                  roundedClass="rounded-[var(--r-md)]"
+                />
+
+                <h3 className="sv-h2 text-ink m-0 leading-snug">
+                  {matchedItem.productTitle}
+                </h3>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="sv-chip sv-chip--purple">
+                    Assigned to: {matchedItem.assignedToName || 'Unassigned'}
+                  </span>
+                  {matchedItem.trackingId && (
+                    <span className="sv-chip sv-chip--neutral tabular-nums">
+                      …{matchedItem.trackingLast6 || matchedItem.trackingId.slice(-6)}
+                    </span>
+                  )}
+                </div>
+
+                {matchedItem.trackingId && (
+                  <span className="sv-micro text-ink-secondary tabular-nums break-all">
+                    Tracking ID: {renderTrackingBoldLast6(matchedItem.trackingId)}
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="lg"
+                    onClick={handleCancelPopup}
+                    disabled={submittingId === matchedItem.id}
+                    className="min-h-14 px-4"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    loading={submittingId === matchedItem.id}
+                    leftIcon={<CheckCircle2 className="w-5 h-5" aria-hidden="true" />}
+                    onClick={() => void handleConfirmReceive(matchedItem, lastScanCode)}
+                    className="min-h-14 flex-1"
+                  >
+                    OK, Received ✓
+                  </Button>
+                </div>
+              </>
+            )}
+          </motion.div>
+        )}
+      </BottomSheet>
+
+      {/* Already Received Popup */}
+      <BottomSheet
+        open={Boolean(alreadyReceivedNotice)}
+        onClose={() => setAlreadyReceivedNotice(null)}
+        title="Already Received"
+        variant="modal"
+      >
+        {alreadyReceivedNotice && (
+          <div className="flex flex-col gap-3">
+            <div
+              className="p-3.5 rounded-[var(--r-md)] border border-line flex items-start gap-3"
+              style={{ backgroundColor: 'var(--info-soft)' }}
+            >
+              <Info className="w-5 h-5 text-info shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="sv-label font-semibold text-ink">
+                  {alreadyReceivedNotice.title}
+                </span>
+                <span className="sv-micro text-ink-secondary">
+                  Already received
+                  {alreadyReceivedNotice.receivedBy
+                    ? ` by ${alreadyReceivedNotice.receivedBy}`
+                    : ''}
+                  {alreadyReceivedNotice.receivedAt
+                    ? ` on ${formatDateTime(alreadyReceivedNotice.receivedAt)}`
+                    : ''}
+                </span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              onClick={() => setAlreadyReceivedNotice(null)}
+              className="min-h-12"
+            >
+              OK
+            </Button>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* Disambiguation Sheet */}
       <BottomSheet
         open={disambiguationCandidates.length > 1}
         onClose={() => {
@@ -1686,36 +1580,24 @@ export function VineReceiverPage() {
                 type="button"
                 onClick={() => {
                   setDisambiguationCandidates([]);
+                  setConfirmSuccess(false);
                   setMatchedItem(cand);
                 }}
                 className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer min-h-16"
               >
-                <img
-                  src={cand.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                  alt={cand.productTitle}
-                  loading="lazy"
-                  decoding="async"
-                  className="w-16 h-16 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
-                />
+                <SmallThumb src={cand.productImageUrl} alt={cand.productTitle} />
                 <div className="flex-1 min-w-0 flex flex-col gap-0.5">
                   <span className="sv-label font-semibold text-ink line-clamp-2">
                     {cand.productTitle}
                   </span>
                   <span className="sv-micro text-ink-secondary tabular-nums">
-                    Member {cand.memberCode} · …{cand.last4}
-                    {cand.amwb ? ` · AMWB ${cand.amwb}` : ''}
-                    {cand.expectedDate ? ` · ${cand.expectedDate}` : ''}
+                    {cand.assignedToName ? `${cand.assignedToName} · ` : ''}
+                    {cand.trackingId ? `…${cand.trackingLast6 || cand.trackingId.slice(-6)}` : ''}
                   </span>
-                  {cand.recipient && (
-                    <span className="sv-micro text-ink-tertiary truncate">
-                      {extractCompactShipTo(cand.recipient) || cand.recipient}
-                    </span>
-                  )}
                 </div>
               </button>
             ))}
           </div>
-
           <Button
             type="button"
             variant="ghost"
@@ -1731,67 +1613,24 @@ export function VineReceiverPage() {
         </div>
       </BottomSheet>
 
-      {/* Timeout / Manual Fallback Panel */}
+      {/* Manual Picker Fallback Sheet */}
       <BottomSheet
         open={fallbackOpen}
         onClose={() => {
           setFallbackOpen(false);
           resetScanSessionState(true);
         }}
-        title="No direct match yet — pick the parcel"
+        title="Pick Parcel Manually"
         variant="modal"
       >
         <div className="flex flex-col gap-3">
-          {readCount > 0 && (
-            <p className="sv-micro text-ink-secondary m-0">
-              {readCount === 1 ? '1 code read' : `${readCount} codes read`} — pick the matching sealed parcel below or save as unknown.
-            </p>
-          )}
-
-          {effectiveSingleCandidate && (
-            <button
-              type="button"
-              onClick={() => {
-                setFallbackOpen(false);
-                setMatchedBy('MANUAL');
-                setMatchedItem(effectiveSingleCandidate);
-              }}
-              className="p-3 rounded-[var(--r-md)] border border-line flex items-center gap-3 text-left cursor-pointer"
-              style={{ backgroundColor: 'var(--success-soft)' }}
-            >
-              <img
-                src={
-                  effectiveSingleCandidate.productImageUrl ||
-                  DEFAULT_PRODUCT_IMAGE
-                }
-                alt={effectiveSingleCandidate.productTitle}
-                className="w-16 h-16 rounded-[var(--r-sm)] object-cover bg-surface border border-line shrink-0"
-              />
-              <div className="flex-1 min-w-0 flex flex-col gap-1">
-                <span className="sv-chip sv-chip--success self-start">
-                  Only 1 parcel pending — is this it?
-                </span>
-                <span className="sv-label font-semibold text-ink line-clamp-2">
-                  {effectiveSingleCandidate.productTitle}
-                </span>
-                <span className="sv-micro text-ink-secondary tabular-nums">
-                  Member {effectiveSingleCandidate.memberCode} · …
-                  {effectiveSingleCandidate.last4}
-                  {effectiveSingleCandidate.expectedDate
-                    ? ` · ${effectiveSingleCandidate.expectedDate}`
-                    : ''}
-                </span>
-              </div>
-            </button>
-          )}
-
           <Input
             type="search"
             value={fallbackSearch}
             onChange={(e) => setFallbackSearch(e.target.value)}
             onClear={() => setFallbackSearch('')}
-            placeholder="Filter by last4, AMWB, title, pincode"
-            aria-label="Filter fallback candidates"
+            placeholder="Filter by tracking last6, title, person"
+            aria-label="Filter pending parcels"
             leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
           />
 
@@ -1809,32 +1648,20 @@ export function VineReceiverPage() {
                   type="button"
                   onClick={() => {
                     setFallbackOpen(false);
-                    setMatchedBy('MANUAL');
+                    setConfirmSuccess(false);
                     setMatchedItem(cand);
                   }}
                   className="p-2.5 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer min-h-16"
                 >
-                  <img
-                    src={cand.productImageUrl || DEFAULT_PRODUCT_IMAGE}
-                    alt={cand.productTitle}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-14 h-14 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
-                  />
+                  <SmallThumb src={cand.productImageUrl} alt={cand.productTitle} />
                   <div className="flex-1 min-w-0 flex flex-col gap-0.5">
                     <span className="sv-label font-semibold text-ink line-clamp-2">
                       {cand.productTitle}
                     </span>
                     <span className="sv-micro text-ink-secondary tabular-nums">
-                      Member {cand.memberCode} · …{cand.last4}
-                      {cand.amwb ? ` · AMWB ${cand.amwb}` : ''}
-                      {cand.expectedDate ? ` · ${cand.expectedDate}` : ''}
+                      {cand.assignedToName ? `${cand.assignedToName} · ` : ''}
+                      {cand.trackingId ? `…${cand.trackingLast6 || cand.trackingId.slice(-6)}` : ''}
                     </span>
-                    {cand.recipient && (
-                      <span className="sv-micro text-ink-tertiary truncate">
-                        {extractCompactShipTo(cand.recipient) || cand.recipient}
-                      </span>
-                    )}
                   </div>
                 </button>
               ))
@@ -1849,8 +1676,7 @@ export function VineReceiverPage() {
               onClick={() =>
                 void handleSaveUnknown(
                   undefined,
-                  sessionRawCodesRef.current.join(' | ').slice(0, 200) ||
-                    undefined,
+                  sessionRawCodesRef.current.join(' | ').slice(0, 200) || undefined,
                 )
               }
               className="min-h-12"
@@ -1870,161 +1696,26 @@ export function VineReceiverPage() {
         </div>
       </BottomSheet>
 
-      {/* Prefilled Confirm Received BottomSheet */}
-      <BottomSheet
-        open={Boolean(matchedItem)}
-        onClose={handleCancelConfirm}
-        title="Confirm Received"
-        variant="modal"
-      >
-        {matchedItem && (
-          <div className="flex flex-col gap-3">
-            <ParcelImage
-              src={matchedItem.productImageUrl}
-              alt={matchedItem.productTitle}
-              aspectClass="aspect-[4/3]"
-              roundedClass="rounded-[var(--r-md)]"
-            />
-
-            <h3 className="sv-h2 text-ink m-0 leading-snug">
-              {matchedItem.productTitle}
-            </h3>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={getMemberChipClass(matchedItem.memberCode)}>
-                Member {matchedItem.memberCode}
-              </span>
-              <Chip tone="neutral">Order …{matchedItem.last4}</Chip>
-              {matchedItem.amwb && (
-                <Chip tone="neutral">AMWB {matchedItem.amwb}</Chip>
-              )}
-              {matchedBy && (
-                <Chip tone="purple">{formatMatchedByLabel(matchedBy)}</Chip>
-              )}
-              {matchedItem.status === 'RECEIVED' && (
-                <Chip tone="success">Already Received</Chip>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-1 text-ink-secondary pt-1 border-t border-line">
-              {matchedItem.recipient && (
-                <span className="sv-label">
-                  Ship-To: {matchedItem.recipient}
-                </span>
-              )}
-              {matchedItem.expectedDate && (
-                <span className="sv-label">
-                  Expected Date: {matchedItem.expectedDate}
-                </span>
-              )}
-              <span className="sv-micro text-ink-tertiary">
-                Verify with the label before confirming.
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2 pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="lg"
-                onClick={handleCancelConfirm}
-                className="min-h-14 px-4"
-              >
-                Cancel
-              </Button>
-              {matchedItem.status === 'RECEIVED' ? (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={submittingId === matchedItem.id}
-                  leftIcon={<Send className="w-5 h-5" aria-hidden="true" />}
-                  onClick={() => {
-                    const target = matchedItem;
-                    setMatchedItem(null);
-                    void handleMarkSent(target);
-                  }}
-                  className="min-h-14 flex-1"
-                >
-                  Sent / Gone
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={submittingId === matchedItem.id}
-                  leftIcon={
-                    <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
-                  }
-                  onClick={() => void handleReceive(matchedItem, lastScanCode)}
-                  className="min-h-14 flex-1"
-                >
-                  Received ✓
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-      </BottomSheet>
-
-      {/* Handover Recipient Quick-Select Sheet */}
+      {/* Handover Recipient Sheet (no A/B/C) */}
       <BottomSheet
         open={Boolean(handoverTarget)}
         onClose={() => setHandoverTarget(null)}
-        title="Sent to Other Receiver"
+        title="Sent / Handover Details"
         variant="modal"
       >
         {handoverTarget && (
-          <form
-            onSubmit={handleHandoverSheetSubmit}
-            className="flex flex-col gap-4"
-          >
+          <form onSubmit={handleHandoverSheetSubmit} className="flex flex-col gap-4">
             <p className="sv-label text-ink-secondary m-0">
-              Choose who received this sealed parcel (…{handoverTarget.last4}).
+              Record who received <strong>{handoverTarget.productTitle}</strong>.
               Admin approval is still required after marking Sent / Gone.
             </p>
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  {
-                    id: 'ORIGINAL',
-                    label: `Original (Member ${handoverTarget.memberCode})`,
-                  },
-                  { id: 'A', label: 'Member A' },
-                  { id: 'B', label: 'Member B' },
-                  { id: 'C', label: 'Member C' },
-                  { id: 'OTHER', label: 'Other receiver' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setHandoverChoice(opt.id)}
-                  className={`sv-chip min-h-11 px-3.5 cursor-pointer ${
-                    handoverChoice === opt.id
-                      ? 'sv-chip--success'
-                      : 'sv-chip--neutral'
-                  }`.trim()}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {handoverChoice === 'OTHER' && (
-              <Input
-                type="text"
-                label="Recipient Name *"
-                value={handoverName}
-                onChange={(e) => setHandoverName(e.target.value)}
-                placeholder="e.g. Courier / Neighbor / Name"
-                required
-              />
-            )}
-
+            <Input
+              type="text"
+              label="Recipient Name"
+              value={handoverName}
+              onChange={(e) => setHandoverName(e.target.value)}
+              placeholder={handoverTarget.assignedToName || 'e.g. Person / Courier'}
+            />
             <Input
               type="tel"
               label="Recipient Phone (Optional)"
@@ -2032,7 +1723,6 @@ export function VineReceiverPage() {
               onChange={(e) => setHandoverPhone(e.target.value)}
               placeholder="10-digit mobile number"
             />
-
             <Button
               type="submit"
               variant="primary"
@@ -2048,50 +1738,30 @@ export function VineReceiverPage() {
         )}
       </BottomSheet>
 
-      {/* Unknown Package Tray Modal */}
+      {/* Unknown Package Modal (no A/B/C) */}
       <BottomSheet
         open={unknownOpen}
         onClose={() => setUnknownOpen(false)}
         title="Add Unknown Package"
         variant="modal"
       >
-        <form
-          onSubmit={(e) => void handleSaveUnknown(e)}
-          className="flex flex-col gap-4"
-        >
+        <form onSubmit={(e) => void handleSaveUnknown(e)} className="flex flex-col gap-4">
           <p className="sv-label text-ink-secondary m-0">
-            Save an unmatched sealed parcel to the Unknown Tray without opening it.
+            Save an unmatched barcode or parcel to the Unknown Tray for Admin review.
           </p>
           <Input
             type="text"
-            label="Scan / Waybill Code (Optional)"
+            label="Scan / Tracking Code (Optional)"
             value={unknownScanCode}
             onChange={(e) => setUnknownScanCode(e.target.value)}
             placeholder="e.g. 3763020 21297"
           />
-          <div className="flex flex-col gap-1.5">
-            <span className="sv-label text-ink">Member (Optional)</span>
-            <div className="flex flex-wrap gap-2">
-              {(['', 'A', 'B', 'C'] as const).map((m) => (
-                <button
-                  key={m || 'none'}
-                  type="button"
-                  onClick={() => setUnknownMember(m)}
-                  className={`sv-chip min-h-11 px-4 cursor-pointer ${
-                    unknownMember === m ? 'sv-chip--success' : 'sv-chip--neutral'
-                  }`.trim()}
-                >
-                  {m ? `Member ${m}` : 'Unsure'}
-                </button>
-              ))}
-            </div>
-          </div>
           <Input
             type="text"
             label="Note (Optional)"
             value={unknownNote}
             onChange={(e) => setUnknownNote(e.target.value)}
-            placeholder="Grey poly bag, size, Ship-To name..."
+            placeholder="Box size, recipient hint..."
           />
           <Button
             type="submit"
@@ -2106,11 +1776,7 @@ export function VineReceiverPage() {
         </form>
       </BottomSheet>
 
-      <Toast
-        message={toast}
-        tone={toastTone}
-        onDismiss={() => setToast(null)}
-      />
+      <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
     </div>
   );
 }

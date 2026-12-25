@@ -272,6 +272,9 @@ const VINE_EXPECTED_SELECT = {
   trackingId: true,
   amwb: true,
   manualEntry: true,
+  assignedToName: true,
+  assignedToType: true,
+  autoPublished: true,
   status: true,
   receivedAt: true,
   receivedByReceiverId: true,
@@ -339,7 +342,7 @@ function sanitizeImageUrl(raw: unknown): string | null {
 
 function serializeExpected(row: {
   id: string;
-  memberCode: string;
+  memberCode: string | null;
   orderNumber: string | null;
   productTitle: string;
   productImageUrl: string | null;
@@ -349,6 +352,9 @@ function serializeExpected(row: {
   trackingId: string | null;
   amwb: string | null;
   manualEntry?: boolean;
+  assignedToName?: string | null;
+  assignedToType?: string | null;
+  autoPublished?: boolean;
   status: string;
   receivedAt: Date | null;
   receivedByReceiverId: string | null;
@@ -373,11 +379,14 @@ function serializeExpected(row: {
   const trackingLast6 = trackingClean ? trackingClean.slice(-6) : '';
   return {
     id: row.id,
-    memberCode: row.memberCode,
+    memberCode: row.memberCode ?? null,
     orderNumber: row.orderNumber ?? '',
     last4: digits ? digits.slice(-4) : trackingClean.slice(-4),
     trackingLast6,
     manualEntry: Boolean(row.manualEntry),
+    assignedToName: row.assignedToName ?? null,
+    assignedToType: row.assignedToType ?? 'PERSON',
+    autoPublished: Boolean(row.autoPublished),
     productTitle: row.productTitle,
     productImageUrl: row.productImageUrl,
     expectedDate: row.expectedDate,
@@ -1528,6 +1537,8 @@ router.post(
       const body = (req.body ?? {}) as {
         productTitle?: unknown;
         trackingId?: unknown;
+        assignedToName?: unknown;
+        assignedToType?: unknown;
         memberCode?: unknown;
         productImageUrl?: unknown;
         expectedDate?: unknown;
@@ -1543,6 +1554,10 @@ router.post(
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
+      const assignedToName =
+        typeof body.assignedToName === 'string'
+          ? body.assignedToName.trim().slice(0, 80)
+          : '';
 
       if (!productTitle) {
         res.status(400).json({ error: 'Product name is required.' });
@@ -1550,6 +1565,10 @@ router.post(
       }
       if (!trackingId) {
         res.status(400).json({ error: 'Tracking ID / Barcode is required.' });
+        return;
+      }
+      if (!assignedToName) {
+        res.status(400).json({ error: 'Assigned person name is required.' });
         return;
       }
 
@@ -1565,7 +1584,11 @@ router.post(
         return;
       }
 
-      const memberCode = normalizeMemberCode(body.memberCode) ?? 'A';
+      const assignedToType =
+        typeof body.assignedToType === 'string' &&
+        body.assignedToType.trim().toUpperCase() === 'MEDIATOR'
+          ? 'MEDIATOR'
+          : 'PERSON';
       const productImageUrl = sanitizeImageUrl(body.productImageUrl);
       const expectedDate =
         typeof body.expectedDate === 'string' && body.expectedDate.trim()
@@ -1582,7 +1605,9 @@ router.post(
 
       const created = await prisma.vineExpected.create({
         data: {
-          memberCode,
+          memberCode: null,
+          assignedToName,
+          assignedToType,
           orderNumber: providedOrderNo || generateManualOrderNumber(),
           productTitle,
           productImageUrl,
@@ -1646,12 +1671,12 @@ router.post(
         );
         const productTitle = (parts[0] ?? '').slice(0, 300);
         const trackingId = (parts[1] ?? '').toUpperCase().slice(0, 80);
-        const memberRaw = parts[2] ?? '';
+        const assignedToName = (parts[2] ?? '').trim().slice(0, 80);
         const expectedDate = (parts[3] ?? '').slice(0, 48) || null;
 
-        if (!productTitle || !trackingId) {
+        if (!productTitle || !trackingId || !assignedToName) {
           errors.push(
-            `Line ${lineNo}: expected "Product Name | TrackingID | Member | ExpectedDate".`,
+            `Line ${lineNo}: expected "Product Name | TrackingID | AssignedToName | ExpectedDate".`,
           );
           continue;
         }
@@ -1665,11 +1690,12 @@ router.post(
           continue;
         }
 
-        const memberCode = normalizeMemberCode(memberRaw) ?? 'A';
         try {
           const row = await prisma.vineExpected.create({
             data: {
-              memberCode,
+              memberCode: null,
+              assignedToName,
+              assignedToType: 'PERSON',
               orderNumber: generateManualOrderNumber(),
               productTitle,
               trackingId,
@@ -1709,7 +1735,10 @@ router.get(
   async (req: Request, res: Response): Promise<void> => {
     try {
       const { limit, skip } = parsePagination(req.query);
-      const memberFilter = normalizeMemberCode(req.query.member);
+      const assignedTo =
+        typeof req.query.assignedTo === 'string'
+          ? req.query.assignedTo.trim()
+          : '';
       const rawStatus =
         typeof req.query.status === 'string'
           ? req.query.status.trim().toUpperCase()
@@ -1724,11 +1753,43 @@ router.get(
           : undefined;
 
       const where: Record<string, unknown> = {};
-      if (memberFilter) where.memberCode = memberFilter;
+      if (assignedTo) {
+        if (validStatus === 'EXPECTED') {
+          where.assignedToName = { equals: assignedTo, mode: 'insensitive' };
+        } else {
+          where.OR = [
+            { assignedToName: { equals: assignedTo, mode: 'insensitive' } },
+            {
+              receivedByReceiverName: {
+                equals: assignedTo,
+                mode: 'insensitive',
+              },
+            },
+          ];
+        }
+      }
       if (validStatus === 'COMPLETED') {
         where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
       } else if (validStatus) {
         where.status = validStatus;
+      }
+
+      const pendingCountWhere: Record<string, unknown> = { status: 'EXPECTED' };
+      const receivedCountWhere: Record<string, unknown> = { status: 'RECEIVED' };
+      const sentCountWhere: Record<string, unknown> = { status: 'SENT' };
+      if (assignedTo) {
+        pendingCountWhere.assignedToName = {
+          equals: assignedTo,
+          mode: 'insensitive',
+        };
+        receivedCountWhere.OR = [
+          { assignedToName: { equals: assignedTo, mode: 'insensitive' } },
+          { receivedByReceiverName: { equals: assignedTo, mode: 'insensitive' } },
+        ];
+        sentCountWhere.OR = [
+          { assignedToName: { equals: assignedTo, mode: 'insensitive' } },
+          { receivedByReceiverName: { equals: assignedTo, mode: 'insensitive' } },
+        ];
       }
 
       const orderBy =
@@ -1779,9 +1840,9 @@ router.get(
             skip,
           }),
           prisma.vineExpected.count({ where }),
-          prisma.vineExpected.count({ where: { status: 'EXPECTED' } }),
-          prisma.vineExpected.count({ where: { status: 'RECEIVED' } }),
-          prisma.vineExpected.count({ where: { status: 'SENT' } }),
+          prisma.vineExpected.count({ where: pendingCountWhere }),
+          prisma.vineExpected.count({ where: receivedCountWhere }),
+          prisma.vineExpected.count({ where: sentCountWhere }),
           prisma.vineExpected.count({
             where: {
               status: { in: ['RECEIVED', 'SENT', 'COMPLETED', 'HANDED_OVER'] },
@@ -2077,72 +2138,34 @@ router.post(
 
           // Already received / sent / completed -> report cleanly without modifying
           if (best.status !== 'EXPECTED') {
-            res.json({
+            const alreadyPayload = {
               matched: true,
-              autoReceive: false,
               alreadyReceived: true,
+              receivedAt: best.receivedAt?.toISOString() ?? null,
+              receivedByReceiverName: best.receivedByReceiverName ?? null,
+              assignedToName: best.assignedToName ?? null,
               sessionId: session.id,
               tokensCount,
               matchedBy,
               item: serializeExpected(best),
               candidates: [],
-            });
+            };
+            res.json(alreadyPayload);
             return;
           }
 
-          // Unique EXPECTED match -> AUTO-RECEIVE atomically with receiver attribution
-          const attr = resolveReceiverAttribution(req);
-          const now = new Date();
-          const receiveResult = await prisma.$transaction(async (tx) => {
-            const updatedCount = await tx.vineExpected.updateMany({
-              where: { id: best.id, status: 'EXPECTED' },
-              data: {
-                status: 'RECEIVED',
-                receivedAt: now,
-                receivedByReceiverId: attr.receiverId,
-                receivedByReceiverName: attr.receiverName,
-              },
-            });
-            const latest = await tx.vineExpected.findUnique({
-              where: { id: best.id },
-              select: VINE_EXPECTED_SELECT,
-            });
-            if (!latest) return { row: null, didReceive: false };
-            if (updatedCount.count > 0) {
-              await tx.vineReceivedLog.create({
-                data: {
-                  expectedId: latest.id,
-                  orderNumber: latest.orderNumber,
-                  memberCode: latest.memberCode,
-                  productTitle: latest.productTitle,
-                  productImageUrl: latest.productImageUrl,
-                  receivedBy: attr.receiverName,
-                  receiverId: attr.receiverId,
-                  receiverName: attr.receiverName,
-                  receivedAt: now,
-                  isUnknown: false,
-                  scanCode: rawCode.slice(0, 200),
-                  notes: latest.trackingId
-                    ? `Auto-received via scan (${latest.trackingId})`
-                    : 'Auto-received via scan',
-                },
-              });
-              return { row: latest, didReceive: true };
-            }
-            return { row: latest, didReceive: false };
-          });
-
-          const row = receiveResult.row ?? best;
-          res.json({
+          // EXPECTED match -> DO NOT auto-receive; return item for popup "OK, Received"
+          const matchPayload = {
             matched: true,
-            autoReceive: receiveResult.didReceive,
-            alreadyReceived: !receiveResult.didReceive,
+            alreadyReceived: false,
             sessionId: session.id,
             tokensCount,
             matchedBy,
-            item: serializeExpected(row),
+            item: serializeExpected(best),
             candidates: [],
-          });
+          };
+          setScanCache(dedupeKey, matchPayload);
+          res.json(matchPayload);
           return;
         }
 
@@ -2245,7 +2268,7 @@ router.post(
       }
 
       const now = new Date();
-      const updated = await prisma.$transaction(async (tx) => {
+      let updated = await prisma.$transaction(async (tx) => {
         const row = await tx.vineExpected.update({
           where: { id: existing.id },
           data: {
@@ -2271,7 +2294,7 @@ router.post(
             scanCode:
               typeof body.scanCode === 'string' && body.scanCode.trim()
                 ? body.scanCode.trim().slice(0, 200)
-                : null,
+                : row.trackingId || null,
             notes:
               typeof body.notes === 'string' && body.notes.trim()
                 ? body.notes.trim().slice(0, 300)
@@ -2280,6 +2303,56 @@ router.post(
         });
         return row;
       });
+
+      // AUTO-PUBLISH to Fixed Store (Price on Request) after committing RECEIVED.
+      // Never leak trackingId / assignedToName / orderNumber into Product.
+      // Failures here are logged silently so receiving is never blocked.
+      const autoPublishEnabled =
+        (process.env.VINE_AUTO_PUBLISH_ON_RECEIVE ?? 'true').trim().toLowerCase() !== 'false';
+      if (autoPublishEnabled && !updated.publishedProductId) {
+        try {
+          const product = await prisma.product.create({
+            data: {
+              catalogType: 'FIXED',
+              pricingMode: 'REQUEST',
+              name: updated.productTitle,
+              imageUrl: updated.productImageUrl || '',
+              description: null,
+              category: 'Other',
+              available: 1,
+              status: 'active',
+              isVisible: true,
+              brandId: null,
+              actualPrice: 0,
+              offerPrice: 0,
+              dealFee: 0,
+              sellerCommission: 0,
+              sellerDealAmount: 0,
+              adminProfit: 0,
+              adminEarningType: 'COMMISSION',
+              dealModel: 'COMMISSION',
+              dealType: 'rating',
+              dealCategory: 'STANDARD',
+              dealEndsAt: null,
+              reviewInstructions: '',
+              sourcePlatform: '',
+              sourceUrl: '',
+            },
+            select: { id: true },
+          });
+          updated = await prisma.vineExpected.update({
+            where: { id: updated.id },
+            data: {
+              publishedProductId: product.id,
+              publishedAt: new Date(),
+              autoPublished: true,
+            },
+            select: VINE_EXPECTED_SELECT,
+          });
+        } catch (pubErr) {
+          console.error('Vine auto-publish on receive failed:', pubErr);
+        }
+      }
 
       res.json(serializeExpected(updated));
     } catch (err) {
@@ -2347,7 +2420,7 @@ router.post(
           ? body.sentToName.trim().slice(0, 120)
           : sentToMemberCode
             ? `Member ${sentToMemberCode}`
-            : `Member ${existing.memberCode}`;
+            : existing.assignedToName || (existing.memberCode ? `Member ${existing.memberCode}` : 'Gone');
       const sentToPhone =
         typeof body.sentToPhone === 'string' && body.sentToPhone.trim()
           ? body.sentToPhone.trim().slice(0, 24)
@@ -2634,7 +2707,10 @@ router.get(
   async (req: Request, res: Response): Promise<void> => {
     try {
       const { limit, skip } = parsePagination(req.query);
-      const memberFilter = normalizeMemberCode(req.query.member);
+      const assignedToFilter =
+        typeof req.query.assignedToName === 'string'
+          ? req.query.assignedToName.trim()
+          : '';
       const rawStatus =
         typeof req.query.status === 'string'
           ? req.query.status.trim().toUpperCase()
@@ -2650,7 +2726,9 @@ router.get(
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
 
       const where: Record<string, unknown> = {};
-      if (memberFilter) where.memberCode = memberFilter;
+      if (assignedToFilter) {
+        where.assignedToName = { equals: assignedToFilter, mode: 'insensitive' };
+      }
       if (validStatus === 'COMPLETED') {
         where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
       } else if (validStatus) {
@@ -2660,8 +2738,7 @@ router.get(
         where.OR = [
           { orderNumber: { contains: q, mode: 'insensitive' } },
           { productTitle: { contains: q, mode: 'insensitive' } },
-
-
+          { assignedToName: { contains: q, mode: 'insensitive' } },
           { amwb: { contains: q, mode: 'insensitive' } },
           { trackingId: { contains: q, mode: 'insensitive' } },
           { shipmentId: { contains: q, mode: 'insensitive' } },
@@ -2746,11 +2823,22 @@ router.get(
             .filter((id): id is string => Boolean(id)),
         ),
       );
+      const assignedNameSet = new Set<string>();
+      for (const r of receiversList) {
+        if (r.name?.trim()) assignedNameSet.add(r.name.trim());
+      }
+      for (const item of items) {
+        if (item.assignedToName?.trim()) assignedNameSet.add(item.assignedToName.trim());
+      }
+      const assignedNames = Array.from(assignedNameSet).sort((a, b) =>
+        a.localeCompare(b),
+      );
       res.json({
         items,
         total,
         hasMore: skip + items.length < total,
         publishedProductIds,
+        assignedNames,
         counters: {
           pending: inDelivery,
           inDelivery,
@@ -2784,6 +2872,96 @@ router.get(
   },
 );
 
+// ---------------------------------------------------------------------
+// 7b. GET /api/vine-hub/by-person (Admin JWT or Admin PIN)
+//     Grouped summary per assigned/holding person
+// ---------------------------------------------------------------------
+
+router.get(
+  '/by-person',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const nameFilter =
+        typeof req.query.name === 'string'
+          ? req.query.name.trim().toLowerCase()
+          : '';
+
+      const [rows, receivers] = await Promise.all([
+        prisma.vineExpected.findMany({
+          select: VINE_EXPECTED_SELECT,
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 500,
+        }),
+        prisma.vineReceiver.findMany({
+          where: { isActive: true },
+          select: { id: true, name: true, linkedMediatorName: true },
+          orderBy: { name: 'asc' },
+        }),
+      ]);
+
+      interface PersonBucket {
+        name: string;
+        pending: number;
+        receivedHeld: number;
+        sentPending: number;
+        completed: number;
+        items: ReturnType<typeof serializeExpected>[];
+      }
+
+      const buckets = new Map<string, PersonBucket>();
+      const getBucket = (displayName: string): PersonBucket => {
+        const clean = displayName.trim() || 'Unassigned';
+        const key = clean.toLowerCase();
+        const existing = buckets.get(key);
+        if (existing) return existing;
+        const created: PersonBucket = {
+          name: clean,
+          pending: 0,
+          receivedHeld: 0,
+          sentPending: 0,
+          completed: 0,
+          items: [],
+        };
+        buckets.set(key, created);
+        return created;
+      };
+
+      for (const r of receivers) {
+        if (r.name?.trim()) getBucket(r.name);
+      }
+
+      for (const row of rows) {
+        const serialized = serializeExpected(row);
+        const ownerName =
+          row.assignedToName?.trim() ||
+          row.receivedByReceiverName?.trim() ||
+          'Unassigned';
+        const bucket = getBucket(ownerName);
+        if (row.status === 'EXPECTED') bucket.pending += 1;
+        else if (row.status === 'RECEIVED') bucket.receivedHeld += 1;
+        else if (row.status === 'SENT') bucket.sentPending += 1;
+        else bucket.completed += 1;
+        bucket.items.push(serialized);
+      }
+
+      let people = Array.from(buckets.values()).sort((a, b) => {
+        if (a.name === 'Unassigned') return 1;
+        if (b.name === 'Unassigned') return -1;
+        return a.name.localeCompare(b.name);
+      });
+      if (nameFilter) {
+        people = people.filter((p) => p.name.toLowerCase() === nameFilter);
+      }
+
+      res.json({ people });
+    } catch (err) {
+      console.error('Vine by-person error:', err);
+      res.status(500).json({ error: 'Failed to load per-person Vine summary.' });
+    }
+  },
+);
+
 // Helper: Admin manually converts an unknown tray log into VineExpected
 router.post(
   '/unknown/:logId/assign',
@@ -2792,6 +2970,7 @@ router.post(
     try {
       const logId = String(req.params.logId ?? '').trim();
       const body = (req.body ?? {}) as {
+        assignedToName?: string;
         memberCode?: string;
         orderNumber?: string;
         trackingId?: string;
@@ -2800,15 +2979,11 @@ router.post(
         markReceived?: boolean;
       };
 
-      const memberCode = normalizeMemberCode(body.memberCode);
+      const assignedToName = (body.assignedToName ?? '').trim().slice(0, 80);
       const rawTrackingId = (body.trackingId ?? '').trim().toUpperCase();
       const orderNumber =
         (body.orderNumber ?? '').trim() || generateManualOrderNumber();
       const productTitle = (body.productTitle ?? '').trim();
-      if (!memberCode) {
-        res.status(400).json({ error: 'Select Member A, B, or C.' });
-        return;
-      }
       if (!productTitle) {
         res.status(400).json({ error: 'Product Title is required.' });
         return;
@@ -2845,13 +3020,15 @@ router.post(
         const expected = await tx.vineExpected.upsert({
           where: { orderNumber },
           update: {
-            memberCode,
+            assignedToName: assignedToName || undefined,
             productTitle,
             trackingId: trackingId || undefined,
             amwb: (body.amwb ?? '').trim() || undefined,
           },
           create: {
-            memberCode,
+            memberCode: null,
+            assignedToName: assignedToName || log.receiverName || 'Unassigned',
+            assignedToType: 'PERSON',
             orderNumber,
             productTitle,
             trackingId,

@@ -44,7 +44,7 @@ function statusLabel(status: string): string {
 function handoverLabel(item: VineExpectedItem): string {
   const parts: string[] = [];
   if (item.sentToName) parts.push(item.sentToName);
-  else if (item.sentToMemberCode) parts.push(`Member ${item.sentToMemberCode}`);
+  else if (item.assignedToName) parts.push(item.assignedToName);
   if (item.sentToPhone) parts.push(item.sentToPhone);
   return parts.length > 0 ? parts.join('\n') : '—';
 }
@@ -139,7 +139,7 @@ export async function exportVineHubPdf(
 
   const tableRows = items.map((item) => [
     item.productTitle,
-    `Member ${item.memberCode}`,
+    item.assignedToName || item.receivedByReceiverName || 'Unassigned',
     item.trackingId || item.amwb || item.orderNumber || '—',
     statusLabel(item.status),
     formatPdfDate(item.createdAt),
@@ -178,7 +178,7 @@ export async function exportVineHubPdf(
     head: [
       [
         'Product',
-        'Member',
+        'Assigned To',
         'Tracking ID',
         'Status',
         'Added At',
@@ -210,13 +210,13 @@ export async function exportVineHubPdf(
       fillColor: STRIPE,
     },
     columnStyles: {
-      0: { cellWidth: 195, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
-      1: { cellWidth: 56 },
-      2: { cellWidth: 108 },
-      3: { cellWidth: 72 },
+      0: { cellWidth: 185, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
+      1: { cellWidth: 74 },
+      2: { cellWidth: 102 },
+      3: { cellWidth: 70 },
       4: { cellWidth: 76 },
       5: { cellWidth: 84 },
-      6: { cellWidth: 104 },
+      6: { cellWidth: 102 },
       7: { cellWidth: 76 },
     },
     didDrawCell: (data) => {

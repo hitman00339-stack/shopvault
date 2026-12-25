@@ -343,7 +343,7 @@ model VineReceiver {
 
 model VineExpected {
   id                     String    @id @default(uuid())
-  memberCode             String
+  memberCode             String?
   orderNumber            String?   @unique
   productTitle           String
   productImageUrl        String?
@@ -355,6 +355,9 @@ model VineExpected {
   qrPayload              String?
   rawEmailSnippet        String?
   manualEntry            Boolean   @default(false)
+  assignedToName         String?
+  assignedToType         String?   @default("PERSON")
+  autoPublished          Boolean   @default(false)
   status                 String    @default("EXPECTED") // EXPECTED | RECEIVED | SENT | COMPLETED | HANDED_OVER
   receivedAt             DateTime?
   receivedByReceiverId   String?

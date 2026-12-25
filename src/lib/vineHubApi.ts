@@ -21,11 +21,14 @@ export interface VineReceiverProfile {
 
 export interface VineExpectedItem {
   id: string;
-  memberCode: VineMemberCode | string;
+  memberCode: VineMemberCode | string | null;
   orderNumber: string;
   last4: string;
   trackingLast6?: string;
   manualEntry?: boolean;
+  assignedToName?: string | null;
+  assignedToType?: string | null;
+  autoPublished?: boolean;
   productTitle: string;
   productImageUrl: string | null;
   expectedDate: string | null;
@@ -90,6 +93,7 @@ export interface VineAdminListResponse {
   total: number;
   hasMore: boolean;
   publishedProductIds?: string[];
+  assignedNames?: string[];
   counters: {
     pending?: number;
     inDelivery: number;
@@ -247,12 +251,14 @@ export function fetchVineExpected(
   pin: string,
   params?: {
     member?: VineMemberCode | 'ALL';
+    assignedTo?: string;
     status?: VineStatus;
     limit?: number;
     skip?: number;
   },
 ): Promise<VineExpectedResponse> {
   const qs = new URLSearchParams();
+  if (params?.assignedTo?.trim()) qs.set('assignedTo', params.assignedTo.trim());
   if (params?.member && params.member !== 'ALL') qs.set('member', params.member);
   if (params?.status) qs.set('status', params.status);
   qs.set('limit', String(params?.limit ?? 50));
@@ -282,12 +288,40 @@ export interface VineScanMatchResponse {
   matched: boolean;
   autoReceive?: boolean;
   alreadyReceived?: boolean;
+  receivedAt?: string | null;
+  receivedByReceiverName?: string | null;
+  assignedToName?: string | null;
   sessionId?: string;
   tokensCount?: number;
   matchedBy?: string | null;
   item?: VineExpectedItem;
   candidates?: VineExpectedItem[];
   singleCandidate?: VineExpectedItem | null;
+}
+
+export interface VinePersonSummary {
+  name: string;
+  pending: number;
+  receivedHeld: number;
+  sentPending: number;
+  completed: number;
+  items: VineExpectedItem[];
+}
+
+export function fetchVineByPerson(
+  adminAuth: VineAdminAuth,
+  name?: string,
+): Promise<{ people: VinePersonSummary[] }> {
+  const qs = new URLSearchParams();
+  if (name?.trim()) qs.set('name', name.trim());
+  const qStr = qs.toString();
+  return vineFetch<{ people: VinePersonSummary[] }>(
+    `/api/vine-hub/by-person${qStr ? `?${qStr}` : ''}`,
+    {
+      method: 'GET',
+      ...resolveAdminFetchAuth(adminAuth),
+    },
+  );
 }
 
 export function scanMatchVineParcel(
@@ -491,6 +525,7 @@ export function fetchVineAdminList(
   params?: {
     status?: VineStatus | 'ALL';
     member?: VineMemberCode | 'ALL';
+    assignedToName?: string;
     q?: string;
     limit?: number;
     skip?: number;
@@ -498,6 +533,7 @@ export function fetchVineAdminList(
 ): Promise<VineAdminListResponse> {
   const qs = new URLSearchParams();
   if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.assignedToName?.trim()) qs.set('assignedToName', params.assignedToName.trim());
   if (params?.member && params.member !== 'ALL') qs.set('member', params.member);
   if (params?.q?.trim()) qs.set('q', params.q.trim());
   qs.set('limit', String(params?.limit ?? 50));
@@ -566,7 +602,8 @@ export function createManualVineItem(
   payload: {
     productTitle: string;
     trackingId: string;
-    memberCode?: VineMemberCode;
+    assignedToName: string;
+    assignedToType?: 'PERSON' | 'MEDIATOR';
     productImageUrl?: string | null;
     expectedDate?: string | null;
     note?: string | null;
@@ -608,7 +645,8 @@ export function assignVineUnknownLog(
   adminAuth: VineAdminAuth,
   logId: string,
   payload: {
-    memberCode: VineMemberCode;
+    assignedToName?: string;
+    memberCode?: VineMemberCode;
     trackingId?: string;
     orderNumber?: string;
     productTitle: string;
