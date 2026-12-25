@@ -7,14 +7,13 @@ import {
   ChevronUp,
   Clock,
   Info,
-  ListFilter,
   Lock,
   LogOut,
   MoreHorizontal,
   PackageCheck,
   Plus,
-  QrCode,
   RefreshCw,
+  ScanBarcode,
   Search,
   Send,
 } from 'lucide-react';
@@ -127,23 +126,6 @@ function renderTrackingBoldLast6(trackingId: string) {
   );
 }
 
-function useFinePointer(): boolean {
-  const [fine, setFine] = useState(false);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(pointer: fine)');
-    const sync = () => setFine(mq.matches);
-    sync();
-    if (typeof mq.addEventListener === 'function') {
-      mq.addEventListener('change', sync);
-      return () => mq.removeEventListener('change', sync);
-    }
-    mq.addListener(sync);
-    return () => mq.removeListener(sync);
-  }, []);
-  return fine;
-}
-
 function ParcelImage({
   src,
   alt,
@@ -202,6 +184,31 @@ function ParcelImage({
   );
 }
 
+function RowThumb({ src, alt }: { src: string | null; alt: string }) {
+  const [errored, setErrored] = useState(false);
+  const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
+  if (!src || errored) {
+    return (
+      <div
+        className="w-14 h-14 rounded-[var(--r-sm)] border border-line flex items-center justify-center shrink-0"
+        style={{ backgroundColor: 'var(--info-soft)' }}
+      >
+        <span className="sv-body font-bold text-ink-secondary">{initial}</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      onError={() => setErrored(true)}
+      className="w-14 h-14 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
+    />
+  );
+}
+
 function SmallThumb({ src, alt }: { src: string | null; alt: string }) {
   const [errored, setErrored] = useState(false);
   const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
@@ -230,7 +237,6 @@ function SmallThumb({ src, alt }: { src: string | null; alt: string }) {
 export function VineReceiverPage() {
   const queryClient = useQueryClient();
   const shouldReduceMotion = useReducedMotion();
-  const isFinePointer = useFinePointer();
 
   const initialIdentity = useMemo(() => loadVineReceiverIdentity(), []);
   const [pin, setPin] = useState<string>(initialIdentity.pin);
@@ -271,11 +277,6 @@ export function VineReceiverPage() {
   const [disambiguationCandidates, setDisambiguationCandidates] = useState<
     VineExpectedItem[]
   >([]);
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [fallbackCandidates, setFallbackCandidates] = useState<
-    VineExpectedItem[]
-  >([]);
-  const [fallbackSearch, setFallbackSearch] = useState('');
 
   const scanSessionIdRef = useRef<string | null>(null);
   const pendingCodesRef = useRef<Map<string, number>>(new Map());
@@ -287,9 +288,6 @@ export function VineReceiverPage() {
   const scanActiveRef = useRef(false);
   const readCountRef = useRef(0);
 
-  const [receivedIdsOptimistic, setReceivedIdsOptimistic] = useState<Set<string>>(
-    () => new Set(),
-  );
   const [submittingId, setSubmittingId] = useState<string | null>(null);
 
   // Handover recipient sheet
@@ -388,18 +386,6 @@ export function VineReceiverPage() {
     staleTime: 60_000,
   });
 
-  const fallbackExpectedQuery = useQuery({
-    queryKey: ['vine', 'receiver', 'fallback-expected', pin],
-    queryFn: () =>
-      fetchVineExpected(pin, {
-        status: 'EXPECTED',
-        limit: 50,
-        skip: 0,
-      }),
-    enabled: Boolean(pin && fallbackOpen),
-    staleTime: 60_000,
-  });
-
   useEffect(() => {
     if (pin && isError && error instanceof VineApiError && error.status === 401) {
       handleLock();
@@ -484,13 +470,10 @@ export function VineReceiverPage() {
   const startContinuousScan = useCallback(() => {
     unlockAudio();
     resetScanSessionState(true);
-    setFallbackOpen(false);
-    setFallbackSearch('');
     setDisambiguationCandidates([]);
     setMatchedItem(null);
     setConfirmSuccess(false);
     setAlreadyReceivedNotice(null);
-    setFallbackCandidates([]);
     setScanFeedback({ state: 'scanning', hasMiss: false });
     scanActiveRef.current = true;
     setScannerOpen(true);
@@ -503,11 +486,6 @@ export function VineReceiverPage() {
     if (!pin || submittingId === item.id || confirmSuccess) return;
     unlockAudio();
     setSubmittingId(item.id);
-    setReceivedIdsOptimistic((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      return next;
-    });
 
     try {
       const codeForLog =
@@ -519,7 +497,7 @@ export function VineReceiverPage() {
         scanCode: codeForLog,
       });
       setConfirmSuccess(true);
-      void playBeep();
+      await playBeep();
       void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
 
       scanTimerRef.current = window.setTimeout(() => {
@@ -533,11 +511,6 @@ export function VineReceiverPage() {
         );
       }, 650);
     } catch (err) {
-      setReceivedIdsOptimistic((prev) => {
-        const next = new Set(prev);
-        next.delete(item.id);
-        return next;
-      });
       if (err instanceof VineApiError && err.status === 409) {
         setMatchedItem(null);
         setConfirmSuccess(false);
@@ -628,7 +601,7 @@ export function VineReceiverPage() {
             title: existingItem.productTitle,
             detail: res.receivedAt ? formatDateTime(res.receivedAt) : undefined,
           });
-          void playAlreadyBeep();
+          await playAlreadyBeep();
 
           scanTimerRef.current = window.setTimeout(() => {
             setScannerOpen(false);
@@ -655,7 +628,7 @@ export function VineReceiverPage() {
           setLastScanCode(
             sessionRawCodesRef.current.join(' | ').slice(0, 200) || code,
           );
-          triggerHaptic(30);
+          triggerHaptic([30]);
 
           if (matchedCandidates.length > 1) {
             setDisambiguationCandidates(matchedCandidates);
@@ -669,9 +642,6 @@ export function VineReceiverPage() {
         setScanFeedback((prev) =>
           prev.state === 'scanning' ? { ...prev, hasMiss: true } : prev,
         );
-        if (Array.isArray(res.candidates)) {
-          setFallbackCandidates(res.candidates);
-        }
       } catch {
         if (attempt < 1 && scanActiveRef.current) {
           window.setTimeout(() => {
@@ -735,15 +705,6 @@ export function VineReceiverPage() {
     resetScanSessionState(true);
   }, [clearScanTimers, resetScanSessionState]);
 
-  const handlePickManuallyOpen = useCallback(() => {
-    clearScanTimers();
-    scanActiveRef.current = false;
-    codeQueueRef.current = [];
-    setScannerOpen(false);
-    setFallbackSearch('');
-    setFallbackOpen(true);
-  }, [clearScanTimers]);
-
   const handleCancelPopup = useCallback(() => {
     if (confirmSuccess) return;
     setMatchedItem(null);
@@ -766,7 +727,6 @@ export function VineReceiverPage() {
           (presetScan ?? (unknownScanCode || joinedCodes)).trim() || undefined,
       });
       setUnknownOpen(false);
-      setFallbackOpen(false);
       setUnknownNote('');
       setUnknownScanCode('');
       resetScanSessionState(true);
@@ -780,24 +740,6 @@ export function VineReceiverPage() {
       setSavingUnknown(false);
     }
   };
-
-  const fallbackSource = useMemo(() => {
-    if (fallbackCandidates.length > 0) return fallbackCandidates;
-    return fallbackExpectedQuery.data?.items ?? [];
-  }, [fallbackCandidates, fallbackExpectedQuery.data]);
-
-  const fallbackList = useMemo(() => {
-    const q = fallbackSearch.trim().toLowerCase();
-    const list = !q
-      ? fallbackSource
-      : fallbackSource.filter((item) =>
-          [item.productTitle, item.trackingId ?? '', item.trackingLast6 ?? '']
-            .join(' ')
-            .toLowerCase()
-            .includes(q),
-        );
-    return list.slice(0, 12);
-  }, [fallbackSource, fallbackSearch]);
 
   if (!pin) {
     return (
@@ -853,10 +795,7 @@ export function VineReceiverPage() {
 
   const fadeProps = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
-    : { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 } };
-  const cardHover =
-    !shouldReduceMotion && isFinePointer ? { scale: 1.02 } : undefined;
-  const cardTap = !shouldReduceMotion ? { scale: 0.98 } : undefined;
+    : { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 } };
 
   return (
     <div
@@ -978,8 +917,8 @@ export function VineReceiverPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-3 sm:px-6 pt-3 flex flex-col gap-3">
-        {/* Scan CTA Block */}
-        <section aria-label="Barcode scanner" className="flex flex-col gap-2">
+        {/* Compact Scan Barcode CTA Block (Scan-Only Claim) */}
+        <section aria-label="Barcode scanner" className="flex flex-col gap-1.5">
           <Button
             type="button"
             variant="primary"
@@ -987,27 +926,17 @@ export function VineReceiverPage() {
             fullWidth
             loading={isMatching && !scannerOpen}
             onClick={startContinuousScan}
-            leftIcon={<QrCode className="w-6 h-6" aria-hidden="true" />}
-            className="min-h-14"
+            leftIcon={<ScanBarcode className="w-5 h-5" aria-hidden="true" />}
+            className="min-h-12 py-2.5"
           >
             Scan Barcode
           </Button>
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <p className="sv-micro text-ink-secondary m-0 leading-snug flex-1 min-w-0">
-              First receiver to scan &amp; tap OK, Received claims the parcel.
-            </p>
-            <button
-              type="button"
-              onClick={handlePickManuallyOpen}
-              className="inline-flex items-center gap-1.5 min-h-11 px-2 border-0 bg-transparent text-accent sv-label font-medium cursor-pointer shrink-0"
-            >
-              <ListFilter className="w-4 h-4" aria-hidden="true" />
-              <span>Pick Manually</span>
-            </button>
-          </div>
+          <p className="sv-micro text-ink-secondary m-0 px-1 leading-snug">
+            Scan a matching barcode and tap OK, Received to claim a parcel.
+          </p>
         </section>
 
-        {/* Search */}
+        {/* Search (view/filter only) */}
         <div className="w-full sm:max-w-md">
           <Input
             type="search"
@@ -1026,19 +955,15 @@ export function VineReceiverPage() {
           />
         </div>
 
-        {/* Cards Grid */}
+        {/* Compact Vertical Product List */}
         {isLoading ? (
-          <div
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
-            aria-busy="true"
-          >
-            {[0, 1, 2].map((idx) => (
-              <Card key={idx} className="p-0 overflow-hidden flex flex-col">
-                <div className="aspect-[4/3] w-full sv-skeleton" />
-                <div className="p-3 flex flex-col gap-2">
-                  <Skeleton variant="heading" />
+          <div className="flex flex-col gap-2" aria-busy="true">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <Card key={idx} className="p-2.5 flex items-center gap-3">
+                <Skeleton variant="card" className="w-14 h-14 shrink-0" />
+                <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                   <Skeleton variant="text" />
-                  <Skeleton variant="pill" />
+                  <Skeleton variant="pill" className="w-28" />
                 </div>
               </Card>
             ))}
@@ -1075,183 +1000,116 @@ export function VineReceiverPage() {
           />
         ) : (
           <>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="flex flex-col gap-2">
               {allItems.map((item, idx) => {
-                const isOptimisticDone = receivedIdsOptimistic.has(item.id);
                 const isBusy = submittingId === item.id;
                 const statusBadge = getStatusBadge(item.status);
                 const isCompleted =
                   item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
+                const last6 =
+                  item.trackingLast6 ||
+                  (item.trackingId ? item.trackingId.slice(-6) : '');
 
                 return (
                   <motion.div
                     key={item.id}
                     {...fadeProps}
-                    whileHover={cardHover}
-                    whileTap={cardTap}
                     transition={{
-                      duration: 0.22,
-                      delay: shouldReduceMotion ? 0 : Math.min(idx, 8) * 0.03,
+                      duration: 0.18,
+                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.02,
                     }}
-                    className="flex min-w-0"
+                    className="min-w-0"
                   >
                     <Card
-                      className="p-0 overflow-hidden flex flex-col w-full min-w-0"
+                      className="p-2.5 flex items-start sm:items-center gap-3 w-full min-w-0"
                       style={{
                         borderLeft:
                           item.status === 'EXPECTED'
-                            ? '4px solid var(--danger)'
+                            ? '3px solid var(--danger)'
                             : item.status === 'RECEIVED'
-                              ? '4px solid var(--success)'
+                              ? '3px solid var(--success)'
                               : undefined,
                       }}
                     >
-                      <div className="relative p-2 pb-0">
-                        <ParcelImage
-                          src={item.productImageUrl}
-                          alt={item.productTitle}
-                          aspectClass="aspect-[4/3]"
-                          roundedClass="rounded-[var(--r-md)]"
-                        />
-                        <span
-                          className="absolute top-4 left-4 max-w-[52%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
-                          style={{ boxShadow: 'var(--elev-1)' }}
-                        >
-                          <span
-                            className={`sv-chip truncate ${
-                              item.status === 'EXPECTED'
-                                ? 'sv-chip--warning'
-                                : 'sv-chip--purple'
-                            }`}
-                          >
-                            {item.status === 'EXPECTED'
-                              ? 'Unclaimed'
-                              : item.receivedByReceiverName || receiverName}
-                          </span>
-                        </span>
-                        <span
-                          className="absolute top-4 right-4 max-w-[46%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
-                          style={{ boxShadow: 'var(--elev-1)' }}
-                        >
-                          <span className={`${statusBadge.cls} truncate`}>
-                            {statusBadge.label}
-                          </span>
-                        </span>
-                      </div>
+                      <RowThumb
+                        src={item.productImageUrl}
+                        alt={item.productTitle}
+                      />
 
-                      <div className="p-3 flex flex-col gap-2 flex-1 min-w-0">
-                        <h2 className="sv-body font-semibold text-ink m-0 line-clamp-2 leading-snug">
-                          {item.productTitle}
-                        </h2>
+                      <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="flex-1 min-w-0 flex flex-col gap-1">
+                          <h2 className="sv-label font-semibold text-ink m-0 line-clamp-2 leading-snug">
+                            {item.productTitle}
+                          </h2>
 
-                        <div className="flex flex-col gap-1 text-ink-secondary min-w-0">
-                          {item.trackingId && (
-                            <span className="sv-label tabular-nums break-all">
-                              Tracking: {renderTrackingBoldLast6(item.trackingId)}
-                            </span>
-                          )}
-                          {item.expectedDate && activeTab === 'EXPECTED' && (
-                            <span className="sv-micro text-ink-tertiary">
-                              Expected: {item.expectedDate}
-                            </span>
-                          )}
-                          {item.receivedAt && activeTab !== 'EXPECTED' && (
-                            <span className="sv-chip sv-chip--success self-start tabular-nums">
-                              Received by {item.receivedByReceiverName || receiverName}{' '}
-                              · {formatTimeOnly(item.receivedAt)}
-                            </span>
-                          )}
-                          {item.sentAt && (activeTab === 'SENT' || isCompleted) && (
-                            <span className="sv-micro text-ink-secondary">
-                              Sent by{' '}
-                              {item.sentByReceiverName || item.sentBy || 'Receiver'}{' '}
-                              → {formatHandover(item)}
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                            {item.trackingId && (
+                              <span className="sv-micro text-ink-secondary tabular-nums">
+                                …<strong className="font-bold text-ink">{last6.toUpperCase()}</strong>
+                              </span>
+                            )}
+                            {item.expectedDate && activeTab === 'EXPECTED' && (
+                              <span className="sv-micro text-ink-tertiary">
+                                {item.expectedDate}
+                              </span>
+                            )}
+                            {item.receivedAt && activeTab === 'RECEIVED' && (
+                              <span className="sv-micro text-ink-secondary tabular-nums">
+                                {formatTimeOnly(item.receivedAt)}
+                              </span>
+                            )}
+                            {item.sentAt && (activeTab === 'SENT' || isCompleted) && (
+                              <span className="sv-micro text-ink-secondary truncate">
+                                → {formatHandover(item)}
+                              </span>
+                            )}
+                            {activeTab === 'EXPECTED' && (
+                              <span className="sv-chip sv-chip--warning">
+                                Unclaimed
+                              </span>
+                            )}
+                            {activeTab === 'SENT' && (
+                              <span className="sv-chip sv-chip--blue">
+                                <Clock className="w-3 h-3" aria-hidden="true" />
+                                <span>Awaiting Approval</span>
+                              </span>
+                            )}
+                            {isCompleted && (
+                              <span className="sv-chip sv-chip--success">
+                                {statusBadge.label}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="mt-auto pt-1.5 flex flex-col gap-2">
-                          {activeTab === 'EXPECTED' && (
+                        {activeTab === 'RECEIVED' && (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <Button
                               type="button"
-                              variant={isOptimisticDone ? 'secondary' : 'primary'}
-                              size="lg"
-                              fullWidth
-                              disabled={isOptimisticDone}
-                              leftIcon={
-                                <CheckCircle2
-                                  className={`w-5 h-5 ${
-                                    isOptimisticDone ? 'text-success' : ''
-                                  }`.trim()}
-                                  aria-hidden="true"
-                                />
-                              }
-                              onClick={() => {
-                                unlockAudio();
-                                setConfirmSuccess(false);
-                                setMatchedItem(item);
-                              }}
-                              className="min-h-13"
+                              variant="secondary"
+                              size="sm"
+                              loading={isBusy}
+                              leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleMarkSent(item)}
+                              className="min-h-11 px-3"
                             >
-                              Mark Received
+                              Sent
                             </Button>
-                          )}
-
-                          {activeTab === 'RECEIVED' && (
-                            <div className="flex items-center gap-2">
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="lg"
-                                fullWidth
-                                loading={isBusy}
-                                leftIcon={<Send className="w-5 h-5" aria-hidden="true" />}
-                                onClick={() => void handleMarkSent(item)}
-                                className="min-h-13 flex-1"
-                              >
-                                Sent / Gone
-                              </Button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                aria-label="Send recipient details"
-                                onClick={() => {
-                                  setHandoverTarget(item);
-                                  setHandoverName('');
-                                  setHandoverPhone('');
-                                }}
-                                className="inline-flex items-center justify-center min-w-13 min-h-13 rounded-[var(--r-md)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
-                              >
-                                <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-
-                          {activeTab === 'SENT' && (
-                            <div className="pt-2 border-t border-line flex flex-col gap-1">
-                              <span className="sv-chip sv-chip--blue self-start">
-                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Awaiting Admin Approval</span>
-                              </span>
-                              <span className="sv-micro text-ink-tertiary tabular-nums">
-                                Sent at {formatDateTime(item.sentAt)}
-                              </span>
-                            </div>
-                          )}
-
-                          {isCompleted && (
-                            <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                              <span className="sv-chip sv-chip--success">
-                                Completed
-                              </span>
-                              {item.approvedAt && (
-                                <span className="sv-micro text-ink-tertiary tabular-nums">
-                                  {formatDateTime(item.approvedAt)}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              aria-label="Send recipient details"
+                              onClick={() => {
+                                setHandoverTarget(item);
+                                setHandoverName('');
+                                setHandoverPhone('');
+                              }}
+                              className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-[var(--r-sm)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
+                            >
+                              <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </Card>
                   </motion.div>
@@ -1371,7 +1229,6 @@ export function VineReceiverPage() {
             scanFeedback={scanFeedback}
             onClose={handleScannerClose}
             onCodeDetected={handleCodeDetected}
-            onPickManually={handlePickManuallyOpen}
           />
         </Suspense>
       )}
@@ -1549,91 +1406,6 @@ export function VineReceiverPage() {
           >
             Cancel
           </Button>
-        </div>
-      </BottomSheet>
-
-      {/* Manual Picker Fallback Sheet */}
-      <BottomSheet
-        open={fallbackOpen}
-        onClose={() => {
-          setFallbackOpen(false);
-          resetScanSessionState(true);
-        }}
-        title="Pick Unclaimed Parcel"
-        variant="modal"
-      >
-        <div className="flex flex-col gap-3">
-          <Input
-            type="search"
-            value={fallbackSearch}
-            onChange={(e) => setFallbackSearch(e.target.value)}
-            onClear={() => setFallbackSearch('')}
-            placeholder="Filter by tracking last6 or title"
-            aria-label="Filter unclaimed parcels"
-            leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
-          />
-
-          <div className="flex flex-col gap-2 max-h-72 overflow-y-auto">
-            {fallbackExpectedQuery.isLoading && fallbackSource.length === 0 ? (
-              <Skeleton variant="card" />
-            ) : fallbackList.length === 0 ? (
-              <p className="sv-label text-ink-secondary text-center py-4 m-0">
-                No matching unclaimed parcels found.
-              </p>
-            ) : (
-              fallbackList.map((cand) => (
-                <button
-                  key={cand.id}
-                  type="button"
-                  onClick={() => {
-                    setFallbackOpen(false);
-                    setConfirmSuccess(false);
-                    setMatchedItem(cand);
-                  }}
-                  className="p-2.5 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer min-h-16"
-                >
-                  <SmallThumb src={cand.productImageUrl} alt={cand.productTitle} />
-                  <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-                    <span className="sv-label font-semibold text-ink line-clamp-2">
-                      {cand.productTitle}
-                    </span>
-                    <span className="sv-micro text-ink-secondary tabular-nums">
-                      Unclaimed
-                      {cand.trackingId
-                        ? ` · …${cand.trackingLast6 || cand.trackingId.slice(-6)}`
-                        : ''}
-                    </span>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-            <Button
-              type="button"
-              variant="secondary"
-              loading={savingUnknown}
-              onClick={() =>
-                void handleSaveUnknown(
-                  undefined,
-                  sessionRawCodesRef.current.join(' | ').slice(0, 200) || undefined,
-                )
-              }
-              className="min-h-12"
-            >
-              Save as Unknown
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
-              onClick={startContinuousScan}
-              className="min-h-12"
-            >
-              Scan Again
-            </Button>
-          </div>
         </div>
       </BottomSheet>
 

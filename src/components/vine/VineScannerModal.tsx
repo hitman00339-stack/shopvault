@@ -1,7 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Flashlight, FlashlightOff, QrCode, X } from 'lucide-react';
+import { Camera, Flashlight, FlashlightOff, ScanBarcode, X } from 'lucide-react';
 import { unlockAudio } from '../../lib/vineBeep';
 import { BottomSheet, Button, Chip, Input } from '../ui';
+
+const BARCODE_DETECTOR_FORMATS = [
+  'code_128',
+  'code_39',
+  'code_93',
+  'itf',
+  'ean_13',
+  'ean_8',
+  'upc_a',
+  'upc_e',
+  'codabar',
+] as const;
 
 export interface VineScanFeedback {
   state: 'scanning' | 'matched' | 'already';
@@ -17,7 +29,6 @@ export interface VineScannerModalProps {
   readCount?: number;
   scanFeedback?: VineScanFeedback;
   onCodeDetected?: (code: string) => void;
-  onPickManually?: () => void;
   onDetected?: (code: string) => void;
 }
 
@@ -25,9 +36,10 @@ interface NativeBarcodeDetector {
   detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
 }
 
-type BarcodeDetectorCtor = new (opts?: {
-  formats?: string[];
-}) => NativeBarcodeDetector;
+type BarcodeDetectorCtor = {
+  new (opts: { formats: string[] }): NativeBarcodeDetector;
+  getSupportedFormats?: () => Promise<string[]>;
+};
 
 const QR_READER_ID = 'vine-qr-reader';
 
@@ -122,8 +134,8 @@ function hardenVideoElement(video: HTMLVideoElement): void {
 }
 
 /**
- * Lazy-loaded continuous multi-code Amazon label scanner.
- * Keeps camera running across failed codes in continuousMode with zero fail UI.
+ * Lazy-loaded continuous barcode-only shipping label scanner.
+ * Keeps camera running across failed reads in continuousMode with zero fail UI.
  */
 export function VineScannerModal({
   open,
@@ -132,7 +144,6 @@ export function VineScannerModal({
   readCount = 0,
   scanFeedback = { state: 'scanning' },
   onCodeDetected,
-  onPickManually,
   onDetected,
 }: VineScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -263,14 +274,17 @@ export function VineScannerModal({
         );
         if (cancelled) return;
 
-        // Barcode formats prioritized for shipping labels
+        // Strictly 1D shipping-label barcodes only
         const formatsToSupport = [
           Html5QrcodeSupportedFormats.CODE_128,
           Html5QrcodeSupportedFormats.CODE_39,
           Html5QrcodeSupportedFormats.CODE_93,
           Html5QrcodeSupportedFormats.ITF,
-          Html5QrcodeSupportedFormats.QR_CODE,
-          Html5QrcodeSupportedFormats.DATA_MATRIX,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.CODABAR,
         ];
 
         const scanner = new Html5Qrcode(QR_READER_ID, {
@@ -279,8 +293,8 @@ export function VineScannerModal({
         });
         activeHtml5Scanner = scanner;
 
-        const boxW = Math.min(250, Math.max(170, Math.floor(readerEl.clientWidth * 0.76)));
-        const boxH = Math.min(190, Math.max(140, Math.floor(boxW * 0.72)));
+        const boxW = Math.min(300, Math.max(200, Math.floor(readerEl.clientWidth * 0.85)));
+        const boxH = Math.min(140, Math.max(96, Math.floor(boxW * 0.45)));
 
         await scanner.start(
           { facingMode: 'environment' },
@@ -359,21 +373,27 @@ export function VineScannerModal({
             probeTorch(stream.getVideoTracks()[0] ?? null);
             setCameraReady(true);
 
-            let detector: NativeBarcodeDetector;
-            try {
-              detector = new Detector({
-                formats: [
-                  'code_128',
-                  'code_39',
-                  'code_93',
-                  'itf',
-                  'qr_code',
-                  'data_matrix',
-                ],
-              });
-            } catch {
-              detector = new Detector();
+            let activeFormats: string[] = [...BARCODE_DETECTOR_FORMATS];
+            if (typeof Detector.getSupportedFormats === 'function') {
+              try {
+                const supported = new Set(
+                  (await Detector.getSupportedFormats()).map((f) =>
+                    f.toLowerCase(),
+                  ),
+                );
+                activeFormats = BARCODE_DETECTOR_FORMATS.filter((f) =>
+                  supported.has(f),
+                );
+              } catch {
+                // Keep explicit barcode allowlist
+              }
             }
+
+            if (activeFormats.length === 0) {
+              throw new Error('No supported 1D barcode formats in BarcodeDetector');
+            }
+
+            const detector = new Detector({ formats: activeFormats });
 
             const scanLoop = async () => {
               if (cancelled) return;
@@ -596,25 +616,15 @@ export function VineScannerModal({
           </p>
         )}
 
-        {/* Secondary links: Enter code manually / Pick manually */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        {/* Optional manual barcode entry fallback (still verified by server match) */}
+        <div className="flex items-center justify-start pt-1">
           <button
             type="button"
             onClick={() => setManualOpen((v) => !v)}
-            className="sv-label font-medium text-accent border-0 bg-transparent px-1 min-h-[44px] inline-flex items-center cursor-pointer"
+            className="sv-label font-medium text-accent border-0 bg-transparent px-1 min-h-11 inline-flex items-center cursor-pointer"
           >
-            {manualOpen ? 'Hide manual input' : 'Enter code manually'}
+            {manualOpen ? 'Hide manual input' : 'Type barcode manually'}
           </button>
-
-          {onPickManually && (
-            <button
-              type="button"
-              onClick={onPickManually}
-              className="sv-label font-medium text-ink-secondary border-0 bg-transparent px-1 min-h-[44px] inline-flex items-center cursor-pointer"
-            >
-              Pick manually
-            </button>
-          )}
         </div>
 
         {manualOpen && (
@@ -640,7 +650,7 @@ export function VineScannerModal({
                 onChange={(e) => setManualCode(e.target.value)}
                 placeholder="Tracking ID / Barcode"
                 aria-label="Enter tracking barcode manually"
-                leftIcon={<QrCode className="w-4 h-4" aria-hidden="true" />}
+                leftIcon={<ScanBarcode className="w-4 h-4" aria-hidden="true" />}
               />
             </div>
             <Button
