@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  User,
 } from 'lucide-react';
 import {
   BottomSheet,
@@ -61,12 +60,13 @@ const VineScannerModal = lazy(() =>
 );
 
 const STATUS_TABS: Array<{
-  id: Extract<VineStatus, 'EXPECTED' | 'RECEIVED' | 'SENT'>;
+  id: Extract<VineStatus, 'EXPECTED' | 'RECEIVED' | 'SENT' | 'COMPLETED'>;
   label: string;
 }> = [
-  { id: 'EXPECTED', label: 'Pending' },
-  { id: 'RECEIVED', label: 'Received' },
-  { id: 'SENT', label: 'Sent' },
+  { id: 'EXPECTED', label: 'Shared Pending' },
+  { id: 'RECEIVED', label: 'My Received' },
+  { id: 'SENT', label: 'My Sent' },
+  { id: 'COMPLETED', label: 'Completed' },
 ];
 
 const PAGE_LIMIT = 50;
@@ -110,7 +110,7 @@ function formatTimeOnly(iso: string | null): string {
 }
 
 function formatHandover(item: VineExpectedItem): string {
-  const label = item.sentToName || item.assignedToName || 'Gone';
+  const label = item.sentToName || 'Gone';
   return item.sentToPhone ? `${label} (${item.sentToPhone})` : label;
 }
 
@@ -241,10 +241,9 @@ export function VineReceiverPage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState(false);
 
-  const [viewScope, setViewScope] = useState<'MINE' | 'ALL'>('MINE');
-  const [activeTab, setActiveTab] = useState<'EXPECTED' | 'RECEIVED' | 'SENT'>(
-    'EXPECTED',
-  );
+  const [activeTab, setActiveTab] = useState<
+    'EXPECTED' | 'RECEIVED' | 'SENT' | 'COMPLETED'
+  >('EXPECTED');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
 
@@ -260,7 +259,7 @@ export function VineReceiverPage() {
     state: 'scanning',
   });
 
-  // Smooth Confirm Popup state ("OK, Received ✓")
+  // Smooth Claim Popup state ("OK, Received ✓")
   const [matchedItem, setMatchedItem] = useState<VineExpectedItem | null>(null);
   const [confirmSuccess, setConfirmSuccess] = useState(false);
   const [alreadyReceivedNotice, setAlreadyReceivedNotice] = useState<{
@@ -300,7 +299,7 @@ export function VineReceiverPage() {
   const [handoverName, setHandoverName] = useState('');
   const [handoverPhone, setHandoverPhone] = useState('');
 
-  // Unknown Package modal (no A/B/C)
+  // Unknown Package modal
   const [unknownOpen, setUnknownOpen] = useState(false);
   const [unknownNote, setUnknownNote] = useState('');
   const [unknownScanCode, setUnknownScanCode] = useState('');
@@ -317,11 +316,6 @@ export function VineReceiverPage() {
     [],
   );
 
-  const assignedFilter =
-    viewScope === 'MINE' && receiverName && receiverName !== 'Receiver'
-      ? receiverName
-      : undefined;
-
   const handleLock = useCallback(() => {
     clearVineReceiverIdentity();
     setPin('');
@@ -331,7 +325,7 @@ export function VineReceiverPage() {
     setExtraItems([]);
     setSkipCount(0);
     setReceivedTodayOpen(false);
-    setViewScope('MINE');
+    setActiveTab('EXPECTED');
     queryClient.removeQueries({ queryKey: ['vine', 'receiver'] });
   }, [queryClient]);
 
@@ -372,11 +366,11 @@ export function VineReceiverPage() {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['vine', 'receiver', activeTab, pin, viewScope, assignedFilter ?? 'ALL'],
+    queryKey: ['vine', 'receiver', activeTab, pin, debouncedSearch],
     queryFn: () =>
       fetchVineExpected(pin, {
-        assignedTo: assignedFilter,
         status: activeTab,
+        q: debouncedSearch,
         limit: PAGE_LIMIT,
         skip: 0,
       }),
@@ -424,25 +418,6 @@ export function VineReceiverPage() {
     return merged;
   }, [listData, extraItems]);
 
-  const filteredItems = useMemo(() => {
-    const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return allItems;
-    return allItems.filter((item) => {
-      const hay = [
-        item.productTitle,
-        item.trackingId ?? '',
-        item.trackingLast6 ?? '',
-        item.assignedToName ?? '',
-        item.receivedByReceiverName ?? '',
-        item.recipient ?? '',
-        item.sentToName ?? '',
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [allItems, debouncedSearch]);
-
   const resetPagination = () => {
     setExtraItems([]);
     setSkipCount(0);
@@ -454,8 +429,8 @@ export function VineReceiverPage() {
     try {
       const nextSkip = skipCount + PAGE_LIMIT;
       const res = await fetchVineExpected(pin, {
-        assignedTo: assignedFilter,
         status: activeTab,
+        q: debouncedSearch,
         limit: PAGE_LIMIT,
         skip: nextSkip,
       });
@@ -563,8 +538,14 @@ export function VineReceiverPage() {
         next.delete(item.id);
         return next;
       });
+      if (err instanceof VineApiError && err.status === 409) {
+        setMatchedItem(null);
+        setConfirmSuccess(false);
+        resetScanSessionState(true);
+        void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
+      }
       showToast(
-        err instanceof Error ? err.message : 'Failed to mark parcel received.',
+        err instanceof Error ? err.message : 'Failed to claim parcel.',
         'danger',
       );
     } finally {
@@ -588,8 +569,7 @@ export function VineReceiverPage() {
         item.id,
         {
           sentBy: receiverName,
-          sentToName:
-            recipientOpts?.sentToName || item.assignedToName || receiverName,
+          sentToName: recipientOpts?.sentToName || 'Gone',
           sentToPhone: recipientOpts?.sentToPhone,
         },
         'receiver',
@@ -613,9 +593,8 @@ export function VineReceiverPage() {
   const handleHandoverSheetSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!handoverTarget) return;
-    const recipient = handoverName.trim() || handoverTarget.assignedToName || 'Gone';
     void handleMarkSent(handoverTarget, {
-      sentToName: recipient,
+      sentToName: handoverName.trim() || 'Gone',
       sentToPhone: handoverPhone.trim() || undefined,
     });
   };
@@ -668,7 +647,6 @@ export function VineReceiverPage() {
         }
 
         if (res.matched && (res.item || matchedCandidates.length > 0)) {
-          // Close camera, light tick, open SMOOTH popup with "OK, Received ✓"
           clearScanTimers();
           scanActiveRef.current = false;
           codeQueueRef.current = [];
@@ -688,7 +666,6 @@ export function VineReceiverPage() {
           return;
         }
 
-        // Silent miss -> stay RED, keep camera open
         setScanFeedback((prev) =>
           prev.state === 'scanning' ? { ...prev, hasMiss: true } : prev,
         );
@@ -814,12 +791,7 @@ export function VineReceiverPage() {
     const list = !q
       ? fallbackSource
       : fallbackSource.filter((item) =>
-          [
-            item.productTitle,
-            item.trackingId ?? '',
-            item.trackingLast6 ?? '',
-            item.assignedToName ?? '',
-          ]
+          [item.productTitle, item.trackingId ?? '', item.trackingLast6 ?? '']
             .join(' ')
             .toLowerCase()
             .includes(q),
@@ -835,7 +807,7 @@ export function VineReceiverPage() {
             <Logo size="md" />
             <h1 className="sv-h2 text-ink m-0">Vine Receiver</h1>
             <p className="sv-label text-ink-secondary m-0">
-              Sign in with your Receiver PIN to scan parcels.
+              Sign in with your Receiver PIN to scan and claim parcels.
             </p>
           </div>
           <form onSubmit={handlePinSubmit} className="flex flex-col gap-3">
@@ -868,8 +840,12 @@ export function VineReceiverPage() {
 
   const counters = listData?.counters ?? {
     toReceive: 0,
+    sharedPending: 0,
     received: 0,
+    myReceived: 0,
     sentPending: 0,
+    mySent: 0,
+    completed: 0,
     receivedToday: 0,
   };
 
@@ -944,7 +920,7 @@ export function VineReceiverPage() {
                 color: 'var(--danger)',
               }}
             >
-              Pending {counters.toReceive}
+              Shared Pending {counters.sharedPending ?? counters.toReceive}
             </span>
             <span
               className="sv-chip shrink-0 tabular-nums"
@@ -953,7 +929,7 @@ export function VineReceiverPage() {
                 color: 'var(--success)',
               }}
             >
-              Received {counters.received}
+              My Received {counters.myReceived ?? counters.received}
             </span>
             <span
               className="sv-chip shrink-0 tabular-nums"
@@ -962,7 +938,7 @@ export function VineReceiverPage() {
                 color: 'var(--warning)',
               }}
             >
-              Sent {counters.sentPending}
+              My Sent {counters.mySent ?? counters.sentPending}
             </span>
           </div>
 
@@ -974,10 +950,12 @@ export function VineReceiverPage() {
               const active = activeTab === tab.id;
               const count =
                 tab.id === 'EXPECTED'
-                  ? counters.toReceive
+                  ? counters.sharedPending ?? counters.toReceive
                   : tab.id === 'RECEIVED'
-                    ? counters.received
-                    : counters.sentPending;
+                    ? counters.myReceived ?? counters.received
+                    : tab.id === 'SENT'
+                      ? counters.mySent ?? counters.sentPending
+                      : counters.completed ?? 0;
               return (
                 <button
                   key={tab.id}
@@ -1016,7 +994,7 @@ export function VineReceiverPage() {
           </Button>
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <p className="sv-micro text-ink-secondary m-0 leading-snug flex-1 min-w-0">
-              RED while scanning · popup opens on match to tap OK, Received ✓.
+              First receiver to scan &amp; tap OK, Received claims the parcel.
             </p>
             <button
               type="button"
@@ -1029,53 +1007,23 @@ export function VineReceiverPage() {
           </div>
         </section>
 
-        {/* Scope Toggle ("My Products" default vs "All Pending") + Search */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div
-            role="group"
-            aria-label="Product list scope"
-            className="flex items-center gap-2 shrink-0"
-          >
-            <button
-              type="button"
-              aria-pressed={viewScope === 'MINE'}
-              onClick={() => {
-                setViewScope('MINE');
-                resetPagination();
-              }}
-              className={`sv-chip cursor-pointer min-h-11 px-4 ${
-                viewScope === 'MINE' ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
-              }`.trim()}
-            >
-              <User className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>My Products</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewScope === 'ALL'}
-              onClick={() => {
-                setViewScope('ALL');
-                resetPagination();
-              }}
-              className={`sv-chip cursor-pointer min-h-11 px-4 ${
-                viewScope === 'ALL' ? 'sv-chip--info font-semibold' : 'sv-chip--neutral'
-              }`.trim()}
-            >
-              All Pending
-            </button>
-          </div>
-
-          <div className="w-full sm:flex-1 sm:max-w-sm">
-            <Input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onClear={() => setSearch('')}
-              placeholder="Search tracking last6 / title / person"
-              aria-label="Search parcels"
-              leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
-            />
-          </div>
+        {/* Search */}
+        <div className="w-full sm:max-w-md">
+          <Input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              resetPagination();
+            }}
+            onClear={() => {
+              setSearch('');
+              resetPagination();
+            }}
+            placeholder="Search tracking last6 or product title"
+            aria-label="Search parcels"
+            leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
+          />
         </div>
 
         {/* Cards Grid */}
@@ -1108,43 +1056,32 @@ export function VineReceiverPage() {
               onClick: () => void refetch(),
             }}
           />
-        ) : filteredItems.length === 0 ? (
+        ) : allItems.length === 0 ? (
           <EmptyState
             title={
-              viewScope === 'MINE'
-                ? activeTab === 'EXPECTED'
-                  ? `No pending parcels assigned to ${receiverName}`
-                  : activeTab === 'RECEIVED'
-                    ? 'No received parcels held by you'
-                    : 'No sent parcels awaiting approval'
-                : activeTab === 'EXPECTED'
-                  ? 'No pending parcels waiting'
-                  : activeTab === 'RECEIVED'
-                    ? 'No received parcels waiting handover'
-                    : 'No sent parcels awaiting approval'
+              activeTab === 'EXPECTED'
+                ? 'No unclaimed parcels in the shared pool'
+                : activeTab === 'RECEIVED'
+                  ? 'No parcels currently held by you'
+                  : activeTab === 'SENT'
+                    ? 'No sent parcels awaiting approval'
+                    : 'No completed parcels yet'
             }
             description={
-              viewScope === 'MINE' && activeTab === 'EXPECTED'
-                ? 'Switch to "All Pending" to check unassigned parcels or scan any barcode directly.'
-                : 'Use Scan Barcode above when a parcel arrives.'
-            }
-            action={
-              viewScope === 'MINE'
-                ? {
-                    label: 'View All Pending',
-                    onClick: () => setViewScope('ALL'),
-                  }
-                : undefined
+              activeTab === 'EXPECTED'
+                ? 'When Admin adds a new parcel, it appears here for every receiver until someone scans and claims it.'
+                : 'Scan a barcode from Shared Pending to claim a parcel.'
             }
           />
         ) : (
           <>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredItems.map((item, idx) => {
+              {allItems.map((item, idx) => {
                 const isOptimisticDone = receivedIdsOptimistic.has(item.id);
                 const isBusy = submittingId === item.id;
                 const statusBadge = getStatusBadge(item.status);
-                const assignedLabel = item.assignedToName || 'Unassigned';
+                const isCompleted =
+                  item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
 
                 return (
                   <motion.div
@@ -1180,8 +1117,16 @@ export function VineReceiverPage() {
                           className="absolute top-4 left-4 max-w-[52%] rounded-full bg-surface border border-line inline-flex overflow-hidden"
                           style={{ boxShadow: 'var(--elev-1)' }}
                         >
-                          <span className="sv-chip sv-chip--purple truncate">
-                            {assignedLabel}
+                          <span
+                            className={`sv-chip truncate ${
+                              item.status === 'EXPECTED'
+                                ? 'sv-chip--warning'
+                                : 'sv-chip--purple'
+                            }`}
+                          >
+                            {item.status === 'EXPECTED'
+                              ? 'Unclaimed'
+                              : item.receivedByReceiverName || receiverName}
                           </span>
                         </span>
                         <span
@@ -1212,25 +1157,17 @@ export function VineReceiverPage() {
                           )}
                           {item.receivedAt && activeTab !== 'EXPECTED' && (
                             <span className="sv-chip sv-chip--success self-start tabular-nums">
-                              Received ✓
-                              {item.receivedByReceiverName
-                                ? ` by ${item.receivedByReceiverName}`
-                                : ''}{' '}
+                              Received by {item.receivedByReceiverName || receiverName}{' '}
                               · {formatTimeOnly(item.receivedAt)}
                             </span>
                           )}
-                          {item.sentAt &&
-                            (activeTab === 'SENT' ||
-                              item.status === 'COMPLETED' ||
-                              item.status === 'HANDED_OVER') && (
-                              <span className="sv-micro text-ink-secondary">
-                                Sent by{' '}
-                                {item.sentByReceiverName ||
-                                  item.sentBy ||
-                                  'Receiver'}{' '}
-                                → {formatHandover(item)}
-                              </span>
-                            )}
+                          {item.sentAt && (activeTab === 'SENT' || isCompleted) && (
+                            <span className="sv-micro text-ink-secondary">
+                              Sent by{' '}
+                              {item.sentByReceiverName || item.sentBy || 'Receiver'}{' '}
+                              → {formatHandover(item)}
+                            </span>
+                          )}
                         </div>
 
                         <div className="mt-auto pt-1.5 flex flex-col gap-2">
@@ -1277,10 +1214,10 @@ export function VineReceiverPage() {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                aria-label="Send to another person"
+                                aria-label="Send recipient details"
                                 onClick={() => {
                                   setHandoverTarget(item);
-                                  setHandoverName(item.assignedToName || '');
+                                  setHandoverName('');
                                   setHandoverPhone('');
                                 }}
                                 className="inline-flex items-center justify-center min-w-13 min-h-13 rounded-[var(--r-md)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
@@ -1294,11 +1231,24 @@ export function VineReceiverPage() {
                             <div className="pt-2 border-t border-line flex flex-col gap-1">
                               <span className="sv-chip sv-chip--blue self-start">
                                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Sent — Awaiting Admin Approval</span>
+                                <span>Awaiting Admin Approval</span>
                               </span>
                               <span className="sv-micro text-ink-tertiary tabular-nums">
                                 Sent at {formatDateTime(item.sentAt)}
                               </span>
+                            </div>
+                          )}
+
+                          {isCompleted && (
+                            <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
+                              <span className="sv-chip sv-chip--success">
+                                Completed
+                              </span>
+                              {item.approvedAt && (
+                                <span className="sv-micro text-ink-tertiary tabular-nums">
+                                  {formatDateTime(item.approvedAt)}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1325,7 +1275,7 @@ export function VineReceiverPage() {
           </>
         )}
 
-        {/* Received Today Collapsible Section */}
+        {/* Received Today Collapsible Section (mine only) */}
         <section aria-label="Received today" className="pt-2 border-t border-line">
           <button
             type="button"
@@ -1362,7 +1312,7 @@ export function VineReceiverPage() {
                 </Card>
               ) : todayItems.length === 0 ? (
                 <p className="sv-label text-ink-secondary text-center py-4 m-0">
-                  No parcels marked received today yet.
+                  No parcels claimed by you today yet.
                 </p>
               ) : (
                 todayItems.map((it) => (
@@ -1376,10 +1326,7 @@ export function VineReceiverPage() {
                         {it.productTitle}
                       </span>
                       <span className="sv-micro text-ink-secondary tabular-nums truncate">
-                        {it.assignedToName ? `${it.assignedToName} · ` : ''}
-                        {it.receivedByReceiverName
-                          ? `by ${it.receivedByReceiverName} · `
-                          : ''}
+                        {it.trackingId ? `…${it.trackingLast6 || it.trackingId.slice(-6)} · ` : ''}
                         {formatTimeOnly(it.receivedAt)}
                       </span>
                     </div>
@@ -1429,11 +1376,11 @@ export function VineReceiverPage() {
         </Suspense>
       )}
 
-      {/* SMOOTH SCAN MATCH POPUP ("OK, Received ✓") */}
+      {/* Smooth Scan Claim Popup ("OK, Received ✓") */}
       <BottomSheet
         open={Boolean(matchedItem)}
         onClose={handleCancelPopup}
-        title={confirmSuccess ? 'Parcel Received ✓' : 'Confirm Parcel Received'}
+        title={confirmSuccess ? 'Parcel Claimed ✓' : 'Confirm & Claim Parcel'}
         variant="modal"
       >
         {matchedItem && (
@@ -1456,7 +1403,7 @@ export function VineReceiverPage() {
                 </motion.div>
                 <span className="sv-h2 text-ink">Received ✓</span>
                 <span className="sv-label text-ink-secondary">
-                  Recorded under {receiverName}
+                  Claimed by {receiverName}
                 </span>
               </div>
             ) : (
@@ -1472,19 +1419,12 @@ export function VineReceiverPage() {
                   {matchedItem.productTitle}
                 </h3>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="sv-chip sv-chip--purple">
-                    Assigned to: {matchedItem.assignedToName || 'Unassigned'}
-                  </span>
-                  {matchedItem.trackingId && (
-                    <span className="sv-chip sv-chip--neutral tabular-nums">
-                      …{matchedItem.trackingLast6 || matchedItem.trackingId.slice(-6)}
-                    </span>
-                  )}
-                </div>
+                <span className="sv-chip sv-chip--warning self-start">
+                  No receiver yet — you will claim this parcel
+                </span>
 
                 {matchedItem.trackingId && (
-                  <span className="sv-micro text-ink-secondary tabular-nums break-all">
+                  <span className="sv-label text-ink-secondary tabular-nums break-all">
                     Tracking ID: {renderTrackingBoldLast6(matchedItem.trackingId)}
                   </span>
                 )}
@@ -1591,7 +1531,6 @@ export function VineReceiverPage() {
                     {cand.productTitle}
                   </span>
                   <span className="sv-micro text-ink-secondary tabular-nums">
-                    {cand.assignedToName ? `${cand.assignedToName} · ` : ''}
                     {cand.trackingId ? `…${cand.trackingLast6 || cand.trackingId.slice(-6)}` : ''}
                   </span>
                 </div>
@@ -1620,7 +1559,7 @@ export function VineReceiverPage() {
           setFallbackOpen(false);
           resetScanSessionState(true);
         }}
-        title="Pick Parcel Manually"
+        title="Pick Unclaimed Parcel"
         variant="modal"
       >
         <div className="flex flex-col gap-3">
@@ -1629,8 +1568,8 @@ export function VineReceiverPage() {
             value={fallbackSearch}
             onChange={(e) => setFallbackSearch(e.target.value)}
             onClear={() => setFallbackSearch('')}
-            placeholder="Filter by tracking last6, title, person"
-            aria-label="Filter pending parcels"
+            placeholder="Filter by tracking last6 or title"
+            aria-label="Filter unclaimed parcels"
             leftIcon={<Search className="w-4 h-4" aria-hidden="true" />}
           />
 
@@ -1639,7 +1578,7 @@ export function VineReceiverPage() {
               <Skeleton variant="card" />
             ) : fallbackList.length === 0 ? (
               <p className="sv-label text-ink-secondary text-center py-4 m-0">
-                No matching pending parcels found.
+                No matching unclaimed parcels found.
               </p>
             ) : (
               fallbackList.map((cand) => (
@@ -1659,8 +1598,10 @@ export function VineReceiverPage() {
                       {cand.productTitle}
                     </span>
                     <span className="sv-micro text-ink-secondary tabular-nums">
-                      {cand.assignedToName ? `${cand.assignedToName} · ` : ''}
-                      {cand.trackingId ? `…${cand.trackingLast6 || cand.trackingId.slice(-6)}` : ''}
+                      Unclaimed
+                      {cand.trackingId
+                        ? ` · …${cand.trackingLast6 || cand.trackingId.slice(-6)}`
+                        : ''}
                     </span>
                   </div>
                 </button>
@@ -1696,7 +1637,7 @@ export function VineReceiverPage() {
         </div>
       </BottomSheet>
 
-      {/* Handover Recipient Sheet (no A/B/C) */}
+      {/* Handover Recipient Sheet */}
       <BottomSheet
         open={Boolean(handoverTarget)}
         onClose={() => setHandoverTarget(null)}
@@ -1711,10 +1652,10 @@ export function VineReceiverPage() {
             </p>
             <Input
               type="text"
-              label="Recipient Name"
+              label="Recipient Name (Optional)"
               value={handoverName}
               onChange={(e) => setHandoverName(e.target.value)}
-              placeholder={handoverTarget.assignedToName || 'e.g. Person / Courier'}
+              placeholder="e.g. Courier / Buyer / Name"
             />
             <Input
               type="tel"
@@ -1738,7 +1679,7 @@ export function VineReceiverPage() {
         )}
       </BottomSheet>
 
-      {/* Unknown Package Modal (no A/B/C) */}
+      {/* Unknown Package Modal */}
       <BottomSheet
         open={unknownOpen}
         onClose={() => setUnknownOpen(false)}
@@ -1761,7 +1702,7 @@ export function VineReceiverPage() {
             label="Note (Optional)"
             value={unknownNote}
             onChange={(e) => setUnknownNote(e.target.value)}
-            placeholder="Box size, recipient hint..."
+            placeholder="Box size, details..."
           />
           <Button
             type="submit"

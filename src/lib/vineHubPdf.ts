@@ -139,10 +139,8 @@ export async function exportVineHubPdf(
 
   const tableRows = items.map((item) => [
     item.productTitle,
-    item.assignedToName || item.receivedByReceiverName || 'Unassigned',
     item.trackingId || item.amwb || item.orderNumber || '—',
     statusLabel(item.status),
-    formatPdfDate(item.createdAt),
     item.receivedAt
       ? `${formatPdfDate(item.receivedAt)}${item.receivedByReceiverName ? `\nBy: ${item.receivedByReceiverName}` : ''}`
       : '—',
@@ -178,10 +176,8 @@ export async function exportVineHubPdf(
     head: [
       [
         'Product',
-        'Assigned To',
         'Tracking ID',
         'Status',
-        'Added At',
         'Received At / By',
         'Sent At / By / To',
         'Approved At / By',
@@ -210,14 +206,12 @@ export async function exportVineHubPdf(
       fillColor: STRIPE,
     },
     columnStyles: {
-      0: { cellWidth: 185, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
-      1: { cellWidth: 74 },
-      2: { cellWidth: 102 },
-      3: { cellWidth: 70 },
-      4: { cellWidth: 76 },
-      5: { cellWidth: 84 },
-      6: { cellWidth: 102 },
-      7: { cellWidth: 76 },
+      0: { cellWidth: 215, cellPadding: { top: 6, right: 5, bottom: 6, left: 32 } },
+      1: { cellWidth: 118 },
+      2: { cellWidth: 86 },
+      3: { cellWidth: 110 },
+      4: { cellWidth: 132 },
+      5: { cellWidth: 108 },
     },
     didDrawCell: (data) => {
       if (data.section !== 'body' || data.column.index !== 0) return;
