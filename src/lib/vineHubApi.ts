@@ -218,7 +218,12 @@ async function vineFetch<T>(
   } else if (pinHeader && pin) {
     headers.set(pinHeader, pin);
   }
-  if (init.body && !headers.has('Content-Type')) {
+  const isFormData =
+    typeof FormData !== 'undefined' && init.body instanceof FormData;
+  if (isFormData) {
+    // Let the browser set multipart/form-data with boundary automatically
+    headers.delete('Content-Type');
+  } else if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 

@@ -9,17 +9,50 @@ import {
   uploadImageToSupabase,
 } from '../utils/supabaseStorage';
 
+const ALLOWED_VINE_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
 const vineImageUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_STORAGE_UPLOAD_BYTES },
   fileFilter: (_req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    const mime = (file.mimetype || '').toLowerCase().trim();
+    if (ALLOWED_VINE_IMAGE_MIMES.has(mime)) {
       cb(null, true);
     } else {
-      cb(new Error('Only image uploads are allowed.'));
+      cb(new Error('Only JPG, PNG, or WebP images are allowed.'));
     }
   },
 });
+
+function parseOptionalVineImage(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.is('multipart/form-data')) {
+    next();
+    return;
+  }
+  vineImageUpload.single('image')(req, res, (err: unknown) => {
+    if (err) {
+      const code = (err as { code?: string })?.code;
+      const status = code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+      const msg =
+        code === 'LIMIT_FILE_SIZE'
+          ? 'Image must be 2 MB or smaller.'
+          : err instanceof Error
+            ? err.message
+            : 'Invalid image upload.';
+      res.status(status).json({ error: msg });
+      return;
+    }
+    next();
+  });
+}
 
 const router = Router();
 
@@ -1572,9 +1605,15 @@ router.post(
   (req: Request, res: Response, next: NextFunction): void => {
     vineImageUpload.single('image')(req, res, (err: unknown) => {
       if (err) {
+        const code = (err as { code?: string })?.code;
+        const status = code === 'LIMIT_FILE_SIZE' ? 413 : 400;
         const msg =
-          err instanceof Error ? err.message : 'Invalid image upload.';
-        res.status(400).json({ error: msg });
+          code === 'LIMIT_FILE_SIZE'
+            ? 'Image must be 2 MB or smaller.'
+            : err instanceof Error
+              ? err.message
+              : 'Invalid image upload.';
+        res.status(status).json({ error: msg });
         return;
       }
       next();
@@ -1585,6 +1624,15 @@ router.post(
       const file = req.file;
       if (!file) {
         res.status(400).json({ error: 'Image file is required.' });
+        return;
+      }
+      const mime = (file.mimetype || '').toLowerCase().trim();
+      if (!ALLOWED_VINE_IMAGE_MIMES.has(mime)) {
+        res.status(400).json({ error: 'Only JPG, PNG, or WebP images are allowed.' });
+        return;
+      }
+      if (file.size > MAX_STORAGE_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'Image must be 2 MB or smaller.' });
         return;
       }
       const url = await uploadImageToSupabase(file, 'products');
@@ -1607,6 +1655,7 @@ router.post(
 router.post(
   '/manual-item',
   requireVineAdminOrAdminJwt,
+  parseOptionalVineImage,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const body = (req.body ?? {}) as {
@@ -1685,7 +1734,11 @@ router.post(
         typeof body.description === 'string' && body.description.trim()
           ? body.description.trim().slice(0, 2000)
           : null;
-      const productImageUrl = sanitizeImageUrl(body.productImageUrl);
+      let productImageUrl = sanitizeImageUrl(body.productImageUrl);
+      if (req.file) {
+        const uploadedUrl = await uploadImageToSupabase(req.file, 'products');
+        productImageUrl = sanitizeImageUrl(uploadedUrl) ?? uploadedUrl;
+      }
       const expectedDate =
         typeof body.expectedDate === 'string' && body.expectedDate.trim()
           ? body.expectedDate.trim().slice(0, 48)
@@ -3999,6 +4052,48 @@ router.get(
       console.error('Vine fixed-sales error:', err);
       res.status(500).json({ error: 'Failed to load Fixed Store sales.' });
     }
+  },
+);
+
+// Router-scoped JSON error handler (prevents Express HTML error pages on parse/upload errors)
+router.use(
+  (
+    err: unknown,
+    _req: Request,
+    res: Response,
+    _next: NextFunction,
+  ): void => {
+    if (res.headersSent) return;
+    if (
+      err instanceof SyntaxError ||
+      (typeof err === 'object' &&
+        err !== null &&
+        'type' in err &&
+        (err as { type?: unknown }).type === 'entity.parse.failed')
+    ) {
+      res.status(400).json({ error: 'Invalid request body' });
+      return;
+    }
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    if (code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'Image must be 2 MB or smaller.' });
+      return;
+    }
+    const status =
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : 400;
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Invalid request body';
+    res.status(status).json({ error: msg });
   },
 );
 
