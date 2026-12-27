@@ -68,6 +68,7 @@ const STATUS_TABS: Array<{
 ];
 
 const PAGE_LIMIT = 50;
+const EXPECTED_PAGE_LIMIT = 200;
 
 function getStatusBadge(status: VineStatus): { cls: string; label: string } {
   switch (status) {
@@ -218,6 +219,96 @@ function getDeliverySortKey(
   if (text.includes('arriving')) return [3, 999];
   return [4, 9999];
 }
+
+function isDeliveredEta(eta: string | null | undefined): boolean {
+  const text = (eta ?? '').toLowerCase().trim();
+  if (!text) return false;
+  return /(?:delivered|handed\s+to\s+resident|left\s+near|left\s+at)/i.test(text);
+}
+
+function parseEtaDateDiffDays(
+  eta: string | null | undefined,
+  now = new Date(),
+): number | null {
+  const text = (eta ?? '').toLowerCase().trim();
+  if (!text) return null;
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msPerDay = 86_400_000;
+
+  const dm = text.match(
+    /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/,
+  );
+  const md = !dm
+    ? text.match(
+        /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})\b/,
+      )
+    : null;
+  if (!dm && !md) return null;
+
+  const day = parseInt(dm ? dm[1] : md![2], 10);
+  const month = MONTH_INDEX[dm ? dm[2] : md![1]];
+  if (month === undefined || !Number.isFinite(day) || day < 1 || day > 31) {
+    return null;
+  }
+  let cand = new Date(now.getFullYear(), month, day);
+  let diff = Math.round((todayStart.getTime() - cand.getTime()) / msPerDay);
+  if (diff < -180) {
+    cand = new Date(now.getFullYear() - 1, month, day);
+    diff = Math.round((todayStart.getTime() - cand.getTime()) / msPerDay);
+  }
+  return diff;
+}
+
+/**
+ * Sort rank for unclaimed "Delivered — Pending Receiver Scan" items:
+ *  0 = Delivered today / today's date first, then most recent delivery dates ascending by days ago.
+ */
+function getDeliveredSortAgeDays(
+  eta: string | null | undefined,
+  now = new Date(),
+): number {
+  const text = (eta ?? '').toLowerCase().trim();
+  if (text.includes('today')) return 0;
+  const daysAgo = parseEtaDateDiffDays(text, now);
+  if (daysAgo !== null && daysAgo >= 0) return daysAgo;
+  return 9999;
+}
+
+function getDeliveredBadgeLabel(
+  eta: string | null | undefined,
+  now = new Date(),
+): string {
+  const raw = (eta ?? '').trim();
+  const lower = raw.toLowerCase();
+  if (lower.includes('today')) return 'DELIVERED TODAY';
+  const daysAgo = parseEtaDateDiffDays(lower, now);
+  if (daysAgo === 0) return 'DELIVERED TODAY';
+  const datePart = raw
+    .replace(/^delivered\s*(?:on|:)?\s*/i, '')
+    .replace(/^handed\s+to\s+resident\s*/i, '')
+    .trim();
+  if (datePart && datePart.length <= 24) {
+    return `DELIVERED: ${datePart.toUpperCase()}`;
+  }
+  return 'DELIVERED';
+}
+
+function getUrgentEtaBadge(eta: string | null | undefined): string | null {
+  const text = (eta ?? '').toLowerCase().trim();
+  if (!text || isDeliveredEta(text)) return null;
+  if (text.includes('out for delivery')) return 'OUT FOR DELIVERY';
+  const tier = getDeliverySortKey(text)[0];
+  if (tier === 0) return 'ARRIVING TODAY';
+  if (tier === 1) return 'ARRIVING TOMORROW';
+  return null;
+}
+
+type ExpectedSectionVariant =
+  | 'delivered'
+  | 'today'
+  | 'tomorrow'
+  | 'upcoming'
+  | 'default';
 
 function ParcelImage({
   src,
@@ -452,6 +543,8 @@ export function VineReceiverPage() {
     }
   };
 
+  const activeLimit = activeTab === 'EXPECTED' ? EXPECTED_PAGE_LIMIT : PAGE_LIMIT;
+
   const {
     data: listData,
     isLoading,
@@ -460,12 +553,12 @@ export function VineReceiverPage() {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['vine', 'receiver', activeTab, pin, debouncedSearch],
+    queryKey: ['vine', 'receiver', activeTab, pin, debouncedSearch, activeLimit],
     queryFn: () =>
       fetchVineExpected(pin, {
         status: activeTab,
         q: debouncedSearch,
-        limit: PAGE_LIMIT,
+        limit: activeLimit,
         skip: 0,
       }),
     enabled: Boolean(pin),
@@ -509,6 +602,54 @@ export function VineReceiverPage() {
       .map((entry) => entry.item);
   }, [listData, extraItems, activeTab]);
 
+  const expectedSections = useMemo(() => {
+    const empty = {
+      deliveredPending: [] as VineExpectedItem[],
+      todayUrgent: [] as VineExpectedItem[],
+      tomorrowUrgent: [] as VineExpectedItem[],
+      upcoming: [] as VineExpectedItem[],
+    };
+    if (activeTab !== 'EXPECTED') return empty;
+    const now = new Date();
+    const delivered: Array<{ item: VineExpectedItem; idx: number; age: number }> = [];
+    const today: Array<{ item: VineExpectedItem; idx: number; key: [number, number] }> = [];
+    const tomorrow: Array<{ item: VineExpectedItem; idx: number; key: [number, number] }> = [];
+    const upcoming: Array<{ item: VineExpectedItem; idx: number; key: [number, number] }> = [];
+
+    allItems.forEach((item, idx) => {
+      if (isDeliveredEta(item.expectedDate)) {
+        delivered.push({
+          item,
+          idx,
+          age: getDeliveredSortAgeDays(item.expectedDate, now),
+        });
+        return;
+      }
+      const key = getDeliverySortKey(item.expectedDate, now);
+      if (key[0] === 0) {
+        today.push({ item, idx, key });
+      } else if (key[0] === 1) {
+        tomorrow.push({ item, idx, key });
+      } else {
+        upcoming.push({ item, idx, key });
+      }
+    });
+
+    delivered.sort((a, b) => (a.age !== b.age ? a.age - b.age : a.idx - b.idx));
+    upcoming.sort((a, b) => {
+      if (a.key[0] !== b.key[0]) return a.key[0] - b.key[0];
+      if (a.key[1] !== b.key[1]) return a.key[1] - b.key[1];
+      return a.idx - b.idx;
+    });
+
+    return {
+      deliveredPending: delivered.map((d) => d.item),
+      todayUrgent: today.map((d) => d.item),
+      tomorrowUrgent: tomorrow.map((d) => d.item),
+      upcoming: upcoming.map((d) => d.item),
+    };
+  }, [allItems, activeTab]);
+
   const resetPagination = () => {
     setExtraItems([]);
     setSkipCount(0);
@@ -518,11 +659,11 @@ export function VineReceiverPage() {
     if (!pin || loadingOlder || !listData?.hasMore) return;
     setLoadingOlder(true);
     try {
-      const nextSkip = skipCount + PAGE_LIMIT;
+      const nextSkip = skipCount + activeLimit;
       const res = await fetchVineExpected(pin, {
         status: activeTab,
         q: debouncedSearch,
-        limit: PAGE_LIMIT,
+        limit: activeLimit,
         skip: nextSkip,
       });
       setExtraItems((prev) => [...prev, ...res.items]);
@@ -932,6 +1073,195 @@ export function VineReceiverPage() {
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
     : { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 } };
 
+  const renderParcelCard = (
+    item: VineExpectedItem,
+    idx: number,
+    variant: ExpectedSectionVariant = 'default',
+  ) => {
+    const isBusy = submittingId === item.id;
+    const statusBadge = getStatusBadge(item.status);
+    const isCompleted =
+      item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
+    const last6 =
+      item.trackingLast6 || (item.trackingId ? item.trackingId.slice(-6) : '');
+    const isExpectedTap = activeTab === 'EXPECTED';
+    const bundleCount = Math.max(
+      item.bundleCount ?? 1,
+      item.bundledItems?.length ?? 0,
+    );
+    const deliveredBadge =
+      variant === 'delivered' ? getDeliveredBadgeLabel(item.expectedDate) : null;
+    const urgentBadge =
+      variant === 'today' || variant === 'tomorrow'
+        ? getUrgentEtaBadge(item.expectedDate)
+        : null;
+
+    const accentBorderColor =
+      variant === 'delivered'
+        ? 'var(--success)'
+        : variant === 'today'
+          ? 'var(--danger)'
+          : variant === 'tomorrow'
+            ? 'var(--warning)'
+            : item.status === 'EXPECTED'
+              ? 'var(--line)'
+              : item.status === 'RECEIVED'
+                ? 'var(--success)'
+                : undefined;
+
+    const cardSurfaceBg =
+      variant === 'today'
+        ? 'var(--danger-soft)'
+        : variant === 'tomorrow'
+          ? 'var(--warning-soft)'
+          : undefined;
+
+    return (
+      <motion.div
+        key={item.id}
+        {...fadeProps}
+        transition={{
+          duration: 0.18,
+          delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.02,
+        }}
+        className="min-w-0"
+      >
+        <Card
+          role={isExpectedTap ? 'button' : undefined}
+          tabIndex={isExpectedTap ? 0 : undefined}
+          aria-label={
+            isExpectedTap
+              ? `Scan barcode to claim ${item.productTitle}`
+              : undefined
+          }
+          onClick={isExpectedTap ? startContinuousScan : undefined}
+          onKeyDown={
+            isExpectedTap
+              ? (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    startContinuousScan();
+                  }
+                }
+              : undefined
+          }
+          className={`p-3 flex items-start sm:items-center gap-3 w-full min-w-0 ${
+            accentBorderColor ? 'border-l-4' : ''
+          } ${
+            isExpectedTap
+              ? 'cursor-pointer min-h-16 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.99] transition-transform'
+              : ''
+          }`.trim()}
+          style={{
+            borderLeftColor: accentBorderColor,
+            backgroundColor: cardSurfaceBg,
+          }}
+        >
+          <RowThumb src={item.productImageUrl} alt={item.productTitle} />
+
+          <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex-1 min-w-0 flex flex-col gap-1">
+              {(deliveredBadge || urgentBadge) && (
+                <span
+                  className={`sv-chip self-start font-bold tracking-wide ${
+                    variant === 'delivered'
+                      ? 'sv-chip--success'
+                      : variant === 'today'
+                        ? 'sv-chip--danger'
+                        : 'sv-chip--warning'
+                  }`.trim()}
+                >
+                  {deliveredBadge || urgentBadge}
+                </span>
+              )}
+
+              <h2
+                className={`${
+                  variant === 'today' ? 'sv-body font-bold' : 'sv-label font-semibold'
+                } text-ink m-0 line-clamp-2 leading-snug`.trim()}
+              >
+                {item.productTitle}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                {item.trackingId && (
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    …<strong className="font-bold text-ink">{last6.toUpperCase()}</strong>
+                  </span>
+                )}
+                {item.expectedDate &&
+                  activeTab === 'EXPECTED' &&
+                  variant === 'upcoming' && (
+                    <span className="sv-micro text-ink-tertiary">
+                      {item.expectedDate}
+                    </span>
+                  )}
+                {item.receivedAt && activeTab === 'RECEIVED' && (
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    {formatTimeOnly(item.receivedAt)}
+                  </span>
+                )}
+                {item.sentAt && (activeTab === 'SENT' || isCompleted) && (
+                  <span className="sv-micro text-ink-secondary truncate">
+                    → {formatHandover(item)}
+                  </span>
+                )}
+                {bundleCount > 1 && (
+                  <span className="sv-chip sv-chip--purple font-bold tabular-nums">
+                    *{bundleCount} · {bundleCount} products
+                  </span>
+                )}
+                {activeTab === 'EXPECTED' && variant === 'upcoming' && (
+                  <span className="sv-chip sv-chip--neutral">Unclaimed</span>
+                )}
+                {activeTab === 'SENT' && (
+                  <span className="sv-chip sv-chip--blue">
+                    <Clock className="w-3 h-3" aria-hidden="true" />
+                    <span>Awaiting Approval</span>
+                  </span>
+                )}
+                {isCompleted && (
+                  <span className="sv-chip sv-chip--success">
+                    {statusBadge.label}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {activeTab === 'RECEIVED' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={isBusy}
+                  leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
+                  onClick={() => void handleMarkSent(item)}
+                  className="min-h-11 px-3"
+                >
+                  Sent
+                </Button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  aria-label="Send recipient details"
+                  onClick={() => {
+                    setHandoverTarget(item);
+                    setHandoverName('');
+                    setHandoverPhone('');
+                  }}
+                  className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-[var(--r-sm)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
+                >
+                  <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+        </Card>
+      </motion.div>
+    );
+  };
+
   return (
     <div
       className="min-h-dvh bg-canvas text-ink overflow-x-hidden"
@@ -1135,127 +1465,123 @@ export function VineReceiverPage() {
           />
         ) : (
           <>
-            <div className="flex flex-col gap-2">
-              {allItems.map((item, idx) => {
-                const isBusy = submittingId === item.id;
-                const statusBadge = getStatusBadge(item.status);
-                const isCompleted =
-                  item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
-                const last6 =
-                  item.trackingLast6 ||
-                  (item.trackingId ? item.trackingId.slice(-6) : '');
-
-                return (
-                  <motion.div
-                    key={item.id}
-                    {...fadeProps}
-                    transition={{
-                      duration: 0.18,
-                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.02,
+            {activeTab === 'EXPECTED' ? (
+              <div className="flex flex-col gap-5">
+                {expectedSections.deliveredPending.length > 0 && (
+                  <section
+                    aria-label="Delivered — Pending Receiver Scan"
+                    className="rounded-[var(--r-md)] border border-line p-3 flex flex-col gap-2.5 min-w-0"
+                    style={{
+                      backgroundColor: 'var(--success-soft)',
+                      borderColor: 'var(--success)',
                     }}
-                    className="min-w-0"
                   >
-                    <Card
-                      className="p-2.5 flex items-start sm:items-center gap-3 w-full min-w-0"
-                      style={{
-                        borderLeft:
-                          item.status === 'EXPECTED'
-                            ? '3px solid var(--danger)'
-                            : item.status === 'RECEIVED'
-                              ? '3px solid var(--success)'
-                              : undefined,
-                      }}
-                    >
-                      <RowThumb
-                        src={item.productImageUrl}
-                        alt={item.productTitle}
-                      />
-
-                      <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center gap-2">
-                        <div className="flex-1 min-w-0 flex flex-col gap-1">
-                          <h2 className="sv-label font-semibold text-ink m-0 line-clamp-2 leading-snug">
-                            {item.productTitle}
-                          </h2>
-
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-                            {item.trackingId && (
-                              <span className="sv-micro text-ink-secondary tabular-nums">
-                                …<strong className="font-bold text-ink">{last6.toUpperCase()}</strong>
-                              </span>
-                            )}
-                            {item.expectedDate && activeTab === 'EXPECTED' && (
-                              <span className="sv-micro text-ink-tertiary">
-                                {item.expectedDate}
-                              </span>
-                            )}
-                            {item.receivedAt && activeTab === 'RECEIVED' && (
-                              <span className="sv-micro text-ink-secondary tabular-nums">
-                                {formatTimeOnly(item.receivedAt)}
-                              </span>
-                            )}
-                            {item.sentAt && (activeTab === 'SENT' || isCompleted) && (
-                              <span className="sv-micro text-ink-secondary truncate">
-                                → {formatHandover(item)}
-                              </span>
-                            )}
-                            {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) && (
-                              <span className="sv-chip sv-chip--purple font-bold tabular-nums">
-                                *{Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} · {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} products
-                              </span>
-                            )}
-                            {activeTab === 'EXPECTED' && (
-                              <span className="sv-chip sv-chip--warning">
-                                Unclaimed
-                              </span>
-                            )}
-                            {activeTab === 'SENT' && (
-                              <span className="sv-chip sv-chip--blue">
-                                <Clock className="w-3 h-3" aria-hidden="true" />
-                                <span>Awaiting Approval</span>
-                              </span>
-                            )}
-                            {isCompleted && (
-                              <span className="sv-chip sv-chip--success">
-                                {statusBadge.label}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {activeTab === 'RECEIVED' && (
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              loading={isBusy}
-                              leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
-                              onClick={() => void handleMarkSent(item)}
-                              className="min-h-11 px-3"
-                            >
-                              Sent
-                            </Button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              aria-label="Send recipient details"
-                              onClick={() => {
-                                setHandoverTarget(item);
-                                setHandoverName('');
-                                setHandoverPhone('');
-                              }}
-                              className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-[var(--r-sm)] border border-line bg-surface text-ink-secondary cursor-pointer shrink-0"
-                            >
-                              <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                            </button>
-                          </div>
-                        )}
+                    <div className="flex flex-col gap-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <PackageCheck
+                          className="w-4 h-4 shrink-0"
+                          style={{ color: 'var(--success)' }}
+                          aria-hidden="true"
+                        />
+                        <h2 className="sv-label font-bold text-ink m-0">
+                          Delivered — Pending Receiver Scan
+                        </h2>
+                        <span className="sv-chip sv-chip--success font-bold tabular-nums">
+                          {expectedSections.deliveredPending.length}
+                        </span>
                       </div>
-                    </Card>
-                  </motion.div>
-                );
-              })}
-            </div>
+                      <p className="sv-micro text-ink-secondary m-0">
+                        Amazon says delivered — scan parcel to confirm receipt
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {expectedSections.deliveredPending.map((item, idx) =>
+                        renderParcelCard(item, idx, 'delivered'),
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {expectedSections.todayUrgent.length > 0 && (
+                  <section
+                    aria-label="Out for Delivery / Arriving Today"
+                    className="flex flex-col gap-2 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 px-1">
+                      <Clock
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--danger)' }}
+                        aria-hidden="true"
+                      />
+                      <h2 className="sv-body font-bold text-ink m-0">
+                        Out for Delivery / Arriving Today
+                      </h2>
+                      <span className="sv-chip sv-chip--danger font-bold tabular-nums">
+                        {expectedSections.todayUrgent.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {expectedSections.todayUrgent.map((item, idx) =>
+                        renderParcelCard(item, idx, 'today'),
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {expectedSections.tomorrowUrgent.length > 0 && (
+                  <section
+                    aria-label="Arriving Tomorrow"
+                    className="flex flex-col gap-2 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 px-1">
+                      <Clock
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--warning)' }}
+                        aria-hidden="true"
+                      />
+                      <h2 className="sv-label font-bold text-ink m-0">
+                        Arriving Tomorrow
+                      </h2>
+                      <span className="sv-chip sv-chip--warning font-bold tabular-nums">
+                        {expectedSections.tomorrowUrgent.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {expectedSections.tomorrowUrgent.map((item, idx) =>
+                        renderParcelCard(item, idx, 'tomorrow'),
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {expectedSections.upcoming.length > 0 && (
+                  <section
+                    aria-label="Upcoming Deliveries"
+                    className="flex flex-col gap-2 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 px-1">
+                      <h2 className="sv-label font-semibold text-ink-secondary m-0">
+                        Upcoming Deliveries
+                      </h2>
+                      <span className="sv-chip sv-chip--neutral font-semibold tabular-nums">
+                        {expectedSections.upcoming.length}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {expectedSections.upcoming.map((item, idx) =>
+                        renderParcelCard(item, idx, 'upcoming'),
+                      )}
+                    </div>
+                  </section>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {allItems.map((item, idx) =>
+                  renderParcelCard(item, idx, 'default'),
+                )}
+              </div>
+            )}
 
             {listData?.hasMore && (
               <div className="flex justify-center pt-2">
