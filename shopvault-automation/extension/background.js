@@ -14,8 +14,8 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.4.1';
-const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 22); // 22 December 2026 inclusive
+const PARSER_VERSION = '1.5.0';
+const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 
@@ -1102,7 +1102,7 @@ async function syncAll() {
       for (const ord of pageOrders) {
         if (seenOrderIds.has(ord.orderId)) continue;
         seenOrderIds.add(ord.orderId);
-        // Hard cutoff: only orders placed on 22 December 2026 or later
+        // Hard cutoff: only orders placed on 23 December 2026 or later
         const afterCutoff = isOnOrAfterCutoffDate(ord.orderDate);
         if (afterCutoff === false) {
           hitPreCutoff = true;
@@ -1188,7 +1188,7 @@ async function syncAll() {
           }
         }
 
-        // Re-check hard 22 Dec cutoff after order-details fetched orderDate
+        // Re-check strict 23 Dec cutoff after order-details fetched orderDate (skip missing/unparseable or < 23 Dec)
         if (isOnOrAfterCutoffDate(enriched.orderDate) === false) {
           continue;
         }
@@ -1272,12 +1272,14 @@ async function syncAll() {
                     bi?.title || pkgInfo.packageImages[b]?.alt || '',
                   );
                   if (!bTitle) continue;
+                  const bDate = enriched.orderDate || '';
+                  if (isOnOrAfterCutoffDate(bDate) !== true) continue;
                   bundleItems.push({
                     orderNumber: pkgInfo.orderIds[b] || orderNumber,
                     productTitle: bTitle.slice(0, 300),
                     productImageUrl: bImg || null,
                     available: bi?.quantity || 1,
-                    orderDate: enriched.orderDate || null,
+                    orderDate: bDate,
                   });
                 }
               }
@@ -1298,8 +1300,8 @@ async function syncAll() {
           }
         }
 
-        // Final cutoff check in case orderDate was only discovered on the track package page
-        if (isOnOrAfterCutoffDate(enriched.orderDate || cachedMeta.orderDate) === false) {
+        // Final strict cutoff check: skip missing/unparseable or pre-23-Dec orders
+        if (isOnOrAfterCutoffDate(enriched.orderDate || cachedMeta.orderDate) !== true) {
           continue;
         }
 
@@ -1371,6 +1373,12 @@ async function syncAll() {
               ];
 
         for (const pkg of outgoingPackages) {
+          if (isOnOrAfterCutoffDate(bestOrderDate) !== true) {
+            console.warn(
+              `Skipping order ${pkg.orderNumber}: orderDate "${bestOrderDate}" is missing or before 23 December 2026.`,
+            );
+            continue;
+          }
           const cleanTitle = sanitizeProductTitle(pkg.summary.productTitle);
           if (!cleanTitle || cleanTitle.toLowerCase() === 'amazon order parcel') {
             console.warn(

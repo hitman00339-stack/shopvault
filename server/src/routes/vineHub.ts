@@ -505,6 +505,72 @@ function etaSpecificityRank(eta: string | null | undefined): number {
   return 1; // e.g. "Shipped", "Ordered"
 }
 
+const VINE_ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
+const VINE_ORDER_MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+function parseParcelOrderDateUtc(raw: string | null | undefined): number | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  let m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (m) {
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10) - 1;
+    const day = parseInt(m[3], 10);
+    if (month >= 0 && month <= 11 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})\b/);
+  if (m) {
+    const month = VINE_ORDER_MONTH_INDEX[m[2].toLowerCase()];
+    const day = parseInt(m[1], 10);
+    const year = parseInt(m[3], 10);
+    if (month !== undefined && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+  m = s.match(/\b([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})\b/);
+  if (m) {
+    const month = VINE_ORDER_MONTH_INDEX[m[1].toLowerCase()];
+    const day = parseInt(m[2], 10);
+    const year = parseInt(m[3], 10);
+    if (month !== undefined && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+  return null;
+}
+
+function isParcelOrderOnOrAfterCutoff(raw: string | null | undefined): boolean {
+  const utc = parseParcelOrderDateUtc(raw);
+  return utc !== null && utc >= VINE_ORDER_CUTOFF_UTC;
+}
+
 function sanitizeExpectedDate(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   let s = raw;
@@ -559,6 +625,7 @@ function normalizeIncomingBundleItems(
   raw: unknown,
   fallbackOrderNo: string | null,
   fallbackOrderDate: string | null,
+  enforceCutoff = false,
 ): BundledParcelItem[] {
   if (!Array.isArray(raw)) return [];
   const out: BundledParcelItem[] = [];
@@ -570,6 +637,13 @@ function normalizeIncomingBundleItems(
         ? sanitizeIncomingParcelTitle(obj.productTitle, true)
         : '';
     if (!title || isPlaceholderParcelTitle(title)) continue;
+    const itemOrderDate =
+      typeof obj.orderDate === 'string' && obj.orderDate.trim()
+        ? obj.orderDate.trim().slice(0, 64)
+        : fallbackOrderDate;
+    if (enforceCutoff && !isParcelOrderOnOrAfterCutoff(itemOrderDate)) {
+      continue;
+    }
     const qty = Number(obj.available);
     out.push({
       orderNumber:
@@ -579,10 +653,7 @@ function normalizeIncomingBundleItems(
       productTitle: title,
       productImageUrl: sanitizeImageUrl(obj.productImageUrl),
       available: Number.isFinite(qty) && qty >= 1 ? Math.floor(qty) : 1,
-      orderDate:
-        typeof obj.orderDate === 'string' && obj.orderDate.trim()
-          ? obj.orderDate.trim().slice(0, 64)
-          : fallbackOrderDate,
+      orderDate: itemOrderDate,
     });
   }
   return out;
@@ -2165,6 +2236,12 @@ router.post(
         typeof body.orderDate === 'string' && body.orderDate.trim()
           ? body.orderDate.trim().slice(0, 64)
           : null;
+      if ((isExtensionRequest || isAmazonOrderNo) && !isParcelOrderOnOrAfterCutoff(orderDate)) {
+        res.status(400).json({
+          error: 'Only orders placed on or after 23 December 2026 are accepted.',
+        });
+        return;
+      }
       const note =
         typeof body.note === 'string' && body.note.trim()
           ? body.note.trim().slice(0, 240)
@@ -2175,6 +2252,7 @@ router.post(
           body.bundleItems,
           providedOrderNo,
           orderDate,
+          isExtensionRequest || isAmazonOrderNo,
         ),
       );
       const explicitMultiBundle = incomingBundleList.length > 1;
