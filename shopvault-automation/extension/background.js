@@ -14,7 +14,8 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.2.0';
+const PARSER_VERSION = '1.3.0';
+const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 26); // 26 December 2026 inclusive
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 
@@ -218,6 +219,52 @@ function extractOrderDate(html) {
   const text = stripTags(source);
   const fallbackHit = text.match(dateTokenRe);
   return fallbackHit ? fallbackHit[1].trim().slice(0, 64) : '';
+}
+
+function parseOrderPlacedDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  // ISO yyyy-mm-dd
+  let m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (m) {
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10) - 1;
+    const day = parseInt(m[3], 10);
+    if (month >= 0 && month <= 11 && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+
+  // "26 December 2026" / "17 Dec 2026"
+  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})\b/);
+  if (m) {
+    const month = MONTH_INDEX[m[2].toLowerCase()];
+    const day = parseInt(m[1], 10);
+    const year = parseInt(m[3], 10);
+    if (month !== undefined && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+
+  // "December 26, 2026" / "Dec 17 2026"
+  m = s.match(/\b([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})\b/);
+  if (m) {
+    const month = MONTH_INDEX[m[1].toLowerCase()];
+    const day = parseInt(m[2], 10);
+    const year = parseInt(m[3], 10);
+    if (month !== undefined && day >= 1 && day <= 31) {
+      return Date.UTC(year, month, day);
+    }
+  }
+
+  return null;
+}
+
+function isOnOrAfterCutoffDate(raw) {
+  const utc = parseOrderPlacedDate(raw);
+  if (utc === null) return null; // unknown date — let caller decide
+  return utc >= ORDER_CUTOFF_UTC;
 }
 
 // ---------------------------------------------------------------------
@@ -555,20 +602,48 @@ function extractItemsFromHtml(chunk, domain) {
 }
 
 function extractTrackPackageLinks(html, domain) {
-  const source = String(html || '').replace(/\\\//g, '/');
+  const source = String(html || '')
+    .replace(/\\\//g, '/')
+    .replace(/\\u002F/gi, '/');
   const seen = new Set();
   const urls = [];
+  const pushUrl = (raw) => {
+    const full = normalizeUrl(raw, domain);
+    if (!full || seen.has(full)) return;
+    if (/\/ap\/signin/i.test(full)) return;
+    seen.add(full);
+    urls.push(full);
+  };
+
+  // 1. Anchors whose visible text is "Track package" or "See all updates"
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi;
+  for (const m of source.matchAll(anchorRe)) {
+    const href = m[1];
+    const label = stripTags(m[2]);
+    if (
+      /\b(?:track\s+package|see\s+all\s+updates)\b/i.test(label) ||
+      /\/(?:progress-tracker|ship-track|gp\/your-account\/ship-track|gp\/css\/shiptrack|gp\/track)/i.test(
+        href,
+      )
+    ) {
+      pushUrl(href);
+      if (urls.length >= 5) return urls;
+    }
+  }
+
+  // 2. Fallback URL pattern scan (covers escaped JSON links / buttons)
   const patterns = [
-    /href=["']([^"']*\/progress-tracker\/package\/[^"']*)["']/gi,
+    /href=["']([^"']*\/progress-tracker\/[^"']*)["']/gi,
+    /href=["']([^"']*\/ship-track[^"']*)["']/gi,
     /href=["']([^"']*\/gp\/your-account\/ship-track[^"']*)["']/gi,
     /href=["']([^"']*\/gp\/css\/shiptrack\/[^"']*)["']/gi,
+    /href=["']([^"']*\/gp\/track[^"']*)["']/gi,
+    /["'](\/progress-tracker\/package\/[^"'\s\\]+)["']/gi,
+    /["'](\/gp\/your-account\/ship-track[^"'\s\\]+)["']/gi,
   ];
   for (const re of patterns) {
     for (const m of source.matchAll(re)) {
-      const full = normalizeUrl(m[1], domain);
-      if (!full || seen.has(full)) continue;
-      seen.add(full);
-      urls.push(full);
+      pushUrl(m[1]);
       if (urls.length >= 5) return urls;
     }
   }
@@ -576,6 +651,7 @@ function extractTrackPackageLinks(html, domain) {
 }
 
 function extractEtaFromHtml(html) {
+  const safeHtml = stripStyleAndScript(html);
   const patterns = [
     /data-testid=["']delivery-estimate["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
     /class=["'][^"']*delivery-estimate[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
@@ -583,15 +659,21 @@ function extractEtaFromHtml(html) {
     /class=["'][^"']*pt-delivery-card-primary-text[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
     /class=["'][^"']*promise-message[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
     /class=["'][^"']*js-shipment-info-container[^"']*["'][^>]*>([\s\S]*?)<\/div>/i,
-    /\b((?:Arriving|Delivered|Out for delivery|Expected)\s+[^<\n]{1,60})/i,
-    /\b((?:Shipped|Dispatched|Preparing|Ordered)[^<\n]{0,60})/i,
+    /\b((?:Arriving|Delivered|Out for delivery|Expected)\s+[^<\n"'{}\\]+?)(?=[<\n"'{}\\]|$)/i,
+    /\b((?:Shipped|Dispatched|Preparing|Ordered)(?:\s+[^<\n"'{}\\]+?)?)(?=[<\n"'{}\\]|$)/i,
   ];
   let best = '';
   for (const re of patterns) {
-    const m = String(html || '').match(re);
+    const m = safeHtml.match(re);
     if (!m) continue;
-    const cleaned = stripTags(m[1]).replace(/\s+/g, ' ').trim();
+    const cleaned = stripTags(m[1])
+      .replace(/["'{}\\]+.*$/, '')
+      .replace(/[,:;.\s]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 64);
     if (cleaned.length < 4 || cleaned.length > 160) continue;
+    if (/(?:packageIndex|locale|shipmentId)/i.test(cleaned)) continue;
     // Prefer specific arrival/delivery wording over plain "Shipped"
     if (/(?:arriving|out for delivery|delivered|expected)/i.test(cleaned)) {
       return cleaned;
@@ -707,17 +789,23 @@ function trackingIdFormatRank(clean) {
 }
 
 function extractTrackingId(html) {
-  const source = String(html || '');
+  const source = stripStyleAndScript(html);
   const text = stripTags(source);
   const candidates = [];
 
-  const pushCandidate = (raw, priority) => {
+  const pushCandidate = (raw, priority, allowLabeledAlphaNum = false) => {
     const clean = String(raw || '')
       .replace(/^(?:tracking\s*(?:id|number|#)?|awb|waybill)\s*[:#\-\s]*/i, '')
       .trim()
       .toUpperCase();
-    // Strictly accept only real Amazon India carrier formats (10–18 digits, TBA..., AMZ..., 1Z...)
-    if (!isValidRealTrackingId(clean)) return;
+    if (!clean || ORDER_ID_EXACT_RE.test(clean)) return;
+    if (allowLabeledAlphaNum) {
+      // Explicit "Tracking ID / # / Number" label or tracking selector:
+      // must contain at least one digit (avoids words like "Details"/"Available" & alpha-only tokens like "TGDQMQFLZ")
+      if (!/^[A-Z0-9\-]{6,30}$/.test(clean) || !/\d/.test(clean)) return;
+    } else if (!isValidRealTrackingId(clean)) {
+      return;
+    }
     candidates.push({
       id: clean,
       priority,
@@ -725,14 +813,14 @@ function extractTrackingId(html) {
     });
   };
 
-  // (a) Explicit visible "Tracking ID:" or "Tracking #:" text
+  // (a) Explicit visible label: "Tracking ID:", "Tracking ID ", "Tracking #:", "Tracking Number:"
   for (const m of text.matchAll(
-    /Tracking\s*(?:ID|#)\s*[:#]\s*([0-9]{10,18}|(?:TBA|AMZ|1Z)[A-Z0-9]{6,22})\b/gi,
+    /Tracking\s*(?:ID|#|Number)\s*[:#]?\s*([A-Z0-9\-]{6,30})\b/gi,
   )) {
-    pushCandidate(m[1], 1);
+    pushCandidate(m[1], 1, true);
   }
 
-  // (b) Explicit .pt-delivery-card-trackingId / tracking-id DOM elements
+  // (b) Explicit .pt-delivery-card-trackingId / [data-testid="tracking-id"] / .tracking-number DOM elements
   const selectorPatterns = [
     /class=["'][^"']*\bpt-delivery-card-trackingId\b[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
     /data-testid=["']tracking-id["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
@@ -741,33 +829,41 @@ function extractTrackingId(html) {
   for (const re of selectorPatterns) {
     for (const m of source.matchAll(re)) {
       const innerText = stripTags(m[1]);
-      pushCandidate(innerText, 2);
-      // Also check if element reads "Tracking ID: 376479111678"
-      const nested = innerText.match(/\b(\d{10,18}|(?:TBA|AMZ|1Z)[A-Z0-9]{6,22})\b/i);
-      if (nested) pushCandidate(nested[1], 2);
+      pushCandidate(innerText, 2, true);
+      const nested = innerText.match(/\b([A-Z0-9\-]{6,30})\b/i);
+      if (nested) pushCandidate(nested[1], 2, true);
     }
   }
 
   // (c) Real Amazon India formats directly in visible text:
   //     - TBA / AMZ / 1Z prefix formats
-  for (const m of text.matchAll(/\b(TBA\d{8,}|AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}|1Z[A-Z0-9]{16})\b/gi)) {
-    pushCandidate(m[1], 3);
+  for (const m of text.matchAll(
+    /\b(TBA\d{8,}|AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}|1Z[A-Z0-9]{16})\b/gi,
+  )) {
+    pushCandidate(m[1], 3, false);
   }
-  //     - 10–18 digit numeric near delivery/tracking/AWB/carrier context (avoids phone/GST/order timestamps)
+  //     - 10–18 digit numeric near delivery/tracking/AWB/carrier/"See all updates" context
   for (const m of text.matchAll(/\b(\d{10,18})\b/g)) {
     const val = m[1];
-    const start = Math.max(0, (m.index || 0) - 160);
-    const end = Math.min(text.length, (m.index || 0) + val.length + 120);
+    const start = Math.max(0, (m.index || 0) - 180);
+    const end = Math.min(text.length, (m.index || 0) + val.length + 140);
     const ctx = text.slice(start, end);
-    if (/(?:tracking|track\s+package|waybill|awb|delivery\s+by\s+amazon|carrier|courier|shipped\s+with)/i.test(ctx)) {
-      pushCandidate(val, 4);
+    if (
+      /(?:tracking|track\s+package|see\s+all\s+updates|waybill|awb|delivery\s+by\s+amazon|carrier|courier|shipped\s+with)/i.test(
+        ctx,
+      )
+    ) {
+      pushCandidate(val, 4, false);
     }
   }
 
   if (candidates.length === 0) return '';
 
-  // Sort: explicit source priority first (a -> b -> c), then preferred Amazon India format (36/37 12-digit numeric)
+  // Sort: prefer real Amazon India numeric formats (36/37 12-digit) over generic labeled tokens, then source priority
   candidates.sort((a, b) => {
+    const aReal = a.formatRank <= 3 ? 0 : 1;
+    const bReal = b.formatRank <= 3 ? 0 : 1;
+    if (aReal !== bReal) return aReal - bReal;
     if (a.priority !== b.priority) return a.priority - b.priority;
     return a.formatRank - b.formatRank;
   });
@@ -991,15 +1087,22 @@ async function syncAll() {
 
       const pageOrders = parseOrderList(listHtml, domain);
       let newOnPage = 0;
+      let hitPreCutoff = false;
       for (const ord of pageOrders) {
         if (seenOrderIds.has(ord.orderId)) continue;
         seenOrderIds.add(ord.orderId);
+        // Hard cutoff: only orders placed on 26 December 2026 or later
+        const afterCutoff = isOnOrAfterCutoffDate(ord.orderDate);
+        if (afterCutoff === false) {
+          hitPreCutoff = true;
+          continue;
+        }
         allOrders.push(ord);
         newOnPage += 1;
         if (allOrders.length >= MAX_ORDERS_PER_SYNC) break;
       }
 
-      if (newOnPage === 0 || allOrders.length >= MAX_ORDERS_PER_SYNC) break;
+      if (hitPreCutoff || newOnPage === 0 || allOrders.length >= MAX_ORDERS_PER_SYNC) break;
 
       const candidateNext = extractNextPageUrl(listHtml, domain, currentStartIndex);
       if (!candidateNext || candidateNext === nextPageUrl) break;
@@ -1031,7 +1134,7 @@ async function syncAll() {
         const cacheFromCurrentParser = cachedMeta.parserVersion === PARSER_VERSION;
         const cachedTrackingValid =
           Boolean(cachedMeta.trackingId) &&
-          isValidRealTrackingId(cachedMeta.trackingId);
+          !isLikelyShortAmazonToken(cachedMeta.trackingId);
         const cardHasImage = (card.items || []).some(
           (it) => !isBadAmazonImageUrl(it.imageUrl),
         );
@@ -1074,16 +1177,24 @@ async function syncAll() {
           }
         }
 
-        // Follow Track package links to capture real numeric Tracking ID, carrier, ETA, images & "N orders in this package"
+        // Re-check hard 26 Dec cutoff after order-details fetched orderDate
+        if (isOnOrAfterCutoffDate(enriched.orderDate) === false) {
+          continue;
+        }
+
+        // Follow Track package / See all updates links to capture Tracking ID, carrier, ETA, images & "N orders in this package"
         const shipments = [];
+        const hasWeakOrDirtyEta =
+          etaRank(enriched.etaRaw) < 2 ||
+          /(?:packageIndex|locale|[{}\\"])/i.test(String(enriched.etaRaw || ''));
         const needTrackFetch =
           (enriched.trackUrls || []).length > 0 &&
           (!enriched.trackingId ||
-            !isValidRealTrackingId(enriched.trackingId) ||
+            isLikelyShortAmazonToken(enriched.trackingId) ||
             !(enriched.items || []).some((it) => Boolean(sanitizeProductTitle(it.title))) ||
             !(enriched.items || []).some((it) => !isBadAmazonImageUrl(it.imageUrl)) ||
             !enriched.orderDate ||
-            etaRank(enriched.etaRaw) < 2 ||
+            hasWeakOrDirtyEta ||
             (enriched.trackUrls || []).length > 1);
 
         if (needTrackFetch && !alreadyComplete) {
@@ -1108,11 +1219,17 @@ async function syncAll() {
 
               if (tOrderDate && !enriched.orderDate) enriched.orderDate = tOrderDate;
               if (tCarrier && !enriched.carrier) enriched.carrier = tCarrier;
-              if (etaRank(tEta) > etaRank(enriched.etaRaw)) enriched.etaRaw = tEta;
+              if (
+                tEta &&
+                (etaRank(tEta) > etaRank(enriched.etaRaw) ||
+                  /(?:packageIndex|locale|[{}\\"])/i.test(String(enriched.etaRaw || '')))
+              ) {
+                enriched.etaRaw = tEta;
+              }
               if (
                 tTracking &&
-                isValidRealTrackingId(tTracking) &&
-                (!enriched.trackingId || !isValidRealTrackingId(enriched.trackingId))
+                !isLikelyShortAmazonToken(tTracking) &&
+                (!enriched.trackingId || isLikelyShortAmazonToken(enriched.trackingId))
               ) {
                 enriched.trackingId = tTracking;
               }
@@ -1170,6 +1287,11 @@ async function syncAll() {
           }
         }
 
+        // Final cutoff check in case orderDate was only discovered on the track package page
+        if (isOnOrAfterCutoffDate(enriched.orderDate || cachedMeta.orderDate) === false) {
+          continue;
+        }
+
         const deliveryStatus = classifyDeliveryStatus(enriched.etaRaw);
         const expectedIsoDate = parseExpectedDeliveryDate(enriched.etaRaw);
         const primarySummary = buildProductSummary(enriched.items);
@@ -1185,20 +1307,23 @@ async function syncAll() {
           );
         }
 
+        const nextTrackedId =
+          enriched.trackingId && !isLikelyShortAmazonToken(enriched.trackingId)
+            ? enriched.trackingId
+            : cachedTrackingValid
+              ? cachedMeta.trackingId
+              : '';
+
         metaCache[orderNumber] = {
           parserVersion: PARSER_VERSION,
-          trackingId:
-            enriched.trackingId && isValidRealTrackingId(enriched.trackingId)
-              ? enriched.trackingId
-              : cachedTrackingValid
-                ? cachedMeta.trackingId
-                : '',
+          trackingId: nextTrackedId,
           carrier: enriched.carrier || cachedMeta.carrier || '',
           imageUrl: bestImageUrl,
           orderDate: bestOrderDate,
           hasRealTitle:
             hasRealTitle ||
             (cacheFromCurrentParser && Boolean(cachedMeta.hasRealTitle)),
+          lastPayloadHash: cachedMeta.lastPayloadHash || '',
         };
 
         if (deliveryStatus === 'ARRIVING_TODAY') {
@@ -1240,7 +1365,7 @@ async function syncAll() {
             productTitle: pkg.summary.productTitle,
             available: pkg.summary.available,
           };
-          if (pkg.trackingId && isValidRealTrackingId(pkg.trackingId)) {
+          if (pkg.trackingId && !isLikelyShortAmazonToken(pkg.trackingId)) {
             payload.trackingId = pkg.trackingId;
           }
           const pkgImage = pkg.summary.productImageUrl || pkg.imageFallback;
@@ -1260,17 +1385,34 @@ async function syncAll() {
             payload.expectedDate = expectedIsoDate;
           }
 
+          // Avoid redundant no-op POSTs when local cached payload matches exactly
+          const payloadHash = JSON.stringify(payload);
+          if (
+            outgoingPackages.length === 1 &&
+            cacheFromCurrentParser &&
+            cachedMeta.lastPayloadHash === payloadHash &&
+            Boolean(payload.trackingId) &&
+            hasRealTitle &&
+            Boolean(pkgImage) &&
+            Boolean(bestOrderDate)
+          ) {
+            continue;
+          }
+
           const pushRes = await fetch(`${baseUrl}/api/vine-hub/manual-item`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'x-api-key': extApiKey,
             },
-            body: JSON.stringify(payload),
+            body: payloadHash,
           });
 
           if (pushRes.ok) {
             pushedCount += 1;
+            if (outgoingPackages.length === 1) {
+              metaCache[orderNumber].lastPayloadHash = payloadHash;
+            }
           } else {
             let errBody = '';
             try {
@@ -1384,6 +1526,9 @@ if (typeof module !== 'undefined' && module.exports) {
     classifyDeliveryStatus,
     parseExpectedDeliveryDate,
     extractOrderDate,
+    parseOrderPlacedDate,
+    isOnOrAfterCutoffDate,
+    extractEtaFromHtml,
     extractBestImageUrlFromImgTag,
     findFirstProductImageInHtml,
     extractTrackPackageLinks,

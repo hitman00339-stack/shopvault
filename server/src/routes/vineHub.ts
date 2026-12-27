@@ -513,6 +513,10 @@ function pickBetterEta(
   const ex = (existing ?? '').trim() || null;
   if (!inc) return ex;
   if (!ex) return inc;
+  const exHasJsonJunk = /(?:packageIndex|locale|[{}\\"])/i.test(ex);
+  const incHasJsonJunk = /(?:packageIndex|locale|[{}\\"])/i.test(inc);
+  if (exHasJsonJunk && !incHasJsonJunk) return inc;
+  if (!exHasJsonJunk && incHasJsonJunk) return ex;
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
@@ -2045,12 +2049,36 @@ router.post(
         return merged;
       };
 
-      // Upsert by orderNumber when provided (never overwrite lifecycle status)
+      // Upsert by orderNumber when provided (never overwrite lifecycle status, never update updatedAt on no-op)
       if (providedOrderNo) {
-        const existingByOrder = await prisma.vineExpected.findUnique({
+        let existingByOrder = await prisma.vineExpected.findUnique({
           where: { orderNumber: providedOrderNo },
           select: VINE_EXPECTED_SELECT,
         });
+        // Prevent re-listing an Amazon order already merged inside another row's linkedOrderNumbers (e.g. MANUAL-B7999C)
+        if (!existingByOrder && isAmazonOrderNo) {
+          const bundledCandidates = await prisma.vineExpected.findMany({
+            where: { linkedOrderNumbers: { contains: providedOrderNo } },
+            select: VINE_EXPECTED_SELECT,
+            take: 10,
+          });
+          const matchOwner = bundledCandidates.find((c) =>
+            (c.linkedOrderNumbers ?? '')
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .includes(providedOrderNo.toLowerCase()),
+          );
+          if (matchOwner) {
+            res.status(200).json({
+              ok: true,
+              updated: false,
+              unchanged: true,
+              alreadyBundled: true,
+              item: serializeExpected(matchOwner),
+            });
+            return;
+          }
+        }
         if (existingByOrder) {
           let nextTrackingId = existingByOrder.trackingId;
           let trackingSkipped = false;
@@ -2162,34 +2190,81 @@ router.post(
                 )
               : null;
 
+          const nextImageUrl =
+            extraBundlePatch?.productImageUrl ||
+            productImageUrl ||
+            existingByOrder.productImageUrl;
+          // Preserve bundled quantity unless bundle patch recomputed it
+          const nextAvailable =
+            extraBundlePatch?.available ??
+            (existingByOrder.bundleCount > 1
+              ? existingByOrder.available
+              : Number.isFinite(rawAvailable) && rawAvailable >= 1
+                ? Math.floor(rawAvailable)
+                : existingByOrder.available);
+          const nextExpectedDate = pickBetterEta(
+            expectedDate,
+            existingByOrder.expectedDate,
+          );
+          const nextOrderDate = orderDate || existingByOrder.orderDate;
+          const nextRecipient = note || existingByOrder.recipient;
+
+          // Build minimal diff so no-op syncs never write DB or bump updatedAt,
+          // and never touch status / receivedAt / receivedByReceiverName / createdAt / linkedProductId / publishedProductId / approvedAt / handedOverAt
+          const updateData: Record<string, unknown> = {};
+          if (nextTitle !== existingByOrder.productTitle) {
+            updateData.productTitle = nextTitle;
+          }
+          if ((nextImageUrl ?? null) !== (existingByOrder.productImageUrl ?? null)) {
+            updateData.productImageUrl = nextImageUrl;
+          }
+          if (nextAvailable !== existingByOrder.available) {
+            updateData.available = nextAvailable;
+          }
+          if ((nextExpectedDate ?? null) !== (existingByOrder.expectedDate ?? null)) {
+            updateData.expectedDate = nextExpectedDate;
+          }
+          if (orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
+            updateData.orderDate = nextOrderDate;
+          }
+          if (extraBundlePatch) {
+            if (extraBundlePatch.bundleCount !== existingByOrder.bundleCount) {
+              updateData.bundleCount = extraBundlePatch.bundleCount;
+            }
+            if (
+              (extraBundlePatch.bundledItemsJson ?? null) !==
+              (existingByOrder.bundledItemsJson ?? null)
+            ) {
+              updateData.bundledItemsJson = extraBundlePatch.bundledItemsJson;
+            }
+            if (
+              (extraBundlePatch.linkedOrderNumbers ?? null) !==
+              (existingByOrder.linkedOrderNumbers ?? null)
+            ) {
+              updateData.linkedOrderNumbers = extraBundlePatch.linkedOrderNumbers;
+            }
+          }
+          if ((nextTrackingId ?? null) !== (existingByOrder.trackingId ?? null)) {
+            updateData.trackingId = nextTrackingId;
+          }
+          if (note && (nextRecipient ?? null) !== (existingByOrder.recipient ?? null)) {
+            updateData.recipient = nextRecipient;
+          }
+
+          if (Object.keys(updateData).length === 0) {
+            res.status(200).json({
+              ok: true,
+              updated: false,
+              unchanged: true,
+              trackingSkipped,
+              item: serializeExpected(existingByOrder),
+            });
+            return;
+          }
+
           const updated = await prisma.vineExpected.update({
             where: { id: existingByOrder.id },
-            data: {
-              productTitle: nextTitle,
-              productImageUrl:
-                extraBundlePatch?.productImageUrl ||
-                productImageUrl ||
-                existingByOrder.productImageUrl,
-              available:
-                extraBundlePatch?.available ??
-                (Number.isFinite(rawAvailable) && rawAvailable >= 1
-                  ? Math.floor(rawAvailable)
-                  : existingByOrder.available),
-              expectedDate: pickBetterEta(
-                expectedDate,
-                existingByOrder.expectedDate,
-              ),
-              ...(orderDate ? { orderDate } : {}),
-              ...(extraBundlePatch
-                ? {
-                    bundleCount: extraBundlePatch.bundleCount,
-                    bundledItemsJson: extraBundlePatch.bundledItemsJson,
-                    linkedOrderNumbers: extraBundlePatch.linkedOrderNumbers,
-                  }
-                : {}),
-              trackingId: nextTrackingId,
-              ...(note ? { recipient: note } : {}),
-            },
+            data: updateData,
             select: VINE_EXPECTED_SELECT,
           });
 
@@ -2224,6 +2299,25 @@ router.post(
               incomingBundleItem,
               expectedDate,
             );
+            const mergeChanged =
+              mergedData.bundleCount !== owner.bundleCount ||
+              (mergedData.bundledItemsJson ?? null) !== (owner.bundledItemsJson ?? null) ||
+              (mergedData.linkedOrderNumbers ?? null) !== (owner.linkedOrderNumbers ?? null) ||
+              mergedData.available !== owner.available ||
+              (mergedData.expectedDate ?? null) !== (owner.expectedDate ?? null) ||
+              (mergedData.productImageUrl ?? null) !== (owner.productImageUrl ?? null) ||
+              (mergedData.orderDate ?? null) !== (owner.orderDate ?? null);
+            if (!mergeChanged) {
+              res.status(200).json({
+                ok: true,
+                updated: false,
+                unchanged: true,
+                bundled: true,
+                trackingSkipped: false,
+                item: serializeExpected(owner),
+              });
+              return;
+            }
             const mergedOwner = await prisma.vineExpected.update({
               where: { id: owner.id },
               data: mergedData,
