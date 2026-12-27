@@ -14,7 +14,7 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.3.0';
+const PARSER_VERSION = '1.4.0';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 26); // 26 December 2026 inclusive
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
@@ -650,6 +650,23 @@ function extractTrackPackageLinks(html, domain) {
   return urls;
 }
 
+function sanitizeExpectedDate(raw) {
+  if (!raw) return '';
+  let s = String(raw);
+  // Cut at the first JSON/markup delimiter (", }, \, {)
+  const cutIdx = s.search(/["}\\{]/);
+  if (cutIdx >= 0) {
+    s = s.slice(0, cutIdx);
+  }
+  s = s
+    .replace(/[,:;.\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  if (!s || /(?:packageIndex|locale|shipmentId)/i.test(s)) return '';
+  return s;
+}
+
 function extractEtaFromHtml(html) {
   const safeHtml = stripStyleAndScript(html);
   const patterns = [
@@ -666,14 +683,8 @@ function extractEtaFromHtml(html) {
   for (const re of patterns) {
     const m = safeHtml.match(re);
     if (!m) continue;
-    const cleaned = stripTags(m[1])
-      .replace(/["'{}\\]+.*$/, '')
-      .replace(/[,:;.\s]+$/, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 64);
-    if (cleaned.length < 4 || cleaned.length > 160) continue;
-    if (/(?:packageIndex|locale|shipmentId)/i.test(cleaned)) continue;
+    const cleaned = sanitizeExpectedDate(stripTags(m[1]));
+    if (cleaned.length < 4 || cleaned.length > 48) continue;
     // Prefer specific arrival/delivery wording over plain "Shipped"
     if (/(?:arriving|out for delivery|delivered|expected)/i.test(cleaned)) {
       return cleaned;
@@ -1360,9 +1371,17 @@ async function syncAll() {
               ];
 
         for (const pkg of outgoingPackages) {
+          const cleanTitle = sanitizeProductTitle(pkg.summary.productTitle);
+          if (!cleanTitle || cleanTitle.toLowerCase() === 'amazon order parcel') {
+            console.warn(
+              `Skipping order ${pkg.orderNumber}: no real product title found (refusing placeholder).`,
+            );
+            continue;
+          }
+
           const payload = {
             orderNumber: pkg.orderNumber,
-            productTitle: pkg.summary.productTitle,
+            productTitle: cleanTitle,
             available: pkg.summary.available,
           };
           if (pkg.trackingId && !isLikelyShortAmazonToken(pkg.trackingId)) {
@@ -1378,11 +1397,9 @@ async function syncAll() {
           if (Array.isArray(pkg.bundleItems) && pkg.bundleItems.length > 1) {
             payload.bundleItems = pkg.bundleItems;
           }
-          const etaLabel = String(pkg.etaRaw || '').trim();
+          const etaLabel = sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate);
           if (etaLabel) {
-            payload.expectedDate = etaLabel.slice(0, 48);
-          } else if (expectedIsoDate) {
-            payload.expectedDate = expectedIsoDate;
+            payload.expectedDate = etaLabel;
           }
 
           // Avoid redundant no-op POSTs when local cached payload matches exactly
@@ -1528,6 +1545,7 @@ if (typeof module !== 'undefined' && module.exports) {
     extractOrderDate,
     parseOrderPlacedDate,
     isOnOrAfterCutoffDate,
+    sanitizeExpectedDate,
     extractEtaFromHtml,
     extractBestImageUrlFromImgTag,
     findFirstProductImageInHtml,

@@ -505,18 +505,35 @@ function etaSpecificityRank(eta: string | null | undefined): number {
   return 1; // e.g. "Shipped", "Ordered"
 }
 
+function sanitizeExpectedDate(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let s = raw;
+  const cutIdx = s.search(/["}\\{]/);
+  if (cutIdx >= 0) {
+    s = s.slice(0, cutIdx);
+  }
+  s = s
+    .replace(/[,:;.\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  if (!s || /(?:packageIndex|locale|shipmentId)/i.test(s)) return null;
+  return s;
+}
+
 function pickBetterEta(
   incoming: string | null | undefined,
   existing: string | null | undefined,
 ): string | null {
-  const inc = (incoming ?? '').trim() || null;
-  const ex = (existing ?? '').trim() || null;
+  const inc = sanitizeExpectedDate(incoming);
+  const exRaw = (existing ?? '').trim() || null;
+  const exHasJsonJunk = exRaw
+    ? /(?:packageIndex|locale|shipmentId|[{}\\"])/i.test(exRaw)
+    : false;
+  const ex = exRaw ? sanitizeExpectedDate(exRaw) : null;
   if (!inc) return ex;
   if (!ex) return inc;
-  const exHasJsonJunk = /(?:packageIndex|locale|[{}\\"])/i.test(ex);
-  const incHasJsonJunk = /(?:packageIndex|locale|[{}\\"])/i.test(inc);
-  if (exHasJsonJunk && !incHasJsonJunk) return inc;
-  if (!exHasJsonJunk && incHasJsonJunk) return ex;
+  if (exHasJsonJunk) return inc;
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
@@ -571,6 +588,109 @@ function normalizeIncomingBundleItems(
   return out;
 }
 
+function normalizeComparableTitle(title: string | null | undefined): string {
+  if (!title) return '';
+  let s = String(title).toLowerCase();
+  // Strip marketing suffixes after "|"
+  const pipeIdx = s.indexOf('|');
+  if (pipeIdx > 0) {
+    s = s.slice(0, pipeIdx);
+  }
+  // Strip trailing " - ..." suffix only when prefix is already descriptive (>= 12 chars)
+  const dashMatch = s.match(/^(.{12,}?)\s+-\s+/);
+  if (dashMatch) {
+    s = dashMatch[1];
+  }
+  return s
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function areTitlesSimilar(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const na = normalizeComparableTitle(a);
+  const nb = normalizeComparableTitle(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 12 && nb.length >= 12 && (na.includes(nb) || nb.includes(na))) {
+    return true;
+  }
+  const wa = na.split(' ').filter((w) => w.length >= 2);
+  const wb = nb.split(' ').filter((w) => w.length >= 2);
+  if (wa.length >= 5 && wb.length >= 5) {
+    const prefixA = wa.slice(0, 5).join(' ');
+    const prefixB = wb.slice(0, 5).join(' ');
+    if (prefixA === prefixB) return true;
+  }
+  if (wa.length > 0 && wb.length > 0) {
+    const setA = new Set(wa);
+    const setB = new Set(wb);
+    let intersection = 0;
+    for (const tok of setA) {
+      if (setB.has(tok)) intersection += 1;
+    }
+    const union = setA.size + setB.size - intersection;
+    if (union > 0 && intersection / union >= 0.65) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function dedupeOrderNumbers(...lists: Array<string | null | undefined>): string | null {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of lists) {
+    if (!entry) continue;
+    for (const part of String(entry).split(',')) {
+      const clean = part.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out.length > 0 ? out.join(', ') : null;
+}
+
+function dedupeBundledItems(items: BundledParcelItem[]): BundledParcelItem[] {
+  const out: BundledParcelItem[] = [];
+  for (const item of items) {
+    const cleanTitle = sanitizeIncomingParcelTitle(item.productTitle, true);
+    if (!cleanTitle || isPlaceholderParcelTitle(cleanTitle)) continue;
+    const normOrd = (item.orderNumber || '').trim().toLowerCase();
+    const matchIdx = out.findIndex((prev) => {
+      const prevOrd = (prev.orderNumber || '').trim().toLowerCase();
+      if (normOrd && prevOrd && normOrd === prevOrd) return true;
+      return areTitlesSimilar(prev.productTitle, cleanTitle);
+    });
+    if (matchIdx >= 0) {
+      const prev = out[matchIdx];
+      out[matchIdx] = {
+        orderNumber: prev.orderNumber || item.orderNumber,
+        productTitle:
+          prev.productTitle.length >= cleanTitle.length
+            ? prev.productTitle
+            : cleanTitle,
+        productImageUrl: prev.productImageUrl || item.productImageUrl || null,
+        available: Math.max(prev.available || 1, item.available || 1),
+        orderDate: prev.orderDate || item.orderDate || null,
+      };
+    } else {
+      out.push({
+        ...item,
+        productTitle: cleanTitle,
+        available: item.available >= 1 ? Math.floor(item.available) : 1,
+      });
+    }
+  }
+  return out;
+}
+
 function buildMergedBundleData(
   owner: {
     orderNumber: string | null;
@@ -579,18 +699,57 @@ function buildMergedBundleData(
     available?: number | null;
     orderDate?: string | null;
     expectedDate: string | null;
+    bundleCount?: number | null;
     bundledItemsJson?: string | null;
+    linkedOrderNumbers?: string | null;
   },
   incoming: BundledParcelItem,
   incomingEta: string | null,
+  explicitMultiBundle = false,
 ) {
+  const ownerOrderNo = (owner.orderNumber ?? '').trim();
+  const isManualOwner = /^MANUAL-/i.test(ownerOrderNo);
   const existingList = parseBundledItems(owner.bundledItemsJson);
+  const ownerBundleCount =
+    owner.bundleCount && owner.bundleCount > 1 ? Math.floor(owner.bundleCount) : 1;
+  const linkedOrderNumbers = dedupeOrderNumbers(
+    owner.linkedOrderNumbers,
+    ownerOrderNo,
+    incoming.orderNumber,
+  );
+  const cleanIncomingTitle = !isPlaceholderParcelTitle(incoming.productTitle)
+    ? incoming.productTitle
+    : '';
+  const similarToOwner = areTitlesSimilar(owner.productTitle, cleanIncomingTitle);
+
+  // Treat as SAME product (enrich only, no false *2 bundle) when:
+  //  - titles are similar, OR
+  //  - owner is MANUAL-* with bundleCount <= 1 and Amazon did not explicitly report multiple distinct products
+  const treatAsSameProduct =
+    (ownerBundleCount <= 1 && similarToOwner) ||
+    (ownerBundleCount <= 1 && isManualOwner && !explicitMultiBundle);
+
+  if (treatAsSameProduct) {
+    return {
+      bundleCount: 1,
+      bundledItemsJson: null as string | null,
+      linkedOrderNumbers,
+      available: Math.max(
+        owner.available && owner.available >= 1 ? Math.floor(owner.available) : 1,
+        incoming.available >= 1 ? Math.floor(incoming.available) : 1,
+      ),
+      expectedDate: pickBetterEta(incomingEta, owner.expectedDate),
+      productImageUrl: owner.productImageUrl || incoming.productImageUrl || null,
+      orderDate: owner.orderDate || incoming.orderDate || null,
+    };
+  }
+
   const baseList: BundledParcelItem[] =
     existingList.length > 0
       ? existingList
       : [
           {
-            orderNumber: (owner.orderNumber ?? '').trim(),
+            orderNumber: ownerOrderNo,
             productTitle: owner.productTitle,
             productImageUrl: owner.productImageUrl,
             available:
@@ -601,40 +760,32 @@ function buildMergedBundleData(
           },
         ];
 
-  const incKey = incoming.orderNumber.toLowerCase();
-  const existingIdx = incKey
-    ? baseList.findIndex((it) => it.orderNumber.toLowerCase() === incKey)
-    : -1;
-
-  if (existingIdx >= 0) {
-    const prev = baseList[existingIdx];
-    baseList[existingIdx] = {
-      orderNumber: prev.orderNumber || incoming.orderNumber,
-      productTitle:
-        !isPlaceholderParcelTitle(incoming.productTitle)
-          ? incoming.productTitle
-          : prev.productTitle,
-      productImageUrl: incoming.productImageUrl || prev.productImageUrl,
-      available: Math.max(prev.available, incoming.available),
-      orderDate: incoming.orderDate || prev.orderDate,
-    };
-  } else {
-    baseList.push(incoming);
-  }
-
-  const totalQty = baseList.reduce(
+  const dedupedList = dedupeBundledItems([...baseList, incoming]);
+  const totalQty = dedupedList.reduce(
     (sum, it) => sum + (it.available >= 1 ? it.available : 1),
     0,
   );
-  const linkedOrderNumbers =
-    Array.from(new Set(baseList.map((it) => it.orderNumber).filter(Boolean))).join(
-      ', ',
-    ) || null;
+  const allLinked = dedupeOrderNumbers(
+    linkedOrderNumbers,
+    ...dedupedList.map((it) => it.orderNumber),
+  );
+
+  if (dedupedList.length <= 1) {
+    return {
+      bundleCount: 1,
+      bundledItemsJson: null as string | null,
+      linkedOrderNumbers: allLinked,
+      available: Math.max(1, totalQty),
+      expectedDate: pickBetterEta(incomingEta, owner.expectedDate),
+      productImageUrl: owner.productImageUrl || incoming.productImageUrl || null,
+      orderDate: owner.orderDate || incoming.orderDate || null,
+    };
+  }
 
   return {
-    bundleCount: baseList.length,
-    bundledItemsJson: JSON.stringify(baseList),
-    linkedOrderNumbers,
+    bundleCount: dedupedList.length,
+    bundledItemsJson: JSON.stringify(dedupedList),
+    linkedOrderNumbers: allLinked,
     available: Math.max(1, totalQty),
     expectedDate: pickBetterEta(incomingEta, owner.expectedDate),
     productImageUrl: owner.productImageUrl || incoming.productImageUrl || null,
@@ -1943,10 +2094,20 @@ router.post(
         res.status(400).json({ error: 'Product name is required.' });
         return;
       }
+      const isExtensionRequest = Boolean(req.header('x-api-key')?.trim());
       const sanitizedTitle = sanitizeIncomingParcelTitle(
         rawProductTitle,
         isAmazonOrderNo,
       );
+      if (
+        (isExtensionRequest || isAmazonOrderNo) &&
+        (!sanitizedTitle || isPlaceholderParcelTitle(sanitizedTitle))
+      ) {
+        res.status(400).json({
+          error: 'Placeholder "Amazon Order Parcel" titles are not allowed from sync.',
+        });
+        return;
+      }
       const productTitle = sanitizedTitle || 'Amazon Order Parcel';
 
       const rawTrackingId =
@@ -1999,10 +2160,7 @@ router.post(
         const uploadedUrl = await uploadImageToSupabase(req.file, 'products');
         productImageUrl = sanitizeImageUrl(uploadedUrl) ?? uploadedUrl;
       }
-      const expectedDate =
-        typeof body.expectedDate === 'string' && body.expectedDate.trim()
-          ? body.expectedDate.trim().slice(0, 48)
-          : null;
+      const expectedDate = sanitizeExpectedDate(body.expectedDate);
       const orderDate =
         typeof body.orderDate === 'string' && body.orderDate.trim()
           ? body.orderDate.trim().slice(0, 64)
@@ -2012,11 +2170,14 @@ router.post(
           ? body.note.trim().slice(0, 240)
           : null;
       const providedOrderNo = providedOrderNoRaw;
-      const incomingBundleList = normalizeIncomingBundleItems(
-        body.bundleItems,
-        providedOrderNo,
-        orderDate,
+      const incomingBundleList = dedupeBundledItems(
+        normalizeIncomingBundleItems(
+          body.bundleItems,
+          providedOrderNo,
+          orderDate,
+        ),
       );
+      const explicitMultiBundle = incomingBundleList.length > 1;
 
       const applyExtraBundleItems = (
         baseOwner: {
@@ -2026,12 +2187,19 @@ router.post(
           available?: number | null;
           orderDate?: string | null;
           expectedDate: string | null;
+          bundleCount?: number | null;
           bundledItemsJson?: string | null;
+          linkedOrderNumbers?: string | null;
         },
         firstIncoming: BundledParcelItem,
         eta: string | null,
       ) => {
-        let merged = buildMergedBundleData(baseOwner, firstIncoming, eta);
+        let merged = buildMergedBundleData(
+          baseOwner,
+          firstIncoming,
+          eta,
+          explicitMultiBundle,
+        );
         for (const extra of incomingBundleList) {
           merged = buildMergedBundleData(
             {
@@ -2039,11 +2207,14 @@ router.post(
               productImageUrl: merged.productImageUrl,
               orderDate: merged.orderDate,
               expectedDate: merged.expectedDate,
+              bundleCount: merged.bundleCount,
               bundledItemsJson: merged.bundledItemsJson,
+              linkedOrderNumbers: merged.linkedOrderNumbers,
               available: merged.available,
             },
             extra,
             eta,
+            explicitMultiBundle,
           );
         }
         return merged;
@@ -4343,10 +4514,7 @@ router.post(
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
-      const expectedDate =
-        typeof body.expectedDate === 'string' && body.expectedDate.trim()
-          ? body.expectedDate.trim().slice(0, 48)
-          : null;
+      const expectedDate = sanitizeExpectedDate(body.expectedDate);
 
       if (!productId) {
         res.status(400).json({ error: 'productId is required.' });
