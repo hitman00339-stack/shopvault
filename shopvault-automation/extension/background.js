@@ -13,6 +13,9 @@ const DEFAULT_CONFIG = {
 };
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
+const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
+const MAX_HISTORY_PAGES = 10;
+const MAX_ORDERS_PER_SYNC = 100;
 
 let syncInFlight = false;
 
@@ -80,14 +83,11 @@ function isAmazonSignInPage(url, html) {
     return true;
   }
   if (!html) return false;
-  return (
-    /name=["']signIn["']/i.test(html) &&
-    /type=["']password["']/i.test(html)
-  );
+  return /name=["']signIn["']/i.test(html) && /type=["']password["']/i.test(html);
 }
 
 // ---------------------------------------------------------------------
-// Status Classification & ETA Parsing
+// Status Classification, Order Date & ETA Parsing
 // ---------------------------------------------------------------------
 
 function classifyDeliveryStatus(etaRaw) {
@@ -152,7 +152,6 @@ function parseExpectedDeliveryDate(etaRaw, now = new Date()) {
     return formatIsoDate(base);
   }
 
-  // Match "16 June" or "June 16"
   const dayMonth = text.match(
     /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/,
   );
@@ -177,12 +176,154 @@ function parseExpectedDeliveryDate(etaRaw, now = new Date()) {
   }
 
   let candidate = new Date(now.getFullYear(), month, day);
-  // Roll over to next year if clearly in the past (more than 7 days ago)
   const sevenDaysAgo = new Date(base.getTime() - 7 * 24 * 60 * 60 * 1000);
   if (candidate < sevenDaysAgo) {
     candidate = new Date(now.getFullYear() + 1, month, day);
   }
   return formatIsoDate(candidate);
+}
+
+function extractOrderDate(html) {
+  const source = String(html || '');
+  const fullMonth =
+    '(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)';
+  const dateTokenRe = new RegExp(
+    `\\b(\\d{1,2}\\s+${fullMonth}\\s+20\\d{2}|${fullMonth}\\s+\\d{1,2},?\\s+20\\d{2})\\b`,
+    'i',
+  );
+
+  // Priority: date immediately following "ORDER PLACED" / "Ordered on"
+  const placedSliceMatch = source.match(
+    /(?:order\s+placed|ordered\s+on)[\s\S]{0,400}/i,
+  );
+  if (placedSliceMatch) {
+    const cleanSlice = stripTags(placedSliceMatch[0]);
+    const hit = cleanSlice.match(dateTokenRe);
+    if (hit) return hit[1].trim().slice(0, 64);
+  }
+
+  // Fallback: first unambiguous full date with 4-digit year in card text
+  const text = stripTags(source);
+  const fallbackHit = text.match(dateTokenRe);
+  return fallbackHit ? fallbackHit[1].trim().slice(0, 64) : '';
+}
+
+// ---------------------------------------------------------------------
+// Robust Amazon Product Image Extraction
+// ---------------------------------------------------------------------
+
+function isBadAmazonImageUrl(url) {
+  const s = String(url || '').trim().toLowerCase();
+  if (!s || !/^https?:\/\//i.test(s)) return true;
+  if (s.startsWith('data:')) return true;
+  if (
+    /grey-pixel|transparent-pixel|loading|spinner|sprite|nav-sprite|icon|logo|badge|play-button|\.gif(?:$|\?)/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getTagAttr(tag, attrName) {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const m = String(tag || '').match(re);
+  if (!m) return '';
+  return decodeHtmlEntities(m[1] ?? m[2] ?? m[3] ?? '').trim();
+}
+
+function pickBestSrcsetUrl(srcset) {
+  if (!srcset) return '';
+  const candidates = String(srcset)
+    .split(',')
+    .map((entry) => {
+      const parts = entry.trim().split(/\s+/);
+      const url = parts[0] || '';
+      const desc = parts[1] || '1x';
+      const weight = desc.endsWith('w')
+        ? parseFloat(desc)
+        : desc.endsWith('x')
+          ? parseFloat(desc) * 1000
+          : 1;
+      return { url, weight: Number.isFinite(weight) ? weight : 1 };
+    })
+    .filter((c) => !isBadAmazonImageUrl(c.url));
+  candidates.sort((a, b) => b.weight - a.weight);
+  return candidates[0]?.url || '';
+}
+
+function pickBestDynamicImageUrl(rawJson) {
+  if (!rawJson) return '';
+  try {
+    const parsed = JSON.parse(decodeHtmlEntities(rawJson));
+    if (parsed && typeof parsed === 'object') {
+      let bestUrl = '';
+      let bestArea = -1;
+      for (const [url, dims] of Object.entries(parsed)) {
+        if (isBadAmazonImageUrl(url)) continue;
+        const area =
+          Array.isArray(dims) && dims.length >= 2
+            ? Number(dims[0] || 0) * Number(dims[1] || 0)
+            : 1;
+        if (area >= bestArea) {
+          bestArea = area;
+          bestUrl = url;
+        }
+      }
+      if (bestUrl) return bestUrl;
+    }
+  } catch {
+    // Fallback regex inside malformed JSON attribute
+    const hit = String(rawJson).match(
+      /https?:\/\/[^"'\s]+(?:media-amazon|ssl-images-amazon)\.com\/images\/I\/[^"'\s]+/i,
+    );
+    if (hit && !isBadAmazonImageUrl(hit[0])) return hit[0];
+  }
+  return '';
+}
+
+function extractBestImageUrlFromImgTag(imgTag, domain) {
+  const candidates = [
+    getTagAttr(imgTag, 'data-a-hires'),
+    getTagAttr(imgTag, 'data-src'),
+    pickBestSrcsetUrl(getTagAttr(imgTag, 'srcset')),
+    pickBestDynamicImageUrl(getTagAttr(imgTag, 'data-a-dynamic-image')),
+    getTagAttr(imgTag, 'src'),
+  ];
+  for (const raw of candidates) {
+    const norm = normalizeUrl(raw, domain);
+    if (norm && !isBadAmazonImageUrl(norm)) {
+      return norm;
+    }
+  }
+  return '';
+}
+
+function findFirstProductImageInHtml(html, domain) {
+  const source = String(html || '');
+  const imgTags = source.matchAll(/<img\b[^>]*>/gi);
+  let fallbackValid = '';
+
+  for (const m of imgTags) {
+    const url = extractBestImageUrlFromImgTag(m[0], domain);
+    if (!url) continue;
+    // Prefer real Amazon product image CDN paths
+    if (/(?:media-amazon|ssl-images-amazon)\.com\/images\/I\//i.test(url)) {
+      return url;
+    }
+    if (!fallbackValid && /(?:media-amazon|ssl-images-amazon)\.com\//i.test(url)) {
+      fallbackValid = url;
+    }
+  }
+
+  // Last-resort direct URL scan in case JSON/script blobs carry the product image
+  const direct = source.match(
+    /https?:\/\/(?:m\.media-amazon|images-[a-z]+\.ssl-images-amazon)\.com\/images\/I\/[A-Za-z0-9+._%\-]+/i,
+  );
+  if (direct && !isBadAmazonImageUrl(direct[0])) return direct[0];
+
+  return fallbackValid;
 }
 
 // ---------------------------------------------------------------------
@@ -211,9 +352,8 @@ function buildProductSummary(items) {
 
   const totalQty = cleanItems.reduce((sum, it) => sum + it.quantity, 0);
   const firstImage =
-    cleanItems.find((it) => /^https?:\/\//i.test(it.imageUrl))?.imageUrl || '';
+    cleanItems.find((it) => !isBadAmazonImageUrl(it.imageUrl))?.imageUrl || '';
 
-  // Single-item orders keep exact title; multi-item orders concatenate "Title A (xN), Title B (xM)"
   const rawTitle =
     cleanItems.length === 1
       ? cleanItems[0].title
@@ -232,7 +372,6 @@ function buildProductSummary(items) {
 
 function splitOrderCardChunks(html) {
   const source = String(html || '');
-  // Split at common Amazon order card markers
   const markers = [
     /(?=<div[^>]+class=["'][^"']*order-card[^"']*["'])/gi,
     /(?=<div[^>]+class=["'][^"']*js-order-card[^"']*["'])/gi,
@@ -241,10 +380,9 @@ function splitOrderCardChunks(html) {
   for (const re of markers) {
     const parts = source.split(re).filter((p) => ORDER_ID_RE.test(p));
     if (parts.length > 0 && parts.some((p) => p.length < source.length)) {
-      return parts.slice(0, 40);
+      return parts.slice(0, 50);
     }
   }
-  // Fallback: locate unique order IDs and slice surrounding window
   const seen = new Set();
   const chunks = [];
   const allMatches = source.matchAll(
@@ -254,10 +392,10 @@ function splitOrderCardChunks(html) {
     const id = m[1];
     if (seen.has(id) || m.index === undefined) continue;
     seen.add(id);
-    const start = Math.max(0, m.index - 1200);
-    const end = Math.min(source.length, m.index + 6500);
+    const start = Math.max(0, m.index - 2200);
+    const end = Math.min(source.length, m.index + 8000);
     chunks.push(source.slice(start, end));
-    if (chunks.length >= 40) break;
+    if (chunks.length >= 50) break;
   }
   return chunks;
 }
@@ -265,23 +403,27 @@ function splitOrderCardChunks(html) {
 function extractItemsFromHtml(chunk, domain) {
   const items = [];
   const seenTitles = new Set();
+  const chunkBestImage = findFirstProductImageInHtml(chunk, domain);
 
-  // Primary: anchor links pointing to /dp/ or /gp/product/
   const linkRe =
     /<a[^>]+href=["']([^"']*(?:\/dp\/|\/gp\/product\/)([A-Z0-9]{10})[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of chunk.matchAll(linkRe)) {
     const asin = m[2].toUpperCase();
     const text = stripTags(m[3]);
-    if (!text || text.length < 3 || /^buy it again$/i.test(text) || /^view your item$/i.test(text)) {
+    if (
+      !text ||
+      text.length < 3 ||
+      /^buy it again$/i.test(text) ||
+      /^view your item$/i.test(text)
+    ) {
       continue;
     }
     const key = `${asin}:${text.toLowerCase().slice(0, 40)}`;
     if (seenTitles.has(key)) continue;
     seenTitles.add(key);
 
-    // Search nearby slice for quantity badge & product thumbnail
-    const winStart = Math.max(0, (m.index || 0) - 900);
-    const winEnd = Math.min(chunk.length, (m.index || 0) + m[0].length + 600);
+    const winStart = Math.max(0, (m.index || 0) - 2600);
+    const winEnd = Math.min(chunk.length, (m.index || 0) + m[0].length + 1600);
     const near = chunk.slice(winStart, winEnd);
 
     const qtyMatch =
@@ -290,30 +432,25 @@ function extractItemsFromHtml(chunk, domain) {
       near.match(/\bquantity\s*[:\-]?\s*(\d+)\b/i);
     const quantity = qtyMatch ? Math.max(1, parseInt(qtyMatch[1], 10) || 1) : 1;
 
-    const imgMatch =
-      near.match(/<img[^>]+src=["'](https?:\/\/[^"']*(?:media-amazon|ssl-images-amazon)[^"']+)["']/i) ||
-      near.match(/<img[^>]+data-a-hires=["'](https?:\/\/[^"']+)["']/i);
-    const imageUrl = imgMatch ? normalizeUrl(imgMatch[1], domain) : '';
-
+    const imageUrl = findFirstProductImageInHtml(near, domain) || chunkBestImage;
     items.push({ asin, title: text, quantity, imageUrl });
   }
 
-  // Secondary fallback: product image alt text when link anchor was stripped
+  // Secondary fallback: scan any product <img> with alt attribute in any order
   if (items.length === 0) {
-    const imgRe =
-      /<img[^>]+alt=["']([^"']{6,260})["'][^>]+src=["'](https?:\/\/[^"']*(?:media-amazon|ssl-images-amazon)[^"']+)["']/gi;
-    for (const m of chunk.matchAll(imgRe)) {
-      const title = decodeHtmlEntities(m[1]).trim();
-      if (!title || /^amazon$/i.test(title)) continue;
-      if (seenTitles.has(title.toLowerCase())) continue;
-      seenTitles.add(title.toLowerCase());
-      items.push({
-        asin: '',
-        title,
-        quantity: 1,
-        imageUrl: normalizeUrl(m[2], domain),
-      });
+    for (const m of chunk.matchAll(/<img\b[^>]*>/gi)) {
+      const tag = m[0];
+      const title = getTagAttr(tag, 'alt');
+      if (!title || title.length < 6 || /^amazon$/i.test(title)) continue;
+      const imageUrl = extractBestImageUrlFromImgTag(tag, domain);
+      if (!imageUrl) continue;
+      const k = title.toLowerCase().slice(0, 50);
+      if (seenTitles.has(k)) continue;
+      seenTitles.add(k);
+      items.push({ asin: '', title, quantity: 1, imageUrl });
     }
+  } else if (!items.some((it) => !isBadAmazonImageUrl(it.imageUrl)) && chunkBestImage) {
+    items[0].imageUrl = chunkBestImage;
   }
 
   return items;
@@ -338,6 +475,38 @@ function extractEtaFromHtml(html) {
   return '';
 }
 
+function extractNextPageUrl(html, domain, currentStartIndex) {
+  const source = String(html || '');
+  // Standard Amazon pagination: <li class="a-last"><a href="...">Next</a></li>
+  const lastLi = source.match(
+    /<li([^>]+class=["'][^"']*\ba-last\b[^"']*["'][^>]*)>([\s\S]*?)<\/li>/i,
+  );
+  if (lastLi) {
+    if (/\ba-disabled\b/i.test(lastLi[1])) {
+      return '';
+    }
+    const nextA = lastLi[2].match(/<a[^>]+href=["']([^"']+)["']/i);
+    if (nextA) {
+      const url = normalizeUrl(nextA[1], domain);
+      if (url) return url;
+    }
+    return '';
+  }
+
+  // Fallback: any anchor with startIndex strictly greater than currentStartIndex
+  const startMatches = source.matchAll(/href=["']([^"']*startIndex=(\d+)[^"']*)["']/gi);
+  let bestUrl = '';
+  let bestIdx = Number.MAX_SAFE_INTEGER;
+  for (const m of startMatches) {
+    const idx = parseInt(m[2], 10);
+    if (Number.isFinite(idx) && idx > currentStartIndex && idx < bestIdx) {
+      bestIdx = idx;
+      bestUrl = normalizeUrl(m[1], domain);
+    }
+  }
+  return bestUrl;
+}
+
 function parseOrderList(html, domain) {
   const orders = [];
   const seenIds = new Set();
@@ -352,8 +521,8 @@ function parseOrderList(html, domain) {
         ? [detailLinkMatch[2], detailLinkMatch[2]]
         : chunk.match(ORDER_ID_RE);
       if (!idMatch) continue;
-      const orderId = idMatch[1];
-      if (seenIds.has(orderId)) continue;
+      const orderId = String(idMatch[1]).trim();
+      if (!ORDER_ID_EXACT_RE.test(orderId) || seenIds.has(orderId)) continue;
       seenIds.add(orderId);
 
       const orderUrl = detailLinkMatch
@@ -361,8 +530,9 @@ function parseOrderList(html, domain) {
         : `https://${domain}/gp/your-account/order-details?orderID=${encodeURIComponent(orderId)}`;
 
       const etaRaw = extractEtaFromHtml(chunk);
+      const orderDate = extractOrderDate(chunk);
       const items = extractItemsFromHtml(chunk, domain);
-      orders.push({ orderId, orderUrl, etaRaw, items });
+      orders.push({ orderId, orderUrl, etaRaw, orderDate, items });
     } catch (err) {
       console.warn('parseOrderList card error:', err);
     }
@@ -373,7 +543,6 @@ function parseOrderList(html, domain) {
 function extractTrackingId(html) {
   const text = stripTags(html);
 
-  // Priority selectors from Amazon tracking / order details markup
   const selectorPatterns = [
     /data-testid=["']tracking-id["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
     /class=["'][^"']*tracking-number[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
@@ -383,23 +552,22 @@ function extractTrackingId(html) {
   for (const re of selectorPatterns) {
     const m = String(html || '').match(re);
     if (!m) continue;
-    const candidate = stripTags(m[1]).replace(/^tracking\s*(?:id|number|#)?\s*[:\-]?\s*/i, '').trim();
+    const candidate = stripTags(m[1])
+      .replace(/^tracking\s*(?:id|number|#)?\s*[:\-]?\s*/i, '')
+      .trim();
     if (/^[A-Z0-9\-]{6,40}$/i.test(candidate)) {
       return candidate.toUpperCase();
     }
   }
 
-  // Text fallback near "Tracking ID" / "tracking"
   const nearTracking = text.match(
     /tracking(?:\s+id|\s+number|\s+#)?\s*[:\-]?\s*([A-Z0-9]{8,30})\b/i,
   );
   if (nearTracking) {
     const token = nearTracking[1].toUpperCase();
-    // Avoid capturing plain English words near the label
     if (/\d/.test(token)) return token;
   }
 
-  // Known Amazon / courier waybill patterns
   const waybill = text.match(/\b(TBA\d{8,}|1Z[A-Z0-9]{16})\b/i);
   if (waybill) return waybill[1].toUpperCase();
 
@@ -426,13 +594,30 @@ function parseOrderDetails(html, domain, fallbackOrder) {
     const trackingId = extractTrackingId(html);
     const carrier = extractCarrier(html);
     const etaRaw = extractEtaFromHtml(html) || fallbackOrder.etaRaw || '';
+    const orderDate = fallbackOrder.orderDate || extractOrderDate(html) || '';
     const detailItems = extractItemsFromHtml(html, domain);
-    const items = detailItems.length > 0 ? detailItems : fallbackOrder.items || [];
+    const detailImage = findFirstProductImageInHtml(html, domain);
+
+    let items = detailItems.length > 0 ? detailItems : fallbackOrder.items || [];
+    if (items.length === 0) {
+      items = [];
+    } else if (!items.some((it) => !isBadAmazonImageUrl(it.imageUrl))) {
+      const cardImage =
+        (fallbackOrder.items || []).find((it) => !isBadAmazonImageUrl(it.imageUrl))
+          ?.imageUrl || detailImage;
+      if (cardImage) {
+        items = items.map((it, idx) =>
+          idx === 0 ? { ...it, imageUrl: cardImage } : it,
+        );
+      }
+    }
+
     return {
       ...fallbackOrder,
       trackingId,
       carrier,
       etaRaw,
+      orderDate,
       items,
     };
   } catch (err) {
@@ -456,7 +641,8 @@ async function loadConfig() {
     ...DEFAULT_CONFIG,
     ...raw,
     intervalMinutes: clampInterval(raw.intervalMinutes),
-    amazonDomain: raw.amazonDomain === 'www.amazon.com' ? 'www.amazon.com' : 'www.amazon.in',
+    amazonDomain:
+      raw.amazonDomain === 'www.amazon.com' ? 'www.amazon.com' : 'www.amazon.in',
   };
 }
 
@@ -489,7 +675,7 @@ function sendNotification(title, message) {
 }
 
 // ---------------------------------------------------------------------
-// Core Sync Pipeline
+// Core Sync Pipeline (paginated order history + non-delivered refresh)
 // ---------------------------------------------------------------------
 
 async function syncAll() {
@@ -527,80 +713,149 @@ async function syncAll() {
       return { ok: false, errors: [msg] };
     }
 
-    const listUrl = `https://${domain}/gp/your-account/order-history?timeFilter=last30`;
-    // Always send cookies from the user's already-logged-in Chrome profile
-    const listRes = await fetch(listUrl, { credentials: 'include' });
-    const listHtml = await listRes.text();
+    // Fetch all pages of Amazon order history (last 30 days)
+    const allOrders = [];
+    const seenOrderIds = new Set();
+    let nextPageUrl = `https://${domain}/gp/your-account/order-history?timeFilter=last30&startIndex=0`;
+    let currentStartIndex = 0;
 
-    if (isAmazonSignInPage(listRes.url, listHtml)) {
-      const msg = `Not signed in to ${domain} in this Chrome profile.`;
-      setBadge('!', '#d93a3a');
-      await chrome.storage.local.set({
-        lastSync: { at: startedAt, count: 0, pushed: 0, arrivingToday: 0, errors: [msg] },
-      });
-      return { ok: false, errors: [msg] };
+    for (let page = 0; page < MAX_HISTORY_PAGES && nextPageUrl; page += 1) {
+      if (page > 0) {
+        await sleep(randomDelayMs(1000, 2000));
+      }
+
+      const listRes = await fetch(nextPageUrl, { credentials: 'include' });
+      const listHtml = await listRes.text();
+
+      if (isAmazonSignInPage(listRes.url, listHtml)) {
+        const msg = `Not signed in to ${domain} in this Chrome profile.`;
+        setBadge('!', '#d93a3a');
+        await chrome.storage.local.set({
+          lastSync: { at: startedAt, count: 0, pushed: 0, arrivingToday: 0, errors: [msg] },
+        });
+        return { ok: false, errors: [msg] };
+      }
+
+      if (!listRes.ok) {
+        if (page === 0) {
+          throw new Error(`Amazon order-history returned HTTP ${listRes.status}`);
+        }
+        console.warn(`Pagination page ${page + 1} returned HTTP ${listRes.status}`);
+        break;
+      }
+
+      const pageOrders = parseOrderList(listHtml, domain);
+      let newOnPage = 0;
+      for (const ord of pageOrders) {
+        if (seenOrderIds.has(ord.orderId)) continue;
+        seenOrderIds.add(ord.orderId);
+        allOrders.push(ord);
+        newOnPage += 1;
+        if (allOrders.length >= MAX_ORDERS_PER_SYNC) break;
+      }
+
+      if (newOnPage === 0 || allOrders.length >= MAX_ORDERS_PER_SYNC) break;
+
+      const candidateNext = extractNextPageUrl(listHtml, domain, currentStartIndex);
+      if (!candidateNext || candidateNext === nextPageUrl) break;
+      const idxMatch = candidateNext.match(/startIndex=(\d+)/i);
+      currentStartIndex = idxMatch ? parseInt(idxMatch[1], 10) : currentStartIndex + 10;
+      nextPageUrl = candidateNext;
     }
 
-    if (!listRes.ok) {
-      throw new Error(`Amazon order-history returned HTTP ${listRes.status}`);
-    }
+    ordersCount = allOrders.length;
 
-    const orders = parseOrderList(listHtml, domain);
-    ordersCount = orders.length;
-
-    const statusStore = await chrome.storage.local.get('lastStatusMap');
+    const statusStore = await chrome.storage.local.get([
+      'lastStatusMap',
+      'orderMetaCache',
+    ]);
     const prevStatusMap = statusStore?.lastStatusMap || {};
     const nextStatusMap = { ...prevStatusMap };
+    const metaCache = { ...(statusStore?.orderMetaCache || {}) };
 
-    for (let i = 0; i < orders.length; i += 1) {
-      const card = orders[i];
+    for (let i = 0; i < allOrders.length; i += 1) {
+      const card = allOrders[i];
+      const orderNumber = String(card.orderId || '').trim();
+      if (!ORDER_ID_EXACT_RE.test(orderNumber)) {
+        console.warn(`Skipping invalid Amazon orderNumber: "${orderNumber}"`);
+        continue;
+      }
+
       try {
-        if (i > 0) {
-          // 1–2s polite delay between Amazon order-details fetches
-          await sleep(randomDelayMs(1000, 2000));
-        }
+        const cachedMeta = metaCache[orderNumber] || {};
+        const cardStatus = classifyDeliveryStatus(card.etaRaw);
+        const alreadyComplete =
+          cardStatus === 'DELIVERED' &&
+          Boolean(cachedMeta.trackingId) &&
+          Boolean(cachedMeta.imageUrl) &&
+          Boolean(cachedMeta.orderDate);
 
-        let enriched = { ...card, trackingId: '', carrier: '' };
-        try {
-          const detailRes = await fetch(card.orderUrl, { credentials: 'include' });
-          if (detailRes.ok) {
-            const detailHtml = await detailRes.text();
-            if (!isAmazonSignInPage(detailRes.url, detailHtml)) {
-              enriched = parseOrderDetails(detailHtml, domain, card);
-            }
+        let enriched = {
+          ...card,
+          trackingId: cachedMeta.trackingId || '',
+          carrier: cachedMeta.carrier || '',
+          orderDate: card.orderDate || cachedMeta.orderDate || '',
+        };
+
+        // Always fetch details for non-delivered orders or orders missing tracking/image/orderDate
+        if (!alreadyComplete) {
+          if (i > 0) {
+            await sleep(randomDelayMs(1000, 2000));
           }
-        } catch (detailErr) {
-          console.warn(`Order details fetch failed for ${card.orderId}:`, detailErr);
+          try {
+            const detailRes = await fetch(card.orderUrl, { credentials: 'include' });
+            if (detailRes.ok) {
+              const detailHtml = await detailRes.text();
+              if (!isAmazonSignInPage(detailRes.url, detailHtml)) {
+                enriched = parseOrderDetails(detailHtml, domain, enriched);
+              }
+            }
+          } catch (detailErr) {
+            console.warn(`Order details fetch failed for ${orderNumber}:`, detailErr);
+          }
         }
 
         const deliveryStatus = classifyDeliveryStatus(enriched.etaRaw);
         const expectedIsoDate = parseExpectedDeliveryDate(enriched.etaRaw);
         const summary = buildProductSummary(enriched.items);
+        const bestImageUrl = summary.productImageUrl || cachedMeta.imageUrl || '';
+        const bestOrderDate = String(enriched.orderDate || cachedMeta.orderDate || '')
+          .trim()
+          .slice(0, 64);
+
+        metaCache[orderNumber] = {
+          trackingId: enriched.trackingId || cachedMeta.trackingId || '',
+          carrier: enriched.carrier || cachedMeta.carrier || '',
+          imageUrl: bestImageUrl,
+          orderDate: bestOrderDate,
+        };
 
         if (deliveryStatus === 'ARRIVING_TODAY') {
           arrivingTodayCount += 1;
         }
 
-        // Notify only on status transitions into ARRIVING_TODAY or DELIVERED
-        const prevStatus = prevStatusMap[card.orderId];
+        const prevStatus = prevStatusMap[orderNumber];
         if (prevStatus !== 'ARRIVING_TODAY' && deliveryStatus === 'ARRIVING_TODAY') {
           sendNotification('Arriving Today', summary.productTitle);
         } else if (prevStatus !== 'DELIVERED' && deliveryStatus === 'DELIVERED') {
           sendNotification('Delivered', summary.productTitle);
         }
-        nextStatusMap[card.orderId] = deliveryStatus;
+        nextStatusMap[orderNumber] = deliveryStatus;
 
-        // Shared-pool payload: NO ordererAlias, omit trackingId if not shipped yet
+        // Shared-pool payload: exactly one POST per validated Amazon order
         const payload = {
-          orderNumber: card.orderId,
+          orderNumber,
           productTitle: summary.productTitle,
           available: summary.available,
         };
-        if (enriched.trackingId) {
-          payload.trackingId = enriched.trackingId;
+        if (metaCache[orderNumber].trackingId) {
+          payload.trackingId = metaCache[orderNumber].trackingId;
         }
-        if (summary.productImageUrl) {
-          payload.productImageUrl = summary.productImageUrl;
+        if (bestImageUrl) {
+          payload.productImageUrl = bestImageUrl;
+        }
+        if (bestOrderDate) {
+          payload.orderDate = bestOrderDate;
         }
         const etaLabel = String(enriched.etaRaw || '').trim();
         if (etaLabel) {
@@ -627,12 +882,12 @@ async function syncAll() {
           } catch {
             errBody = '';
           }
-          const shortErr = `Order ${card.orderId}: HTTP ${pushRes.status}${errBody ? ` — ${errBody.slice(0, 120)}` : ''}`;
+          const shortErr = `Order ${orderNumber}: HTTP ${pushRes.status}${errBody ? ` — ${errBody.slice(0, 120)}` : ''}`;
           console.warn(shortErr);
           errors.push(shortErr);
         }
       } catch (orderErr) {
-        const msg = `Order ${card.orderId}: ${orderErr?.message || String(orderErr)}`;
+        const msg = `Order ${orderNumber}: ${orderErr?.message || String(orderErr)}`;
         console.warn(msg);
         errors.push(msg);
       }
@@ -640,6 +895,7 @@ async function syncAll() {
 
     await chrome.storage.local.set({
       lastStatusMap: nextStatusMap,
+      orderMetaCache: metaCache,
       lastSync: {
         at: startedAt,
         count: ordersCount,
@@ -684,7 +940,7 @@ async function syncAll() {
 }
 
 // ---------------------------------------------------------------------
-// Chrome MV3 Lifecycle Hooks (guarded so Node tests can import helpers)
+// Chrome MV3 Lifecycle Hooks
 // ---------------------------------------------------------------------
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
@@ -730,6 +986,10 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     classifyDeliveryStatus,
     parseExpectedDeliveryDate,
+    extractOrderDate,
+    extractBestImageUrlFromImgTag,
+    findFirstProductImageInHtml,
+    extractNextPageUrl,
     buildProductSummary,
     parseOrderList,
     parseOrderDetails,

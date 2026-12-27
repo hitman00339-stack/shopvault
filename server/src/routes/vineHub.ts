@@ -339,6 +339,7 @@ const VINE_EXPECTED_SELECT = {
   description: true,
   linkedProductId: true,
   expectedDate: true,
+  orderDate: true,
   recipient: true,
   shipmentId: true,
   trackingId: true,
@@ -426,6 +427,7 @@ function serializeExpected(row: {
   description?: string | null;
   linkedProductId?: string | null;
   expectedDate: string | null;
+  orderDate?: string | null;
   recipient: string | null;
   shipmentId: string | null;
   trackingId: string | null;
@@ -476,6 +478,7 @@ function serializeExpected(row: {
     description: row.description ?? null,
     linkedProductId: row.linkedProductId ?? null,
     expectedDate: row.expectedDate,
+    orderDate: row.orderDate ?? null,
     recipient: row.recipient,
     shipmentId: row.shipmentId,
     trackingId: row.trackingId,
@@ -1684,6 +1687,7 @@ router.post(
         available?: unknown;
         description?: unknown;
         expectedDate?: unknown;
+        orderDate?: unknown;
         note?: unknown;
         orderNumber?: unknown;
       };
@@ -1743,6 +1747,10 @@ router.post(
         typeof body.expectedDate === 'string' && body.expectedDate.trim()
           ? body.expectedDate.trim().slice(0, 48)
           : null;
+      const orderDate =
+        typeof body.orderDate === 'string' && body.orderDate.trim()
+          ? body.orderDate.trim().slice(0, 64)
+          : null;
       const note =
         typeof body.note === 'string' && body.note.trim()
           ? body.note.trim().slice(0, 240)
@@ -1793,6 +1801,7 @@ router.post(
                   ? Math.floor(rawAvailable)
                   : existingByOrder.available,
               expectedDate: expectedDate ?? existingByOrder.expectedDate,
+              ...(orderDate ? { orderDate } : {}),
               trackingId: nextTrackingId,
               ...(note ? { recipient: note } : {}),
             },
@@ -1849,6 +1858,7 @@ router.post(
           description,
           trackingId: createTrackingId,
           expectedDate,
+          orderDate,
           recipient: note,
           manualEntry: true,
           status: 'EXPECTED',
@@ -4137,6 +4147,207 @@ router.get(
     } catch (err) {
       console.error('Vine fixed-sales error:', err);
       res.status(500).json({ error: 'Failed to load Fixed Store sales.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// 16. PATCH /api/vine-hub/expected/:id (Admin JWT or Admin PIN)
+//     Edit VineExpected fields without touching lifecycle status/links
+// ---------------------------------------------------------------------
+
+router.patch(
+  '/expected/:id',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id ?? '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Parcel ID is required.' });
+        return;
+      }
+
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        productTitle?: unknown;
+        productImageUrl?: unknown;
+        trackingId?: unknown;
+        expectedDate?: unknown;
+        orderDate?: unknown;
+        available?: unknown;
+        category?: unknown;
+        pricingMode?: unknown;
+        sellingPrice?: unknown;
+        mrp?: unknown;
+        description?: unknown;
+        recipient?: unknown;
+        note?: unknown;
+      };
+
+      const data: Record<string, unknown> = {};
+
+      if ('productTitle' in body) {
+        const title =
+          typeof body.productTitle === 'string'
+            ? body.productTitle.trim().slice(0, 300)
+            : '';
+        if (!title) {
+          res.status(400).json({ error: 'Product name cannot be empty.' });
+          return;
+        }
+        data.productTitle = title;
+      }
+
+      if ('productImageUrl' in body) {
+        if (
+          body.productImageUrl === null ||
+          (typeof body.productImageUrl === 'string' && !body.productImageUrl.trim())
+        ) {
+          data.productImageUrl = null;
+        } else {
+          const clean = sanitizeImageUrl(body.productImageUrl);
+          if (!clean) {
+            res.status(400).json({ error: 'Enter a valid http(s) image URL.' });
+            return;
+          }
+          data.productImageUrl = clean;
+        }
+      }
+
+      if ('trackingId' in body) {
+        const raw =
+          typeof body.trackingId === 'string'
+            ? body.trackingId.trim().toUpperCase().slice(0, 80)
+            : '';
+        const nextTracking = raw || null;
+        if (
+          nextTracking &&
+          nextTracking.toLowerCase() !== (existing.trackingId ?? '').toLowerCase()
+        ) {
+          const owner = await prisma.vineExpected.findFirst({
+            where: {
+              trackingId: { equals: nextTracking, mode: 'insensitive' },
+              NOT: { id: existing.id },
+            },
+            select: { id: true, orderNumber: true },
+          });
+          if (owner) {
+            res.status(409).json({
+              error: `Tracking ID "${nextTracking}" already belongs to order "${owner.orderNumber}".`,
+            });
+            return;
+          }
+        }
+        data.trackingId = nextTracking;
+      }
+
+      if ('expectedDate' in body) {
+        data.expectedDate =
+          typeof body.expectedDate === 'string' && body.expectedDate.trim()
+            ? body.expectedDate.trim().slice(0, 48)
+            : null;
+      }
+
+      if ('orderDate' in body) {
+        data.orderDate =
+          typeof body.orderDate === 'string' && body.orderDate.trim()
+            ? body.orderDate.trim().slice(0, 64)
+            : null;
+      }
+
+      if ('available' in body) {
+        const qty = Number(body.available);
+        if (!Number.isFinite(qty) || qty < 1) {
+          res.status(400).json({ error: 'Quantity / stock must be at least 1.' });
+          return;
+        }
+        data.available = Math.floor(qty);
+      }
+
+      if ('category' in body) {
+        data.category =
+          typeof body.category === 'string' && body.category.trim()
+            ? body.category.trim().slice(0, 80)
+            : 'Other';
+      }
+
+      if ('pricingMode' in body) {
+        const mode =
+          typeof body.pricingMode === 'string' &&
+          body.pricingMode.trim().toUpperCase() === 'FIXED'
+            ? 'FIXED'
+            : 'REQUEST';
+        data.pricingMode = mode;
+      }
+
+      if ('sellingPrice' in body) {
+        const sp = Number(body.sellingPrice);
+        data.sellingPrice =
+          body.sellingPrice === null || body.sellingPrice === ''
+            ? null
+            : Number.isFinite(sp) && sp > 0
+              ? sp
+              : null;
+      }
+
+      if ('mrp' in body) {
+        const mrpVal = Number(body.mrp);
+        data.mrp =
+          body.mrp === null || body.mrp === ''
+            ? null
+            : Number.isFinite(mrpVal) && mrpVal > 0
+              ? mrpVal
+              : null;
+      }
+
+      const effectiveMode = String(data.pricingMode ?? existing.pricingMode ?? 'REQUEST');
+      const effectiveSelling =
+        'sellingPrice' in data ? (data.sellingPrice as number | null) : existing.sellingPrice;
+      if (effectiveMode === 'FIXED' && (!effectiveSelling || effectiveSelling <= 0)) {
+        res.status(400).json({
+          error: 'Selling price (> 0) is required for Direct Buy mode.',
+        });
+        return;
+      }
+
+      if ('description' in body) {
+        data.description =
+          typeof body.description === 'string' && body.description.trim()
+            ? body.description.trim().slice(0, 2000)
+            : null;
+      }
+
+      if ('recipient' in body || 'note' in body) {
+        const rawNote = 'recipient' in body ? body.recipient : body.note;
+        data.recipient =
+          typeof rawNote === 'string' && rawNote.trim()
+            ? rawNote.trim().slice(0, 240)
+            : null;
+      }
+
+      const updated = await prisma.vineExpected.update({
+        where: { id: existing.id },
+        data,
+        select: VINE_EXPECTED_SELECT,
+      });
+
+      res.json({ ok: true, item: serializeExpected(updated) });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'P2002') {
+        res.status(409).json({ error: 'Tracking ID already exists.' });
+        return;
+      }
+      console.error('Vine expected update error:', err);
+      res.status(500).json({ error: 'Failed to update parcel.' });
     }
   },
 );

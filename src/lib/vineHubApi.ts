@@ -39,6 +39,7 @@ export interface VineExpectedItem {
   description?: string | null;
   linkedProductId?: string | null;
   expectedDate: string | null;
+  orderDate?: string | null;
   recipient: string | null;
   shipmentId: string | null;
   trackingId: string | null;
@@ -632,6 +633,7 @@ export function createManualVineItem(
     available?: number | null;
     description?: string | null;
     expectedDate?: string | null;
+    orderDate?: string | null;
     note?: string | null;
     orderNumber?: string | null;
   },
@@ -640,6 +642,34 @@ export function createManualVineItem(
     '/api/vine-hub/manual-item',
     {
       method: 'POST',
+      ...resolveAdminFetchAuth(adminAuth),
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateVineExpectedItem(
+  adminAuth: VineAdminAuth,
+  id: string,
+  payload: {
+    productTitle?: string;
+    productImageUrl?: string | null;
+    trackingId?: string | null;
+    expectedDate?: string | null;
+    orderDate?: string | null;
+    available?: number;
+    category?: string | null;
+    pricingMode?: 'FIXED' | 'REQUEST';
+    sellingPrice?: number | null;
+    mrp?: number | null;
+    description?: string | null;
+    recipient?: string | null;
+  },
+): Promise<{ ok: boolean; item: VineExpectedItem }> {
+  return vineFetch<{ ok: boolean; item: VineExpectedItem }>(
+    `/api/vine-hub/expected/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
       ...resolveAdminFetchAuth(adminAuth),
       body: JSON.stringify(payload),
     },

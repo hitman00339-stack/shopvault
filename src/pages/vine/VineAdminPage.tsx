@@ -6,6 +6,7 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardPaste,
+  Copy,
   Download,
   ExternalLink,
   IndianRupee,
@@ -15,6 +16,7 @@ import {
   LogOut,
   MoreHorizontal,
   Package,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -43,6 +45,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useCategories } from '../../hooks/useCategories';
 import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
+import { API_BASE_URL } from '../../lib/apiClient';
 import { compressUploadImage } from '../../lib/imageCompression';
 import { useDebounce } from '../../lib/useDebounce';
 import {
@@ -68,6 +71,7 @@ import {
   resetVineReceiverPin,
   saveVinePin,
   unpublishVineParcelFromFixedStore,
+  updateVineExpectedItem,
   uploadVineImage,
   upsertVineReceiver,
   VINE_ADMIN_PIN_KEY,
@@ -165,6 +169,9 @@ function renderTrackingBoldLast6(trackingId: string) {
 
 function AdminParcelThumb({ src, alt }: { src: string | null; alt: string }) {
   const [errored, setErrored] = useState(false);
+  useEffect(() => {
+    setErrored(false);
+  }, [src]);
   const initial = (alt || 'P').trim().charAt(0).toUpperCase() || 'P';
   if (!src || errored) {
     return (
@@ -186,6 +193,7 @@ function AdminParcelThumb({ src, alt }: { src: string | null; alt: string }) {
         alt={alt}
         loading="lazy"
         decoding="async"
+        referrerPolicy="no-referrer"
         onError={() => setErrored(true)}
         className="w-full h-full object-cover"
       />
@@ -293,6 +301,24 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   // Reject / revert Sent modal
   const [rejectTarget, setRejectTarget] = useState<VineExpectedItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+
+  // Edit VineExpected modal state
+  const [editTarget, setEditTarget] = useState<VineExpectedItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editTrackingId, setEditTrackingId] = useState('');
+  const [editImageUrl, setEditImageUrl] = useState('');
+  const [editOrderDate, setEditOrderDate] = useState('');
+  const [editExpectedDate, setEditExpectedDate] = useState('');
+  const [editAvailable, setEditAvailable] = useState('1');
+  const [editCategory, setEditCategory] = useState('Other');
+  const [editPricingMode, setEditPricingMode] = useState<'REQUEST' | 'FIXED'>('REQUEST');
+  const [editSellingPrice, setEditSellingPrice] = useState('');
+  const [editMrp, setEditMrp] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editRecipient, setEditRecipient] = useState('');
+  const [editUploadingImg, setEditUploadingImg] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [copyingImageUrl, setCopyingImageUrl] = useState<string | null>(null);
 
   // Explicit Confirmation Delete Modal (for VineExpected items or Unknown logs)
   const [deleteItemTarget, setDeleteItemTarget] = useState<VineExpectedItem | null>(null);
@@ -893,7 +919,200 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     (file) => {
       void handleManualImageFile(file);
     },
-    { enabled: activeTab === 'ADD' && Boolean(adminAuth) },
+    { enabled: activeTab === 'ADD' && !editTarget && Boolean(adminAuth) },
+  );
+
+  const openEditItemModal = (item: VineExpectedItem) => {
+    setMenuOpenId(null);
+    setEditTarget(item);
+    setEditTitle(item.productTitle || '');
+    setEditTrackingId(item.trackingId || '');
+    setEditImageUrl(item.productImageUrl || '');
+    setEditOrderDate(item.orderDate || '');
+    setEditExpectedDate(item.expectedDate || '');
+    setEditAvailable(String(item.available ?? 1));
+    setEditCategory(item.category || 'Other');
+    setEditPricingMode(
+      item.pricingMode?.toUpperCase() === 'FIXED' ? 'FIXED' : 'REQUEST',
+    );
+    setEditSellingPrice(
+      item.sellingPrice && item.sellingPrice > 0 ? String(item.sellingPrice) : '',
+    );
+    setEditMrp(item.mrp && item.mrp > 0 ? String(item.mrp) : '');
+    setEditDescription(item.description || '');
+    setEditRecipient(item.recipient || '');
+  };
+
+  const handleEditImageFile = useCallback(
+    async (file: File | null) => {
+      if (!file || !adminAuth || editUploadingImg) return;
+      if (!isAllowedImageMime(file.type)) {
+        showToast('Only PNG, JPG, or WebP images are supported.', 'danger');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        showToast('Image is too large (max 15 MB before compression).', 'danger');
+        return;
+      }
+      setEditUploadingImg(true);
+      try {
+        const compressed = await compressUploadImage(file);
+        const uploaded = await uploadVineImage(adminAuth, compressed);
+        setEditImageUrl(uploaded.url || uploaded.imageUrl);
+        showToast('Image uploaded ✓', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Failed to upload image.',
+          'danger',
+        );
+      } finally {
+        setEditUploadingImg(false);
+      }
+    },
+    [adminAuth, editUploadingImg, showToast],
+  );
+
+  useImagePaste(
+    (file) => {
+      void handleEditImageFile(file);
+    },
+    { enabled: Boolean(editTarget) && Boolean(adminAuth) },
+  );
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || !editTarget || savingEdit) return;
+    if (!editTitle.trim()) {
+      showToast('Product Name is required.', 'danger');
+      return;
+    }
+    const sellingNum = Number(editSellingPrice);
+    const mrpNum = Number(editMrp);
+    const qtyNum = Number(editAvailable);
+    if (
+      editPricingMode === 'FIXED' &&
+      (!Number.isFinite(sellingNum) || sellingNum <= 0)
+    ) {
+      showToast('Selling price (> 0) is required for Direct Buy mode.', 'danger');
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await updateVineExpectedItem(adminAuth, editTarget.id, {
+        productTitle: editTitle.trim(),
+        trackingId: editTrackingId.trim() || null,
+        productImageUrl: editImageUrl.trim() || null,
+        orderDate: editOrderDate.trim() || null,
+        expectedDate: editExpectedDate.trim() || null,
+        available: Number.isFinite(qtyNum) && qtyNum >= 1 ? Math.floor(qtyNum) : 1,
+        category: editCategory.trim() || 'Other',
+        pricingMode: editPricingMode,
+        sellingPrice:
+          editPricingMode === 'FIXED' && Number.isFinite(sellingNum) && sellingNum > 0
+            ? sellingNum
+            : null,
+        mrp:
+          editPricingMode === 'FIXED' && Number.isFinite(mrpNum) && mrpNum > 0
+            ? mrpNum
+            : null,
+        description: editDescription.trim() || null,
+        recipient: editRecipient.trim() || null,
+      });
+      setEditTarget(null);
+      showToast('Parcel updated ✓', 'success');
+      invalidateVineCaches();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to update parcel.',
+        'danger',
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleCopyImage = useCallback(
+    async (rawUrl: string | null) => {
+      const url = (rawUrl ?? '').trim();
+      if (!url || copyingImageUrl === url) return;
+      setCopyingImageUrl(url);
+      const copyUrlFallback = async () => {
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast('Image URL copied (fallback) ✓', 'success');
+        } catch {
+          showToast('Could not access clipboard.', 'danger');
+        }
+      };
+      try {
+        if (
+          typeof ClipboardItem === 'undefined' ||
+          !navigator.clipboard?.write
+        ) {
+          await copyUrlFallback();
+          return;
+        }
+        const candidates = [
+          url,
+          `${API_BASE_URL}/api/fixed-catalog/image-proxy?url=${encodeURIComponent(url)}`,
+        ];
+        let blob: Blob | null = null;
+        for (const candidate of candidates) {
+          try {
+            const res = await fetch(candidate);
+            if (!res.ok) continue;
+            const fetched = await res.blob();
+            if (fetched.type.startsWith('image/')) {
+              blob = fetched;
+              break;
+            }
+          } catch {
+            // Try proxy fallback on CORS/network failure
+          }
+        }
+        if (!blob) {
+          await copyUrlFallback();
+          return;
+        }
+        // Convert to PNG blob so ClipboardItem works reliably across Chromium/Safari
+        let pngBlob: Blob = blob;
+        if (blob.type !== 'image/png') {
+          const objectUrl = URL.createObjectURL(blob);
+          try {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            await new Promise<void>((resolve, reject) => {
+              img.onload = () => resolve();
+              img.onerror = () => reject(new Error('Image decode failed'));
+              img.src = objectUrl;
+            });
+            const canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || img.width || 1;
+            canvas.height = img.naturalHeight || img.height || 1;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Canvas unavailable');
+            ctx.drawImage(img, 0, 0);
+            pngBlob = await new Promise<Blob>((resolve, reject) => {
+              canvas.toBlob(
+                (out) => (out ? resolve(out) : reject(new Error('PNG encode failed'))),
+                'image/png',
+              );
+            });
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        }
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': pngBlob }),
+        ]);
+        showToast('Image copied ✓ — paste with Ctrl+V', 'success');
+      } catch {
+        await copyUrlFallback();
+      } finally {
+        setCopyingImageUrl(null);
+      }
+    },
+    [copyingImageUrl, showToast],
   );
 
   const handleManualAddSubmit = async (e: React.FormEvent) => {
@@ -1833,7 +2052,15 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                 <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
                               </button>
                               {menuOpenId === item.id && (
-                                <Card className="absolute right-0 top-full mt-1 z-20 p-1.5 min-w-36 shadow-lg">
+                                <Card className="absolute right-0 top-full mt-1 z-20 p-1.5 min-w-36 shadow-lg flex flex-col gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditItemModal(item)}
+                                    className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-ink sv-label font-medium cursor-pointer"
+                                  >
+                                    <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                    <span>Edit</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => openDeleteItemModal(item)}
@@ -1875,6 +2102,11 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                             {item.amwb && (
                               <span className="sv-micro tabular-nums">
                                 AMWB: {item.amwb}
+                              </span>
+                            )}
+                            {item.orderDate && (
+                              <span className="sv-micro tabular-nums">
+                                Ordered: {item.orderDate}
                               </span>
                             )}
                             <span className="sv-micro tabular-nums">
@@ -1928,6 +2160,29 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => openEditItemModal(item)}
+                            >
+                              Edit
+                            </Button>
+
+                            {item.productImageUrl && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                loading={copyingImageUrl === item.productImageUrl}
+                                leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => void handleCopyImage(item.productImageUrl)}
+                              >
+                                Copy Image
+                              </Button>
+                            )}
+
                             {item.status === 'EXPECTED' && (
                               <span title="Available after Received">
                                 <Button
@@ -3269,6 +3524,232 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
             </Button>
           </div>
         </form>
+      </BottomSheet>
+
+      {/* Edit VineExpected Parcel Modal */}
+      <BottomSheet
+        open={Boolean(editTarget)}
+        onClose={() => {
+          if (!savingEdit) setEditTarget(null);
+        }}
+        title="Edit Parcel"
+        variant="modal"
+      >
+        {editTarget && (
+          <form onSubmit={(e) => void handleEditSubmit(e)} className="flex flex-col gap-3">
+            <Input
+              type="text"
+              label="Product Name *"
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              placeholder="Full product title"
+              required
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                type="text"
+                label="Tracking ID / Barcode"
+                value={editTrackingId}
+                onChange={(e) => setEditTrackingId(e.target.value.toUpperCase())}
+                placeholder="Optional before shipment"
+              />
+              <Input
+                type="number"
+                inputMode="numeric"
+                min="1"
+                step="1"
+                label="Quantity / Stock"
+                value={editAvailable}
+                onChange={(e) => setEditAvailable(e.target.value)}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                type="text"
+                label="Order Placed Date"
+                value={editOrderDate}
+                onChange={(e) => setEditOrderDate(e.target.value)}
+                placeholder="e.g. 25 December 2026"
+              />
+              <Input
+                type="text"
+                label="Expected Delivery / ETA"
+                value={editExpectedDate}
+                onChange={(e) => setEditExpectedDate(e.target.value)}
+                placeholder="e.g. Arriving Today by 9 PM"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="sv-label text-ink">Product Image</span>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label className="sv-btn sv-btn--secondary sv-btn--sm inline-flex items-center gap-1.5 cursor-pointer shrink-0 min-h-11">
+                  <Upload className="w-4 h-4" aria-hidden="true" />
+                  <span>{editUploadingImg ? 'Uploading…' : 'Upload Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    disabled={editUploadingImg}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      e.target.value = '';
+                      void handleEditImageFile(f);
+                    }}
+                  />
+                </label>
+                <div className="flex-1 min-w-0">
+                  <Input
+                    type="url"
+                    value={editImageUrl}
+                    onChange={(e) => setEditImageUrl(e.target.value)}
+                    placeholder="https://... (or Ctrl+V paste image)"
+                    aria-label="Edit product image URL"
+                  />
+                </div>
+              </div>
+              {editImageUrl && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <img
+                    src={editImageUrl}
+                    alt="Preview"
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-[var(--r-sm)] object-cover border border-line bg-canvas"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={copyingImageUrl === editImageUrl}
+                    leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleCopyImage(editImageUrl)}
+                  >
+                    Copy Image
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setEditImageUrl('')}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="edit-category-select" className="sv-label text-ink">
+                  Category
+                </label>
+                <select
+                  id="edit-category-select"
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  className="sv-input w-full min-h-11"
+                >
+                  {categoryOptions.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="sv-label text-ink">Pricing Mode</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={editPricingMode === 'REQUEST'}
+                    onClick={() => setEditPricingMode('REQUEST')}
+                    className={`sv-chip cursor-pointer min-h-11 justify-center px-2 ${
+                      editPricingMode === 'REQUEST' ? 'sv-chip--info' : 'sv-chip--neutral'
+                    }`}
+                  >
+                    Request
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={editPricingMode === 'FIXED'}
+                    onClick={() => setEditPricingMode('FIXED')}
+                    className={`sv-chip cursor-pointer min-h-11 justify-center px-2 ${
+                      editPricingMode === 'FIXED' ? 'sv-chip--success' : 'sv-chip--neutral'
+                    }`}
+                  >
+                    Fixed
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {editPricingMode === 'FIXED' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="1"
+                  label="Selling Price (₹) *"
+                  value={editSellingPrice}
+                  onChange={(e) => setEditSellingPrice(e.target.value)}
+                  required
+                />
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  label="MRP (₹)"
+                  value={editMrp}
+                  onChange={(e) => setEditMrp(e.target.value)}
+                />
+              </div>
+            )}
+
+            <Input
+              type="text"
+              label="Note / Recipient (Optional)"
+              value={editRecipient}
+              onChange={(e) => setEditRecipient(e.target.value)}
+              placeholder="Box color, hint, note"
+            />
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="edit-description-textarea" className="sv-label text-ink">
+                Description / Details (Optional)
+              </label>
+              <textarea
+                id="edit-description-textarea"
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                rows={3}
+                className="w-full rounded-[var(--r-sm)] border border-line bg-surface p-3 sv-label text-ink resize-y focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={savingEdit}
+                onClick={() => setEditTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={savingEdit}
+                disabled={editUploadingImg}
+              >
+                Save Changes
+              </Button>
+            </div>
+          </form>
+        )}
       </BottomSheet>
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />

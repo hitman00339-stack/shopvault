@@ -355,6 +355,7 @@ model VineExpected {
   description            String?
   linkedProductId        String?
   expectedDate           String?
+  orderDate              String?
   recipient              String?
   shipmentId             String?
   trackingId             String?   @unique

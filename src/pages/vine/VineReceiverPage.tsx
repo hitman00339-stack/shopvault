@@ -125,6 +125,100 @@ function renderTrackingBoldLast6(trackingId: string) {
   );
 }
 
+const WEEKDAY_INDEX: Record<string, number> = {
+  sunday: 0, sun: 0,
+  monday: 1, mon: 1,
+  tuesday: 2, tue: 2, tues: 2,
+  wednesday: 3, wed: 3,
+  thursday: 4, thu: 4, thurs: 4,
+  friday: 5, fri: 5,
+  saturday: 6, sat: 6,
+};
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+/**
+ * Deterministic delivery priority rank for sorting pending Vine parcels:
+ *  tier 0: Out for delivery / Arriving today
+ *  tier 1: Arriving tomorrow
+ *  tier 2: Upcoming parsed date or weekday (ascending days from today)
+ *  tier 3: Arriving soon / generic upcoming text
+ *  tier 4: Unknown / blank / already delivered
+ */
+function getDeliverySortKey(
+  eta: string | null | undefined,
+  now = new Date(),
+): [number, number] {
+  const text = (eta ?? '').toLowerCase().trim();
+  if (!text) return [4, 9999];
+  if (text.includes('delivered')) return [4, 9999];
+  if (
+    text.includes('out for delivery') ||
+    text.includes('arriving today') ||
+    text === 'today' ||
+    (text.includes('arriving') && /(?:today|by\s+\d)/i.test(text))
+  ) {
+    return [0, 0];
+  }
+  if (text.includes('tomorrow')) return [1, 1];
+
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msPerDay = 86_400_000;
+
+  // Explicit day + month or month + day (e.g. "5 January", "Jan 5")
+  const dm = text.match(
+    /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/,
+  );
+  const md = !dm
+    ? text.match(
+        /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})\b/,
+      )
+    : null;
+
+  if (dm || md) {
+    const day = parseInt(dm ? dm[1] : md![2], 10);
+    const month = MONTH_INDEX[dm ? dm[2] : md![1]];
+    if (month !== undefined && Number.isFinite(day) && day >= 1 && day <= 31) {
+      let cand = new Date(now.getFullYear(), month, day);
+      const daysDiff = Math.round((cand.getTime() - todayStart.getTime()) / msPerDay);
+      if (daysDiff < -7) {
+        cand = new Date(now.getFullYear() + 1, month, day);
+      }
+      const finalDiff = Math.round((cand.getTime() - todayStart.getTime()) / msPerDay);
+      return [2, Math.max(0, finalDiff)];
+    }
+  }
+
+  // Weekday token (e.g. "Arriving Wednesday", "Arriving Saturday")
+  const wd = text.match(
+    /\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tues?|wed|thurs?|fri|sat)\b/,
+  );
+  if (wd) {
+    const targetDay = WEEKDAY_INDEX[wd[1]];
+    if (targetDay !== undefined) {
+      let delta = (targetDay - todayStart.getDay() + 7) % 7;
+      if (delta === 0) delta = 7;
+      return [2, delta];
+    }
+  }
+
+  if (text.includes('arriving')) return [3, 999];
+  return [4, 9999];
+}
+
 function ParcelImage({
   src,
   alt,
@@ -170,6 +264,7 @@ function ParcelImage({
         alt={alt}
         loading="lazy"
         decoding="async"
+        referrerPolicy="no-referrer"
         onLoad={() => setLoaded(true)}
         onError={() => {
           setLoaded(true);
@@ -202,6 +297,7 @@ function RowThumb({ src, alt }: { src: string | null; alt: string }) {
       alt={alt}
       loading="lazy"
       decoding="async"
+      referrerPolicy="no-referrer"
       onError={() => setErrored(true)}
       className="w-14 h-14 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
     />
@@ -227,6 +323,7 @@ function SmallThumb({ src, alt }: { src: string | null; alt: string }) {
       alt={alt}
       loading="lazy"
       decoding="async"
+      referrerPolicy="no-referrer"
       onError={() => setErrored(true)}
       className="w-12 h-12 rounded-[var(--r-sm)] object-cover bg-canvas border border-line shrink-0"
     />
@@ -400,8 +497,17 @@ export function VineReceiverPage() {
       seen.add(item.id);
       merged.push(item);
     }
-    return merged;
-  }, [listData, extraItems]);
+    if (activeTab !== 'EXPECTED') return merged;
+    const now = new Date();
+    return merged
+      .map((item, idx) => ({ item, idx, key: getDeliverySortKey(item.expectedDate, now) }))
+      .sort((a, b) => {
+        if (a.key[0] !== b.key[0]) return a.key[0] - b.key[0];
+        if (a.key[1] !== b.key[1]) return a.key[1] - b.key[1];
+        return a.idx - b.idx;
+      })
+      .map((entry) => entry.item);
+  }, [listData, extraItems, activeTab]);
 
   const resetPagination = () => {
     setExtraItems([]);
@@ -1313,6 +1419,12 @@ export function VineReceiverPage() {
                 <span className="sv-micro text-ink-secondary tabular-nums">
                   Qty: {matchedItem.available ?? 1}
                 </span>
+
+                {matchedItem.orderDate && (
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Ordered: {matchedItem.orderDate}
+                  </span>
+                )}
 
                 {matchedItem.trackingId && (
                   <span className="sv-label text-ink-secondary tabular-nums break-all">
