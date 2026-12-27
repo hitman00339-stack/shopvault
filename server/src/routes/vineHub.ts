@@ -459,6 +459,43 @@ function isPlaceholderParcelTitle(title: string | null | undefined): boolean {
   return !clean || clean === 'amazon order parcel';
 }
 
+function isRawHtmlOrCssTitle(title: string | null | undefined): boolean {
+  const raw = String(title ?? '').trim();
+  if (!raw) return false;
+  return (
+    raw.startsWith('<') ||
+    /<\/?(?:style|script|div|span|a|img|p|br|table|tr|td|ul|li|nav|meta|link)\b/i.test(raw) ||
+    /(?:nav-flyout|@media|\{[^{}]*:[^}]*\}|\b(?:width|height|padding|margin|display|position|font-size)\s*:)/i.test(
+      raw,
+    )
+  );
+}
+
+function sanitizeIncomingParcelTitle(
+  raw: string | null | undefined,
+  strictHashReject = false,
+): string {
+  if (!raw) return '';
+  const stripped = String(raw)
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+  if (!stripped) return '';
+  if (
+    stripped.startsWith('<') ||
+    stripped.includes('{') ||
+    stripped.includes('}') ||
+    (strictHashReject && stripped.includes('#')) ||
+    isRawHtmlOrCssTitle(stripped)
+  ) {
+    return '';
+  }
+  return stripped;
+}
+
 function etaSpecificityRank(eta: string | null | undefined): number {
   const t = (eta ?? '').toLowerCase().trim();
   if (!t) return 0;
@@ -479,13 +516,22 @@ function pickBetterEta(
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
+function isRealCarrierTrackingId(raw: string | null | undefined): boolean {
+  const s = (raw ?? '').trim().toUpperCase();
+  if (!s) return false;
+  if (/^\d{10,18}$/.test(s)) return true;
+  if (/^TBA\d{8,}$/.test(s)) return true;
+  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}$/.test(s)) return true;
+  if (/^1Z[A-Z0-9]{16}$/.test(s)) return true;
+  return false;
+}
+
 function isLikelyShortAmazonToken(raw: string | null | undefined): boolean {
   const s = (raw ?? '').trim().toUpperCase();
   if (!s) return false;
-  if (/^\d{10,20}$/.test(s)) return false;
-  if (/^TBA\d{8,}$/.test(s) || /^1Z[A-Z0-9]{16}$/.test(s)) return false;
+  if (isRealCarrierTrackingId(s)) return false;
   // Matches short Amazon token strings like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
-  return /^[A-Z0-9]{7,10}$/.test(s) && /[A-Z]/.test(s);
+  return /^[A-Z0-9]{6,10}$/.test(s) && /[A-Z]/.test(s);
 }
 
 function normalizeIncomingBundleItems(
@@ -500,7 +546,7 @@ function normalizeIncomingBundleItems(
     const obj = entry as Record<string, unknown>;
     const title =
       typeof obj.productTitle === 'string'
-        ? obj.productTitle.trim().slice(0, 300)
+        ? sanitizeIncomingParcelTitle(obj.productTitle, true)
         : '';
     if (!title || isPlaceholderParcelTitle(title)) continue;
     const qty = Number(obj.available);
@@ -1878,19 +1924,39 @@ router.post(
         orderNumber?: unknown;
       };
 
-      const productTitle =
+      const providedOrderNoRaw =
+        typeof body.orderNumber === 'string' && body.orderNumber.trim()
+          ? body.orderNumber.trim().slice(0, 64)
+          : null;
+      const isAmazonOrderNo = Boolean(
+        providedOrderNoRaw && /^\d{3}-\d{7}-\d{7}$/.test(providedOrderNoRaw),
+      );
+      const rawProductTitle =
         typeof body.productTitle === 'string'
-          ? body.productTitle.trim().slice(0, 300)
+          ? body.productTitle.trim()
           : '';
+      if (!rawProductTitle) {
+        res.status(400).json({ error: 'Product name is required.' });
+        return;
+      }
+      const sanitizedTitle = sanitizeIncomingParcelTitle(
+        rawProductTitle,
+        isAmazonOrderNo,
+      );
+      const productTitle = sanitizedTitle || 'Amazon Order Parcel';
+
       const rawTrackingId =
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
-      const trackingId = rawTrackingId || null;
-
-      if (!productTitle) {
-        res.status(400).json({ error: 'Product name is required.' });
-        return;
+      const trackingId =
+        rawTrackingId && !(isAmazonOrderNo && isLikelyShortAmazonToken(rawTrackingId))
+          ? rawTrackingId
+          : null;
+      if (rawTrackingId && !trackingId) {
+        console.warn(
+          `Vine manual-item: ignoring invalid short Amazon tracking token "${rawTrackingId}" for order "${providedOrderNoRaw}".`,
+        );
       }
 
       const pricingMode =
@@ -1941,10 +2007,7 @@ router.post(
         typeof body.note === 'string' && body.note.trim()
           ? body.note.trim().slice(0, 240)
           : null;
-      const providedOrderNo =
-        typeof body.orderNumber === 'string' && body.orderNumber.trim()
-          ? body.orderNumber.trim().slice(0, 64)
-          : null;
+      const providedOrderNo = providedOrderNoRaw;
       const incomingBundleList = normalizeIncomingBundleItems(
         body.bundleItems,
         providedOrderNo,
@@ -1992,6 +2055,14 @@ router.post(
           let nextTrackingId = existingByOrder.trackingId;
           let trackingSkipped = false;
           if (
+            !trackingId &&
+            isAmazonOrderNo &&
+            existingByOrder.status === 'EXPECTED' &&
+            isLikelyShortAmazonToken(existingByOrder.trackingId)
+          ) {
+            nextTrackingId = null;
+          }
+          if (
             trackingId &&
             trackingId.toLowerCase() !==
               (existingByOrder.trackingId ?? '').toLowerCase()
@@ -2004,12 +2075,12 @@ router.post(
               select: VINE_EXPECTED_SELECT,
             });
             if (owner) {
-              // Bundle & delete ONLY an EXPECTED stub whose trackingId was null OR a wrong short Amazon token when replaced by a real numeric Tracking ID
+              // Bundle & delete ONLY an EXPECTED stub whose trackingId was null OR a wrong short Amazon token when replaced by a real carrier Tracking ID
               const canMergeStub =
                 existingByOrder.status === 'EXPECTED' &&
                 (!existingByOrder.trackingId ||
                   (isLikelyShortAmazonToken(existingByOrder.trackingId) &&
-                    /^\d{10,20}$/.test(trackingId)));
+                    isRealCarrierTrackingId(trackingId)));
               if (canMergeStub) {
                 const incomingTitle = !isPlaceholderParcelTitle(productTitle)
                   ? productTitle
@@ -2064,9 +2135,11 @@ router.post(
             }
           }
 
-          const nextTitle =
-            isPlaceholderParcelTitle(productTitle) &&
-            !isPlaceholderParcelTitle(existingByOrder.productTitle)
+          const existingTitleIsBad = isRawHtmlOrCssTitle(existingByOrder.productTitle);
+          const nextTitle = existingTitleIsBad
+            ? productTitle || 'Amazon Order Parcel'
+            : isPlaceholderParcelTitle(productTitle) &&
+                !isPlaceholderParcelTitle(existingByOrder.productTitle)
               ? existingByOrder.productTitle
               : productTitle || existingByOrder.productTitle;
 

@@ -14,6 +14,7 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
+const PARSER_VERSION = '1.2.0';
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 
@@ -44,14 +45,26 @@ function decodeHtmlEntities(input) {
 
 function stripTags(html) {
   if (!html) return '';
-  return decodeHtmlEntities(
-    String(html)
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  let s = String(html);
+  for (let pass = 0; pass < 2; pass += 1) {
+    s = s
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, ' '),
-  )
-    .replace(/\s+/g, ' ')
-    .trim();
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (pass === 0) {
+      s = decodeHtmlEntities(s);
+    }
+  }
+  return s;
+}
+
+function stripStyleAndScript(html) {
+  if (!html) return '';
+  return String(html)
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ');
 }
 
 function clampInterval(raw) {
@@ -335,7 +348,7 @@ function findFirstProductImageInHtml(html, domain) {
 function buildProductSummary(items) {
   const cleanItems = (Array.isArray(items) ? items : [])
     .map((it) => ({
-      title: String(it?.title || '').replace(/\s+/g, ' ').trim(),
+      title: sanitizeProductTitle(it?.title || ''),
       quantity:
         Number.isFinite(Number(it?.quantity)) && Number(it.quantity) >= 1
           ? Math.floor(Number(it.quantity))
@@ -406,7 +419,18 @@ function isJunkProductTitle(text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!t || t.length < 4) return true;
   if (
-    /^(?:buy it again|view your item|track package|get help|write a product review|order details|view invoice|return or replace|leave seller feedback|ask product question|amazon|amazon\.in|shopvault|shipped|delivered|ordered)$/i.test(
+    t.startsWith('<') ||
+    t.includes('{') ||
+    t.includes('}') ||
+    t.includes('#') ||
+    /(?:nav-flyout|@media|\b(?:width|height|padding|margin|display|position|font-size)\s*:)/i.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:buy it again|view your item|track package|get help|write a product review|order details|view invoice|return or replace|leave seller feedback|ask product question|amazon|amazon\.in|shopvault|shipped|delivered|ordered|amazon order parcel)$/i.test(
       t,
     )
   ) {
@@ -415,25 +439,39 @@ function isJunkProductTitle(text) {
   return false;
 }
 
+function sanitizeProductTitle(raw) {
+  if (!raw) return '';
+  const cleaned = stripTags(raw);
+  if (
+    !cleaned ||
+    cleaned.startsWith('<') ||
+    cleaned.includes('{') ||
+    cleaned.includes('#')
+  ) {
+    return '';
+  }
+  if (isJunkProductTitle(cleaned)) return '';
+  return cleaned;
+}
+
 function extractItemsFromHtml(chunk, domain) {
   const items = [];
   const seenTitles = new Set();
+  const safeChunk = stripStyleAndScript(chunk);
   const chunkBestImage = findFirstProductImageInHtml(chunk, domain);
 
-  // Pattern 1: anchor links pointing to /dp/, /gp/product/, /gp/aw/d/, or asin=
-  const linkRe =
-    /<a[^>]+href=["']([^"']*(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/|asin=)([A-Z0-9]{10})[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  for (const m of chunk.matchAll(linkRe)) {
-    const asin = m[2].toUpperCase();
-    const text = stripTags(m[3]);
-    if (isJunkProductTitle(text)) continue;
-    const key = `${asin}:${text.toLowerCase().slice(0, 40)}`;
-    if (seenTitles.has(key)) continue;
+  const pushItem = (rawTitle, matchIndex, matchLength, asin = '') => {
+    const text = sanitizeProductTitle(rawTitle);
+    if (!text) return false;
+    const key = asin
+      ? `${asin}:${text.toLowerCase().slice(0, 40)}`
+      : text.toLowerCase().slice(0, 60);
+    if (seenTitles.has(key)) return false;
     seenTitles.add(key);
 
-    const winStart = Math.max(0, (m.index || 0) - 2600);
-    const winEnd = Math.min(chunk.length, (m.index || 0) + m[0].length + 1600);
-    const near = chunk.slice(winStart, winEnd);
+    const winStart = Math.max(0, (matchIndex || 0) - 2600);
+    const winEnd = Math.min(safeChunk.length, (matchIndex || 0) + matchLength + 1600);
+    const near = safeChunk.slice(winStart, winEnd);
 
     const qtyMatch =
       near.match(/item-view-qty[^>]*>\s*(\d+)\s*</i) ||
@@ -443,36 +481,54 @@ function extractItemsFromHtml(chunk, domain) {
 
     const imageUrl = findFirstProductImageInHtml(near, domain) || chunkBestImage;
     items.push({ asin, title: text, quantity, imageUrl });
+    return true;
+  };
+
+  // Priority 1: Explicit Amazon order/tracking title selectors (in exact priority order)
+  const prioritySelectors = [
+    // [data-component='itemTitle']
+    /<([a-z0-9]+)[^>]*\bdata-component=["']itemTitle["'][^>]*>([\s\S]{1,2000}?)<\/\1>/gi,
+    // .yohtmlc-product-title
+    /<([a-z0-9]+)[^>]*\bclass=["'][^"']*\byohtmlc-product-title\b[^"']*["'][^>]*>([\s\S]{1,2000}?)<\/\1>/gi,
+    // .yohtmlc-item a
+    /<[a-z0-9]+[^>]*\bclass=["'][^"']*\byohtmlc-item\b[^"']*["'][^>]*>[\s\S]{0,1200}?<a\b[^>]*>([\s\S]{1,1200}?)<\/a>/gi,
+    // div.a-column.a-span10 > a
+    /<div[^>]*\bclass=["'](?=[^"']*\ba-column\b)(?=[^"']*\ba-span10\b)[^"']*["'][^>]*>\s*<a\b[^>]*>([\s\S]{1,1200}?)<\/a>/gi,
+    // div.a-column.a-span10 > span
+    /<div[^>]*\bclass=["'](?=[^"']*\ba-column\b)(?=[^"']*\ba-span10\b)[^"']*["'][^>]*>\s*<span\b[^>]*>([\s\S]{1,1200}?)<\/span>/gi,
+    // .yo-enhanced-title a
+    /<[a-z0-9]+[^>]*\bclass=["'][^"']*\byo-enhanced-title\b[^"']*["'][^>]*>[\s\S]{0,600}?<a\b[^>]*>([\s\S]{1,1200}?)<\/a>/gi,
+    // div.a-col-right a > p
+    /<div[^>]*\bclass=["'][^"']*\ba-col-right\b[^"']*["'][^>]*>[\s\S]{0,1200}?<a\b[^>]*>[\s\S]{0,400}?<p\b[^>]*>([\s\S]{1,1200}?)<\/p>/gi,
+    // Secondary known Amazon title classes/testids
+    /<([a-z0-9]+)[^>]*\bdata-testid=["']item-title["'][^>]*>([\s\S]{1,1500}?)<\/\1>/gi,
+    /<([a-z0-9]+)[^>]*\bclass=["'][^"']*(?:\bproduct-title\b|\bitem-title\b|\bpt-item-title\b)[^"']*["'][^>]*>([\s\S]{1,1500}?)<\/\1>/gi,
+  ];
+  for (const re of prioritySelectors) {
+    for (const m of safeChunk.matchAll(re)) {
+      const inner = m.length >= 3 ? m[2] : m[1];
+      pushItem(inner, m.index || 0, m[0].length);
+    }
+    if (items.length > 0) break;
   }
 
-  // Pattern 2: Amazon order-card / order-details / track-package title classes
+  // Priority 2: anchor links pointing to /dp/, /gp/product/, /gp/aw/d/, or asin=
   if (items.length === 0) {
-    const classTitlePatterns = [
-      /yohtmlc-product-title[^>]*>([\s\S]*?)<\/(?:div|a|span)>/gi,
-      /data-testid=["']item-title["'][^>]*>([\s\S]*?)<\/(?:div|a|span|p)>/gi,
-      /class=["'][^"']*(?:product-title|item-title|pt-item-title)[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|a|span|p)>/gi,
-    ];
-    for (const re of classTitlePatterns) {
-      for (const m of chunk.matchAll(re)) {
-        const text = stripTags(m[1]);
-        if (isJunkProductTitle(text)) continue;
-        const k = text.toLowerCase().slice(0, 50);
-        if (seenTitles.has(k)) continue;
-        seenTitles.add(k);
-        items.push({ asin: '', title: text, quantity: 1, imageUrl: chunkBestImage });
-      }
-      if (items.length > 0) break;
+    const linkRe =
+      /<a[^>]+href=["']([^"']*(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/|asin=)([A-Z0-9]{10})[^"']*)["'][^>]*>([\s\S]{1,1200}?)<\/a>/gi;
+    for (const m of safeChunk.matchAll(linkRe)) {
+      pushItem(m[3], m.index || 0, m[0].length, m[2].toUpperCase());
     }
   }
 
-  // Pattern 3: any <img alt="..."> regardless of whether image URL resolved
+  // Priority 3: any <img alt="..."> regardless of whether image URL resolved
   if (items.length === 0) {
-    for (const m of chunk.matchAll(/<img\b[^>]*>/gi)) {
+    for (const m of safeChunk.matchAll(/<img\b[^>]*>/gi)) {
       const tag = m[0];
-      const title = getTagAttr(tag, 'alt');
-      if (isJunkProductTitle(title) || title.length < 8) continue;
+      const title = sanitizeProductTitle(getTagAttr(tag, 'alt'));
+      if (!title || title.length < 8) continue;
       const imageUrl = extractBestImageUrlFromImgTag(tag, domain) || chunkBestImage;
-      const k = title.toLowerCase().slice(0, 50);
+      const k = title.toLowerCase().slice(0, 60);
       if (seenTitles.has(k)) continue;
       seenTitles.add(k);
       items.push({ asin: '', title, quantity: 1, imageUrl });
@@ -481,13 +537,13 @@ function extractItemsFromHtml(chunk, domain) {
     items[0].imageUrl = chunkBestImage;
   }
 
-  // Pattern 4: JSON-embedded product title inside data-a-state / scripts
+  // Priority 4: JSON-embedded itemTitle / productTitle only (never generic "title" which hits nav-flyout HTML/CSS)
   if (items.length === 0) {
-    const jsonTitleRe = /"(?:itemTitle|productTitle|title)"\s*:\s*"([^"\\]{6,260})"/gi;
-    for (const m of chunk.matchAll(jsonTitleRe)) {
-      const text = decodeHtmlEntities(m[1]).trim();
-      if (isJunkProductTitle(text)) continue;
-      const k = text.toLowerCase().slice(0, 50);
+    const jsonTitleRe = /"(?:itemTitle|productTitle)"\s*:\s*"([^"\\]{6,260})"/gi;
+    for (const m of String(chunk || '').matchAll(jsonTitleRe)) {
+      const text = sanitizeProductTitle(m[1]);
+      if (!text) continue;
+      const k = text.toLowerCase().slice(0, 60);
       if (seenTitles.has(k)) continue;
       seenTitles.add(k);
       items.push({ asin: '', title: text, quantity: 1, imageUrl: chunkBestImage });
@@ -621,16 +677,33 @@ function parseOrderList(html, domain) {
 }
 
 function isNumericAtsTrackingId(raw) {
-  return /^\d{10,20}$/.test(String(raw || '').trim());
+  return /^\d{10,18}$/.test(String(raw || '').trim());
+}
+
+function isValidRealTrackingId(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return false;
+  if (/^\d{10,18}$/.test(s)) return true;
+  if (/^TBA\d{8,}$/.test(s)) return true;
+  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}$/.test(s)) return true;
+  if (/^1Z[A-Z0-9]{16}$/.test(s)) return true;
+  return false;
 }
 
 function isLikelyShortAmazonToken(raw) {
   const s = String(raw || '').trim().toUpperCase();
   if (!s) return false;
-  if (isNumericAtsTrackingId(s)) return false;
-  if (/^TBA\d{8,}$/.test(s) || /^1Z[A-Z0-9]{16}$/.test(s)) return false;
-  // Short alphanumeric Amazon tokens like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
-  return /^[A-Z0-9]{7,10}$/.test(s) && /[A-Z]/.test(s);
+  if (isValidRealTrackingId(s)) return false;
+  // Short alphanumeric/alpha Amazon tokens like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
+  return /^[A-Z0-9]{6,10}$/.test(s) && /[A-Z]/.test(s);
+}
+
+function trackingIdFormatRank(clean) {
+  if (/^3[67]\d{10}$/.test(clean)) return 0; // Common 12-digit Amazon India ATS (36.../37...)
+  if (/^\d{12,15}$/.test(clean)) return 1;
+  if (/^\d{10,18}$/.test(clean)) return 2;
+  if (/^(?:TBA|AMZ|1Z)/.test(clean)) return 3;
+  return 4;
 }
 
 function extractTrackingId(html) {
@@ -643,46 +716,60 @@ function extractTrackingId(html) {
       .replace(/^(?:tracking\s*(?:id|number|#)?|awb|waybill)\s*[:#\-\s]*/i, '')
       .trim()
       .toUpperCase();
-    if (!clean || !/\d/.test(clean)) return;
-    if (!/^[A-Z0-9\-]{8,24}$/.test(clean)) return;
-    // Never accept short random alphanumeric tokens unless explicitly labeled below
-    if (priority > 1 && isLikelyShortAmazonToken(clean)) return;
+    // Strictly accept only real Amazon India carrier formats (10–18 digits, TBA..., AMZ..., 1Z...)
+    if (!isValidRealTrackingId(clean)) return;
     candidates.push({
       id: clean,
       priority,
-      isNumericAts: /^\d{12,15}$/.test(clean) ? 0 : isNumericAtsTrackingId(clean) ? 1 : 2,
+      formatRank: trackingIdFormatRank(clean),
     });
   };
 
-  // Priority 1: Explicit visible "Tracking ID: <value>" text (e.g. under "Delivery by Amazon")
+  // (a) Explicit visible "Tracking ID:" or "Tracking #:" text
   for (const m of text.matchAll(
-    /Tracking\s*ID\s*[:#]?\s*([0-9]{10,20}|[A-Z0-9]{8,24})\b/gi,
+    /Tracking\s*(?:ID|#)\s*[:#]\s*([0-9]{10,18}|(?:TBA|AMZ|1Z)[A-Z0-9]{6,22})\b/gi,
   )) {
     pushCandidate(m[1], 1);
   }
 
-  // Priority 2: Explicit visible tracking-id DOM elements
+  // (b) Explicit .pt-delivery-card-trackingId / tracking-id DOM elements
   const selectorPatterns = [
+    /class=["'][^"']*\bpt-delivery-card-trackingId\b[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
     /data-testid=["']tracking-id["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
-    /class=["'][^"']*(?:tracking-number|pt-delivery-card-trackingId)[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
+    /class=["'][^"']*\btracking-number\b[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
   ];
   for (const re of selectorPatterns) {
     for (const m of source.matchAll(re)) {
-      pushCandidate(stripTags(m[1]), 2);
+      const innerText = stripTags(m[1]);
+      pushCandidate(innerText, 2);
+      // Also check if element reads "Tracking ID: 376479111678"
+      const nested = innerText.match(/\b(\d{10,18}|(?:TBA|AMZ|1Z)[A-Z0-9]{6,22})\b/i);
+      if (nested) pushCandidate(nested[1], 2);
     }
   }
 
-  // Priority 3: Known explicit courier barcode formats (TBA... / 1Z...)
-  for (const m of text.matchAll(/\b(TBA\d{8,}|1Z[A-Z0-9]{16})\b/gi)) {
+  // (c) Real Amazon India formats directly in visible text:
+  //     - TBA / AMZ / 1Z prefix formats
+  for (const m of text.matchAll(/\b(TBA\d{8,}|AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}|1Z[A-Z0-9]{16})\b/gi)) {
     pushCandidate(m[1], 3);
+  }
+  //     - 10–18 digit numeric near delivery/tracking/AWB/carrier context (avoids phone/GST/order timestamps)
+  for (const m of text.matchAll(/\b(\d{10,18})\b/g)) {
+    const val = m[1];
+    const start = Math.max(0, (m.index || 0) - 160);
+    const end = Math.min(text.length, (m.index || 0) + val.length + 120);
+    const ctx = text.slice(start, end);
+    if (/(?:tracking|track\s+package|waybill|awb|delivery\s+by\s+amazon|carrier|courier|shipped\s+with)/i.test(ctx)) {
+      pushCandidate(val, 4);
+    }
   }
 
   if (candidates.length === 0) return '';
 
-  // Sort: prefer explicit label priority, then 12–15 digit numeric ATS IDs
+  // Sort: explicit source priority first (a -> b -> c), then preferred Amazon India format (36/37 12-digit numeric)
   candidates.sort((a, b) => {
-    if (a.isNumericAts !== b.isNumericAts) return a.isNumericAts - b.isNumericAts;
-    return a.priority - b.priority;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.formatRank - b.formatRank;
   });
   return candidates[0].id;
 }
@@ -941,15 +1028,19 @@ async function syncAll() {
 
       try {
         const cachedMeta = metaCache[orderNumber] || {};
+        const cacheFromCurrentParser = cachedMeta.parserVersion === PARSER_VERSION;
         const cachedTrackingValid =
           Boolean(cachedMeta.trackingId) &&
-          !isLikelyShortAmazonToken(cachedMeta.trackingId);
+          isValidRealTrackingId(cachedMeta.trackingId);
         const cardHasImage = (card.items || []).some(
           (it) => !isBadAmazonImageUrl(it.imageUrl),
         );
-        const cardHasTitle = (card.items || []).length > 0;
+        const cardHasTitle = (card.items || []).some(
+          (it) => Boolean(sanitizeProductTitle(it.title)),
+        );
         const cardStatus = classifyDeliveryStatus(card.etaRaw);
         const alreadyComplete =
+          cacheFromCurrentParser &&
           cardStatus === 'DELIVERED' &&
           cachedTrackingValid &&
           Boolean(cachedMeta.imageUrl || cardHasImage) &&
@@ -958,7 +1049,7 @@ async function syncAll() {
 
         let enriched = {
           ...card,
-          // Never keep a cached short Amazon token like T6DVM9FLZ
+          // Never keep a cached short Amazon token like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
           trackingId: cachedTrackingValid ? cachedMeta.trackingId : '',
           carrier: cachedMeta.carrier || '',
           orderDate: card.orderDate || cachedMeta.orderDate || '',
@@ -988,9 +1079,10 @@ async function syncAll() {
         const needTrackFetch =
           (enriched.trackUrls || []).length > 0 &&
           (!enriched.trackingId ||
-            isLikelyShortAmazonToken(enriched.trackingId) ||
-            !(enriched.items || []).length ||
+            !isValidRealTrackingId(enriched.trackingId) ||
+            !(enriched.items || []).some((it) => Boolean(sanitizeProductTitle(it.title))) ||
             !(enriched.items || []).some((it) => !isBadAmazonImageUrl(it.imageUrl)) ||
+            !enriched.orderDate ||
             etaRank(enriched.etaRaw) < 2 ||
             (enriched.trackUrls || []).length > 1);
 
@@ -1019,9 +1111,8 @@ async function syncAll() {
               if (etaRank(tEta) > etaRank(enriched.etaRaw)) enriched.etaRaw = tEta;
               if (
                 tTracking &&
-                (!enriched.trackingId ||
-                  (isLikelyShortAmazonToken(enriched.trackingId) &&
-                    isNumericAtsTrackingId(tTracking)))
+                isValidRealTrackingId(tTracking) &&
+                (!enriched.trackingId || !isValidRealTrackingId(enriched.trackingId))
               ) {
                 enriched.trackingId = tTracking;
               }
@@ -1049,10 +1140,9 @@ async function syncAll() {
                 for (let b = 0; b < Math.min(maxLen, 10); b += 1) {
                   const bi = pkgInfo.items[b];
                   const bImg = pkgInfo.packageImages[b]?.url || bi?.imageUrl || '';
-                  const bTitle =
-                    bi?.title ||
-                    pkgInfo.packageImages[b]?.alt ||
-                    '';
+                  const bTitle = sanitizeProductTitle(
+                    bi?.title || pkgInfo.packageImages[b]?.alt || '',
+                  );
                   if (!bTitle) continue;
                   bundleItems.push({
                     orderNumber: pkgInfo.orderIds[b] || orderNumber,
@@ -1096,8 +1186,9 @@ async function syncAll() {
         }
 
         metaCache[orderNumber] = {
+          parserVersion: PARSER_VERSION,
           trackingId:
-            enriched.trackingId && !isLikelyShortAmazonToken(enriched.trackingId)
+            enriched.trackingId && isValidRealTrackingId(enriched.trackingId)
               ? enriched.trackingId
               : cachedTrackingValid
                 ? cachedMeta.trackingId
@@ -1105,7 +1196,9 @@ async function syncAll() {
           carrier: enriched.carrier || cachedMeta.carrier || '',
           imageUrl: bestImageUrl,
           orderDate: bestOrderDate,
-          hasRealTitle: hasRealTitle || Boolean(cachedMeta.hasRealTitle),
+          hasRealTitle:
+            hasRealTitle ||
+            (cacheFromCurrentParser && Boolean(cachedMeta.hasRealTitle)),
         };
 
         if (deliveryStatus === 'ARRIVING_TODAY') {
@@ -1147,7 +1240,7 @@ async function syncAll() {
             productTitle: pkg.summary.productTitle,
             available: pkg.summary.available,
           };
-          if (pkg.trackingId) {
+          if (pkg.trackingId && isValidRealTrackingId(pkg.trackingId)) {
             payload.trackingId = pkg.trackingId;
           }
           const pkgImage = pkg.summary.productImageUrl || pkg.imageFallback;
@@ -1295,6 +1388,8 @@ if (typeof module !== 'undefined' && module.exports) {
     findFirstProductImageInHtml,
     extractTrackPackageLinks,
     extractOrdersInPackageInfo,
+    sanitizeProductTitle,
+    isValidRealTrackingId,
     isLikelyShortAmazonToken,
     extractNextPageUrl,
     buildProductSummary,
