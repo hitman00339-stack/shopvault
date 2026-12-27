@@ -14,8 +14,10 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.5.0';
+const PARSER_VERSION = '1.5.1';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
+const FETCH_TIMEOUT_MS = 25000;
+const PUSH_TIMEOUT_MS = 30000;
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 
@@ -76,6 +78,31 @@ function clampInterval(raw) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function setSyncState(state) {
+  try {
+    await chrome.storage.local.set({ syncState: state });
+  } catch (err) {
+    console.warn('[ShopVault Sync] failed to update syncState:', err);
+  }
 }
 
 function randomDelayMs(minMs = 1000, maxMs = 2000) {
@@ -1032,14 +1059,24 @@ function sendNotification(title, message) {
 
 async function syncAll() {
   if (syncInFlight) {
-    return { ok: false, skipped: true, reason: 'Sync already in progress.' };
+    console.info('[ShopVault Sync] skipped duplicate trigger — sync already in progress.');
+    return {
+      ok: true,
+      alreadyRunning: true,
+      reason: 'Sync is already running (may take 1–5 min). Please wait…',
+    };
   }
   syncInFlight = true;
   const startedAt = new Date().toISOString();
   const errors = [];
+  const skippedOrders = [];
   let ordersCount = 0;
   let pushedCount = 0;
+  let unchangedCount = 0;
   let arrivingTodayCount = 0;
+
+  await setSyncState({ running: true, phase: 'Loading order history', current: 0, total: 0, startedAt });
+  console.info(`[ShopVault Sync] started v${PARSER_VERSION} (cutoff >= 23 Dec 2026)`);
 
   try {
     const config = await loadConfig();
@@ -1051,18 +1088,18 @@ async function syncAll() {
       const msg = 'ShopVault Backend URL is empty. Set it in Options.';
       setBadge('!', '#d93a3a');
       await chrome.storage.local.set({
-        lastSync: { at: startedAt, count: 0, pushed: 0, arrivingToday: 0, errors: [msg] },
+        lastSync: { at: startedAt, count: 0, pushed: 0, unchanged: 0, skipped: [], arrivingToday: 0, errors: [msg] },
       });
-      return { ok: false, errors: [msg] };
+      return { ok: false, reason: msg, errors: [msg] };
     }
 
     if (!extApiKey) {
       const msg = 'EXT_API_KEY is empty. Set it in Options.';
       setBadge('!', '#d93a3a');
       await chrome.storage.local.set({
-        lastSync: { at: startedAt, count: 0, pushed: 0, arrivingToday: 0, errors: [msg] },
+        lastSync: { at: startedAt, count: 0, pushed: 0, unchanged: 0, skipped: [], arrivingToday: 0, errors: [msg] },
       });
-      return { ok: false, errors: [msg] };
+      return { ok: false, reason: msg, errors: [msg] };
     }
 
     // Fetch all pages of Amazon order history (last 30 days)
@@ -1076,16 +1113,25 @@ async function syncAll() {
         await sleep(randomDelayMs(1000, 2000));
       }
 
-      const listRes = await fetch(nextPageUrl, { credentials: 'include' });
+      await setSyncState({
+        running: true,
+        phase: `Reading history page ${page + 1}`,
+        current: allOrders.length,
+        total: 0,
+        startedAt,
+      });
+
+      const listRes = await fetchWithTimeout(nextPageUrl, { credentials: 'include' }, FETCH_TIMEOUT_MS);
       const listHtml = await listRes.text();
 
       if (isAmazonSignInPage(listRes.url, listHtml)) {
         const msg = `Not signed in to ${domain} in this Chrome profile.`;
+        console.warn('[ShopVault Sync]', msg);
         setBadge('!', '#d93a3a');
         await chrome.storage.local.set({
-          lastSync: { at: startedAt, count: 0, pushed: 0, arrivingToday: 0, errors: [msg] },
+          lastSync: { at: startedAt, count: 0, pushed: 0, unchanged: 0, skipped: [], arrivingToday: 0, errors: [msg] },
         });
-        return { ok: false, errors: [msg] };
+        return { ok: false, reason: msg, errors: [msg] };
       }
 
       if (!listRes.ok) {
@@ -1141,6 +1187,13 @@ async function syncAll() {
       }
 
       try {
+        await setSyncState({
+          running: true,
+          phase: `Syncing ${orderNumber}`,
+          current: i + 1,
+          total: allOrders.length,
+          startedAt,
+        });
         const cachedMeta = metaCache[orderNumber] || {};
         const cacheFromCurrentParser = cachedMeta.parserVersion === PARSER_VERSION;
         const cachedTrackingValid =
@@ -1176,7 +1229,7 @@ async function syncAll() {
             await sleep(randomDelayMs(1000, 2000));
           }
           try {
-            const detailRes = await fetch(card.orderUrl, { credentials: 'include' });
+            const detailRes = await fetchWithTimeout(card.orderUrl, { credentials: 'include' }, FETCH_TIMEOUT_MS);
             if (detailRes.ok) {
               const detailHtml = await detailRes.text();
               if (!isAmazonSignInPage(detailRes.url, detailHtml)) {
@@ -1188,8 +1241,10 @@ async function syncAll() {
           }
         }
 
-        // Re-check strict 23 Dec cutoff after order-details fetched orderDate (skip missing/unparseable or < 23 Dec)
+        // Re-check strict 23 Dec cutoff after order-details fetched orderDate
         if (isOnOrAfterCutoffDate(enriched.orderDate) === false) {
+          skippedOrders.push({ orderNumber, reason: `Before 23 Dec (${enriched.orderDate})` });
+          console.info(`[ShopVault Sync] skipped ${orderNumber}: before 23 Dec (${enriched.orderDate})`);
           continue;
         }
 
@@ -1213,7 +1268,7 @@ async function syncAll() {
           for (const tUrl of enriched.trackUrls.slice(0, 5)) {
             await sleep(randomDelayMs(1000, 2000));
             try {
-              const trackRes = await fetch(tUrl, { credentials: 'include' });
+              const trackRes = await fetchWithTimeout(tUrl, { credentials: 'include' }, FETCH_TIMEOUT_MS);
               if (!trackRes.ok) continue;
               const trackHtml = await trackRes.text();
               if (isAmazonSignInPage(trackRes.url, trackHtml)) continue;
@@ -1302,6 +1357,9 @@ async function syncAll() {
 
         // Final strict cutoff check: skip missing/unparseable or pre-23-Dec orders
         if (isOnOrAfterCutoffDate(enriched.orderDate || cachedMeta.orderDate) !== true) {
+          const dt = enriched.orderDate || cachedMeta.orderDate || 'missing';
+          skippedOrders.push({ orderNumber, reason: `Order date ${dt} (< 23 Dec or unparseable)` });
+          console.info(`[ShopVault Sync] skipped ${orderNumber}: orderDate="${dt}"`);
           continue;
         }
 
@@ -1374,16 +1432,16 @@ async function syncAll() {
 
         for (const pkg of outgoingPackages) {
           if (isOnOrAfterCutoffDate(bestOrderDate) !== true) {
-            console.warn(
-              `Skipping order ${pkg.orderNumber}: orderDate "${bestOrderDate}" is missing or before 23 December 2026.`,
-            );
+            const reason = `orderDate "${bestOrderDate}" missing or < 23 Dec`;
+            skippedOrders.push({ orderNumber: pkg.orderNumber, reason });
+            console.warn(`[ShopVault Sync] Skipping ${pkg.orderNumber}: ${reason}`);
             continue;
           }
           const cleanTitle = sanitizeProductTitle(pkg.summary.productTitle);
           if (!cleanTitle || cleanTitle.toLowerCase() === 'amazon order parcel') {
-            console.warn(
-              `Skipping order ${pkg.orderNumber}: no real product title found (refusing placeholder).`,
-            );
+            const reason = 'No real product title (placeholder refused)';
+            skippedOrders.push({ orderNumber: pkg.orderNumber, reason });
+            console.warn(`[ShopVault Sync] Skipping ${pkg.orderNumber}: ${reason}`);
             continue;
           }
 
@@ -1421,17 +1479,22 @@ async function syncAll() {
             Boolean(pkgImage) &&
             Boolean(bestOrderDate)
           ) {
+            unchangedCount += 1;
             continue;
           }
 
-          const pushRes = await fetch(`${baseUrl}/api/vine-hub/manual-item`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': extApiKey,
+          const pushRes = await fetchWithTimeout(
+            `${baseUrl}/api/vine-hub/manual-item`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': extApiKey,
+              },
+              body: payloadHash,
             },
-            body: payloadHash,
-          });
+            PUSH_TIMEOUT_MS,
+          );
 
           if (pushRes.ok) {
             pushedCount += 1;
@@ -1464,6 +1527,8 @@ async function syncAll() {
         at: startedAt,
         count: ordersCount,
         pushed: pushedCount,
+        unchanged: unchangedCount,
+        skipped: skippedOrders.slice(0, 15),
         arrivingToday: arrivingTodayCount,
         errors: errors.slice(0, 10),
       },
@@ -1475,17 +1540,23 @@ async function syncAll() {
       setBadge('', '#2e7d32');
     }
 
+    console.info(
+      `[ShopVault Sync] finished: orders=${ordersCount} pushed=${pushedCount} unchanged=${unchangedCount} skipped=${skippedOrders.length} errors=${errors.length}`,
+    );
+
     return {
       ok: true,
       at: startedAt,
       count: ordersCount,
       pushed: pushedCount,
+      unchanged: unchangedCount,
+      skipped: skippedOrders,
       arrivingToday: arrivingTodayCount,
       errors,
     };
   } catch (err) {
     const msg = err?.message || String(err);
-    console.warn('syncAll failed:', err);
+    console.error('[ShopVault Sync] syncAll failed:', err);
     errors.push(msg);
     setBadge('!', '#d93a3a');
     await chrome.storage.local.set({
@@ -1493,13 +1564,16 @@ async function syncAll() {
         at: startedAt,
         count: ordersCount,
         pushed: pushedCount,
+        unchanged: unchangedCount,
+        skipped: skippedOrders.slice(0, 15),
         arrivingToday: arrivingTodayCount,
         errors: errors.slice(0, 10),
       },
     });
-    return { ok: false, errors };
+    return { ok: false, reason: msg, errors };
   } finally {
     syncInFlight = false;
+    await setSyncState({ running: false, phase: '', current: ordersCount, total: ordersCount, finishedAt: new Date().toISOString() });
   }
 }
 
@@ -1509,11 +1583,13 @@ async function syncAll() {
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
   chrome.runtime.onInstalled.addListener(async () => {
+    await setSyncState({ running: false, phase: '', current: 0, total: 0 });
     const cfg = await loadConfig();
     await recreateAlarm(cfg.intervalMinutes);
   });
 
   chrome.runtime.onStartup.addListener(async () => {
+    await setSyncState({ running: false, phase: '', current: 0, total: 0 });
     const cfg = await loadConfig();
     await recreateAlarm(cfg.intervalMinutes);
   });
@@ -1526,11 +1602,27 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === 'SYNC_NOW') {
-      syncAll()
-        .then((res) => sendResponse(res))
-        .catch((err) =>
-          sendResponse({ ok: false, errors: [err?.message || String(err)] }),
-        );
+      if (syncInFlight) {
+        sendResponse({
+          ok: true,
+          alreadyRunning: true,
+          reason: 'Sync is already running (may take 1–5 min). Please wait…',
+        });
+        return true;
+      }
+      try {
+        syncAll()
+          .then((res) => sendResponse(res))
+          .catch((err) => {
+            const msg = err?.message || String(err);
+            console.error('[ShopVault Sync] SYNC_NOW handler error:', err);
+            sendResponse({ ok: false, reason: msg, errors: [msg] });
+          });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        console.error('[ShopVault Sync] SYNC_NOW synchronous error:', err);
+        sendResponse({ ok: false, reason: msg, errors: [msg] });
+      }
       return true;
     }
     if (message?.type === 'CONFIG_SAVED') {
