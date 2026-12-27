@@ -84,6 +84,12 @@ import {
   type VineStatus,
   type VineUnknownLog,
 } from '../../lib/vineHubApi';
+import {
+  getDeliveredBadgeLabel,
+  getUrgentEtaBadge,
+  groupExpectedByDeliveryPriority,
+  type ExpectedSectionVariant,
+} from '../../lib/vineDeliveryPriority';
 
 type AdminTab =
   | 'ADD'
@@ -202,6 +208,7 @@ function AdminParcelThumb({ src, alt }: { src: string | null; alt: string }) {
 }
 
 const PAGE_LIMIT = 50;
+const EXPECTED_PAGE_LIMIT = 200;
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return '—';
@@ -463,14 +470,16 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     ? 'ALL'
     : (activeTab as VineStatus);
 
+  const activeListLimit = activeTab === 'EXPECTED' ? EXPECTED_PAGE_LIMIT : PAGE_LIMIT;
+
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['vine', 'admin', 'list', authKey, queryStatus, holderFilter, debouncedSearch],
+    queryKey: ['vine', 'admin', 'list', authKey, queryStatus, holderFilter, debouncedSearch, activeListLimit],
     queryFn: () =>
       fetchVineAdminList(adminAuth!, {
         status: queryStatus,
         holder: holderFilter === 'ALL' ? undefined : holderFilter,
         q: debouncedSearch,
-        limit: PAGE_LIMIT,
+        limit: activeListLimit,
         skip: 0,
       }),
     enabled: Boolean(adminAuth),
@@ -616,6 +625,18 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     });
   }, [data, extraItems, dateFrom, dateTo]);
 
+  const expectedSections = useMemo(() => {
+    if (activeTab !== 'EXPECTED') {
+      return {
+        deliveredPending: [] as VineExpectedItem[],
+        todayUrgent: [] as VineExpectedItem[],
+        tomorrowUrgent: [] as VineExpectedItem[],
+        upcoming: [] as VineExpectedItem[],
+      };
+    }
+    return groupExpectedByDeliveryPriority(items);
+  }, [items, activeTab]);
+
   const resetPagination = () => {
     setExtraItems([]);
     setSkipCount(0);
@@ -677,12 +698,12 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     if (!adminAuth || loadingOlder || !data?.hasMore) return;
     setLoadingOlder(true);
     try {
-      const nextSkip = skipCount + PAGE_LIMIT;
+      const nextSkip = skipCount + activeListLimit;
       const res = await fetchVineAdminList(adminAuth, {
         status: queryStatus,
         holder: holderFilter === 'ALL' ? undefined : holderFilter,
         q: debouncedSearch,
-        limit: PAGE_LIMIT,
+        limit: activeListLimit,
         skip: nextSkip,
       });
       setExtraItems((prev) => [...prev, ...res.items]);
@@ -1971,400 +1992,561 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
               }
             />
           ) : (
-            <>
-              <div className="flex flex-col gap-3">
-                {items.map((item, idx) => {
-                  const isBusy = busyId === item.id;
-                  const isPublished = Boolean(item.publishedProductId);
-                  const isCompleted =
-                    item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
+            (() => {
+              const renderAdminParcelCard = (
+                item: VineExpectedItem,
+                idx: number,
+                variant: ExpectedSectionVariant = 'default',
+              ) => {
+                const isBusy = busyId === item.id;
+                const isPublished = Boolean(item.publishedProductId);
+                const isCompleted =
+                  item.status === 'COMPLETED' || item.status === 'HANDED_OVER';
+                const deliveredBadge =
+                  variant === 'delivered'
+                    ? getDeliveredBadgeLabel(item.expectedDate)
+                    : null;
+                const urgentBadge =
+                  variant === 'today' || variant === 'tomorrow'
+                    ? getUrgentEtaBadge(item.expectedDate)
+                    : null;
+                const accentBorderColor =
+                  variant === 'delivered'
+                    ? 'var(--success)'
+                    : variant === 'today'
+                      ? 'var(--danger)'
+                      : variant === 'tomorrow'
+                        ? 'var(--warning)'
+                        : undefined;
+                const cardBg =
+                  variant === 'today'
+                    ? 'var(--danger-soft)'
+                    : variant === 'tomorrow'
+                      ? 'var(--warning-soft)'
+                      : undefined;
 
-                  return (
-                    <motion.div
-                      key={item.id}
-                      {...fadeProps}
-                      transition={{
-                        duration: 0.2,
-                        delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.025,
+                return (
+                  <motion.div
+                    key={item.id}
+                    {...fadeProps}
+                    transition={{
+                      duration: 0.2,
+                      delay: shouldReduceMotion ? 0 : Math.min(idx, 10) * 0.025,
+                    }}
+                  >
+                    <Card
+                      className={`p-4 flex flex-col sm:flex-row gap-4 relative ${
+                        accentBorderColor ? 'border-l-4' : ''
+                      }`.trim()}
+                      style={{
+                        borderLeftColor: accentBorderColor,
+                        backgroundColor: cardBg,
                       }}
                     >
-                      <Card className="p-4 flex flex-col sm:flex-row gap-4 relative">
-                        <AdminParcelThumb
-                          src={item.productImageUrl}
-                          alt={item.productTitle}
-                        />
+                      <AdminParcelThumb
+                        src={item.productImageUrl}
+                        alt={item.productTitle}
+                      />
 
-                        <div className="flex-1 min-w-0 flex flex-col gap-2">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Chip tone={item.status === 'EXPECTED' ? 'warning' : 'purple'}>
-                                {item.status === 'EXPECTED'
-                                  ? 'Unclaimed'
-                                  : item.receivedByReceiverName || 'Claimed'}
-                              </Chip>
+                      <div className="flex-1 min-w-0 flex flex-col gap-2">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(deliveredBadge || urgentBadge) && (
                               <Chip
                                 tone={
-                                  item.status === 'RECEIVED'
+                                  variant === 'delivered'
                                     ? 'success'
-                                    : item.status === 'SENT'
-                                      ? 'warning'
-                                      : isCompleted
-                                        ? 'neutral'
-                                        : 'danger'
+                                    : variant === 'today'
+                                      ? 'danger'
+                                      : 'warning'
                                 }
                               >
-                                {item.status === 'RECEIVED'
-                                  ? 'Received at Hub'
-                                  : item.status === 'SENT'
-                                    ? 'Sent (Pending Approval)'
-                                    : isCompleted
-                                      ? 'Completed'
-                                      : 'Pending'}
+                                {deliveredBadge || urgentBadge}
                               </Chip>
-                              {item.manualEntry && (
-                                <Chip tone="neutral">Manual</Chip>
-                              )}
-                              {item.linkedProductId && (
-                                <Chip tone="info">Linked Product</Chip>
-                              )}
-                              {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) && (
-                                <Chip tone="purple">
-                                  *{Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)}{' '}
-                                  · {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} PRODUCTS IN THIS PARCEL
-                                </Chip>
-                              )}
-                              {isPublished && (
-                                <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
-                                  {item.status === 'RECEIVED'
-                                    ? item.autoPublished
-                                      ? 'Auto-published ✓'
-                                      : 'Published ✓'
-                                    : 'Hidden on handover'}
-                                </Chip>
-                              )}
-                            </div>
-
-                            <div className="relative">
-                              <button
-                                type="button"
-                                className="sv-icon-btn"
-                                aria-label={`More actions for ${item.trackingId || item.orderNumber || item.productTitle}`}
-                                onClick={() =>
-                                  setMenuOpenId((prev) =>
-                                    prev === item.id ? null : item.id,
-                                  )
-                                }
-                              >
-                                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-                              </button>
-                              {menuOpenId === item.id && (
-                                <Card className="absolute right-0 top-full mt-1 z-20 p-1.5 min-w-36 shadow-lg flex flex-col gap-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditItemModal(item)}
-                                    className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-ink sv-label font-medium cursor-pointer"
-                                  >
-                                    <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                    <span>Edit</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => openDeleteItemModal(item)}
-                                    className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-danger sv-label font-medium cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                                    <span>Delete</span>
-                                  </button>
-                                </Card>
-                              )}
-                            </div>
+                            )}
+                            <Chip tone={item.status === 'EXPECTED' ? 'warning' : 'purple'}>
+                              {item.status === 'EXPECTED'
+                                ? 'Unclaimed'
+                                : item.receivedByReceiverName || 'Claimed'}
+                            </Chip>
+                            <Chip
+                              tone={
+                                item.status === 'RECEIVED'
+                                  ? 'success'
+                                  : item.status === 'SENT'
+                                    ? 'warning'
+                                    : isCompleted
+                                      ? 'neutral'
+                                      : 'danger'
+                              }
+                            >
+                              {item.status === 'RECEIVED'
+                                ? 'Received at Hub'
+                                : item.status === 'SENT'
+                                  ? 'Sent (Pending Approval)'
+                                  : isCompleted
+                                    ? 'Completed'
+                                    : 'Pending'}
+                            </Chip>
+                            {item.manualEntry && (
+                              <Chip tone="neutral">Manual</Chip>
+                            )}
+                            {item.linkedProductId && (
+                              <Chip tone="info">Linked Product</Chip>
+                            )}
+                            {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) && (
+                              <Chip tone="purple">
+                                *{Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)}{' '}
+                                · {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} PRODUCTS IN THIS PARCEL
+                              </Chip>
+                            )}
+                            {isPublished && (
+                              <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
+                                {item.status === 'RECEIVED'
+                                  ? item.autoPublished
+                                    ? 'Auto-published ✓'
+                                    : 'Published ✓'
+                                  : 'Hidden on handover'}
+                              </Chip>
+                            )}
                           </div>
 
-                          <h2 className="sv-body font-semibold text-ink m-0">
-                            {item.productTitle}
-                          </h2>
+                          <div className="relative">
+                            <button
+                              type="button"
+                              className="sv-icon-btn"
+                              aria-label={`More actions for ${item.trackingId || item.orderNumber || item.productTitle}`}
+                              onClick={() =>
+                                setMenuOpenId((prev) =>
+                                  prev === item.id ? null : item.id,
+                                )
+                              }
+                            >
+                              <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                            {menuOpenId === item.id && (
+                              <Card className="absolute right-0 top-full mt-1 z-20 p-1.5 min-w-36 shadow-lg flex flex-col gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditItemModal(item)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-ink sv-label font-medium cursor-pointer"
+                                >
+                                  <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDeleteItemModal(item)}
+                                  className="w-full flex items-center gap-2 px-3 py-2 rounded-[var(--r-sm)] border-0 bg-transparent text-danger sv-label font-medium cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                  <span>Delete</span>
+                                </button>
+                              </Card>
+                            )}
+                          </div>
+                        </div>
 
-                          {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) &&
-                            (item.bundledItems ?? []).length > 0 && (
-                              <div
-                                className="p-2.5 rounded-[var(--r-sm)] border border-line flex flex-col gap-2"
-                                style={{ backgroundColor: 'var(--info-soft)' }}
-                              >
-                                <span className="sv-micro font-semibold text-ink">
-                                  {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} products inside this parcel
-                                </span>
-                                {(item.bundledItems ?? []).map((bi, bIdx) => (
-                                  <div
-                                    key={`${bi.orderNumber || bIdx}-${bIdx}`}
-                                    className="flex items-center gap-2 min-w-0"
-                                  >
-                                    {bi.productImageUrl ? (
-                                      <img
-                                        src={bi.productImageUrl}
-                                        alt={bi.productTitle}
-                                        referrerPolicy="no-referrer"
-                                        className="w-9 h-9 rounded-[var(--r-sm)] object-cover border border-line bg-canvas shrink-0"
-                                      />
-                                    ) : (
-                                      <div className="w-9 h-9 rounded-[var(--r-sm)] border border-line bg-surface flex items-center justify-center shrink-0">
-                                        <span className="sv-micro font-bold text-ink-secondary">
-                                          {(bi.productTitle || 'P').charAt(0).toUpperCase()}
-                                        </span>
-                                      </div>
-                                    )}
-                                    <div className="flex-1 min-w-0 flex flex-col">
-                                      <span className="sv-micro font-medium text-ink line-clamp-1">
-                                        {bi.productTitle}
-                                      </span>
-                                      <span className="sv-micro text-ink-secondary tabular-nums truncate">
-                                        Qty: {bi.available ?? 1}
-                                        {bi.orderNumber ? ` · ${bi.orderNumber}` : ''}
-                                        {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                        <h2
+                          className={`sv-body ${
+                            variant === 'today' ? 'font-bold' : 'font-semibold'
+                          } text-ink m-0`.trim()}
+                        >
+                          {item.productTitle}
+                        </h2>
+
+                        {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) &&
+                          (item.bundledItems ?? []).length > 0 && (
+                            <div
+                              className="p-2.5 rounded-[var(--r-sm)] border border-line flex flex-col gap-2"
+                              style={{ backgroundColor: 'var(--info-soft)' }}
+                            >
+                              <span className="sv-micro font-semibold text-ink">
+                                {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} products inside this parcel
+                              </span>
+                              {(item.bundledItems ?? []).map((bi, bIdx) => (
+                                <div
+                                  key={`${bi.orderNumber || bIdx}-${bIdx}`}
+                                  className="flex items-center gap-2 min-w-0"
+                                >
+                                  {bi.productImageUrl ? (
+                                    <img
+                                      src={bi.productImageUrl}
+                                      alt={bi.productTitle}
+                                      referrerPolicy="no-referrer"
+                                      className="w-9 h-9 rounded-[var(--r-sm)] object-cover border border-line bg-canvas shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-9 h-9 rounded-[var(--r-sm)] border border-line bg-surface flex items-center justify-center shrink-0">
+                                      <span className="sv-micro font-bold text-ink-secondary">
+                                        {(bi.productTitle || 'P').charAt(0).toUpperCase()}
                                       </span>
                                     </div>
+                                  )}
+                                  <div className="flex-1 min-w-0 flex flex-col">
+                                    <span className="sv-micro font-medium text-ink line-clamp-1">
+                                      {bi.productTitle}
+                                    </span>
+                                    <span className="sv-micro text-ink-secondary tabular-nums truncate">
+                                      Qty: {bi.available ?? 1}
+                                      {bi.orderNumber ? ` · ${bi.orderNumber}` : ''}
+                                      {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                                    </span>
                                   </div>
-                                ))}
-                              </div>
-                            )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
-                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
-                            {item.trackingId && (
-                              <span className="sv-label tabular-nums text-ink-secondary">
-                                Tracking: {renderTrackingBoldLast6(item.trackingId)}
-                              </span>
-                            )}
-                            {item.pricingMode === 'FIXED' && (item.sellingPrice ?? 0) > 0 && (
-                              <span className="sv-micro font-semibold text-accent tabular-nums">
-                                Direct Buy: {formatINR(item.sellingPrice)}
-                              </span>
-                            )}
-                            {item.category && (
-                              <span className="sv-micro">
-                                Category: {item.category}
-                              </span>
-                            )}
-                            {item.linkedOrderNumbers ? (
-                              <span className="sv-micro tabular-nums">
-                                Orders: {item.linkedOrderNumbers}
-                              </span>
-                            ) : (
-                              item.orderNumber &&
-                              !item.orderNumber.startsWith('MANUAL-') && (
-                                <span className="sv-micro tabular-nums">
-                                  Order: {item.orderNumber}
-                                </span>
-                              )
-                            )}
-                            {item.amwb && (
-                              <span className="sv-micro tabular-nums">
-                                AMWB: {item.amwb}
-                              </span>
-                            )}
-                            {item.orderDate && (
-                              <span className="sv-micro tabular-nums">
-                                Ordered: {item.orderDate}
-                              </span>
-                            )}
-                            <span className="sv-micro tabular-nums">
-                              Added: {formatDateTime(item.createdAt)}
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
+                          {item.trackingId && (
+                            <span className="sv-label tabular-nums text-ink-secondary">
+                              Tracking: {renderTrackingBoldLast6(item.trackingId)}
                             </span>
-                            {item.recipient && (
-                              <span className="sv-micro">
-                                Ship-To: {item.recipient}
-                              </span>
-                            )}
-                            {item.expectedDate && (
-                              <span className="sv-micro">
-                                Expected: {item.expectedDate}
-                              </span>
-                            )}
-                            {item.linkedMediatorName && (
-                              <Link
-                                to="/admin/users"
-                                className="sv-micro text-accent no-underline font-medium"
-                              >
-                                Linked Mediator: {item.linkedMediatorName}
-                              </Link>
-                            )}
-                            {item.publishedProductId && (
-                              <Link
-                                to={`/admin/products/${item.publishedProductId}/edit`}
-                                className="sv-micro text-accent no-underline font-medium tabular-nums"
-                              >
-                                Published to Fixed Store: Product #
-                                {item.publishedProductId.slice(-6)} (Edit)
-                              </Link>
-                            )}
-                            {item.receivedAt && (
+                          )}
+                          {item.pricingMode === 'FIXED' && (item.sellingPrice ?? 0) > 0 && (
+                            <span className="sv-micro font-semibold text-accent tabular-nums">
+                              Direct Buy: {formatINR(item.sellingPrice)}
+                            </span>
+                          )}
+                          {item.category && (
+                            <span className="sv-micro">
+                              Category: {item.category}
+                            </span>
+                          )}
+                          {item.linkedOrderNumbers ? (
+                            <span className="sv-micro tabular-nums">
+                              Orders: {item.linkedOrderNumbers}
+                            </span>
+                          ) : (
+                            item.orderNumber &&
+                            !item.orderNumber.startsWith('MANUAL-') && (
                               <span className="sv-micro tabular-nums">
-                                Received by {item.receivedByReceiverName || 'Receiver'} at{' '}
-                                {formatDateTime(item.receivedAt)}
+                                Order: {item.orderNumber}
                               </span>
-                            )}
-                            {item.sentAt && (
-                              <span className="sv-micro tabular-nums">
-                                Sent by {item.sentByReceiverName || item.sentBy || 'Receiver'} at{' '}
-                                {formatDateTime(item.sentAt)} → {formatHandover(item)}
-                              </span>
-                            )}
-                            {item.approvedAt && (
-                              <span className="sv-micro tabular-nums">
-                                Approved by {item.approvedBy || 'Admin'} at{' '}
-                                {formatDateTime(item.approvedAt)}
-                              </span>
-                            )}
-                          </div>
+                            )
+                          )}
+                          {item.amwb && (
+                            <span className="sv-micro tabular-nums">
+                              AMWB: {item.amwb}
+                            </span>
+                          )}
+                          {item.orderDate && (
+                            <span className="sv-micro tabular-nums">
+                              Ordered: {item.orderDate}
+                            </span>
+                          )}
+                          <span className="sv-micro tabular-nums">
+                            Added: {formatDateTime(item.createdAt)}
+                          </span>
+                          {item.recipient && (
+                            <span className="sv-micro">
+                              Ship-To: {item.recipient}
+                            </span>
+                          )}
+                          {item.expectedDate && (
+                            <span className="sv-micro">
+                              Expected: {item.expectedDate}
+                            </span>
+                          )}
+                          {item.linkedMediatorName && (
+                            <Link
+                              to="/admin/users"
+                              className="sv-micro text-accent no-underline font-medium"
+                            >
+                              Linked Mediator: {item.linkedMediatorName}
+                            </Link>
+                          )}
+                          {item.publishedProductId && (
+                            <Link
+                              to={`/admin/products/${item.publishedProductId}/edit`}
+                              className="sv-micro text-accent no-underline font-medium tabular-nums"
+                            >
+                              Published to Fixed Store: Product #
+                              {item.publishedProductId.slice(-6)} (Edit)
+                            </Link>
+                          )}
+                          {item.receivedAt && (
+                            <span className="sv-micro tabular-nums">
+                              Received by {item.receivedByReceiverName || 'Receiver'} at{' '}
+                              {formatDateTime(item.receivedAt)}
+                            </span>
+                          )}
+                          {item.sentAt && (
+                            <span className="sv-micro tabular-nums">
+                              Sent by {item.sentByReceiverName || item.sentBy || 'Receiver'} at{' '}
+                              {formatDateTime(item.sentAt)} → {formatHandover(item)}
+                            </span>
+                          )}
+                          {item.approvedAt && (
+                            <span className="sv-micro tabular-nums">
+                              Approved by {item.approvedBy || 'Admin'} at{' '}
+                              {formatDateTime(item.approvedAt)}
+                            </span>
+                          )}
+                        </div>
 
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+                            onClick={() => openEditItemModal(item)}
+                          >
+                            Edit
+                          </Button>
+
+                          {item.productImageUrl && (
                             <Button
                               type="button"
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
-                              leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
-                              onClick={() => openEditItemModal(item)}
+                              loading={copyingImageUrl === item.productImageUrl}
+                              leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleCopyImage(item.productImageUrl)}
                             >
-                              Edit
+                              Copy Image
                             </Button>
+                          )}
 
-                            {item.productImageUrl && (
+                          {item.status === 'EXPECTED' && (
+                            <span title="Available after Received">
                               <Button
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                loading={copyingImageUrl === item.productImageUrl}
-                                leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
-                                onClick={() => void handleCopyImage(item.productImageUrl)}
+                                disabled
+                                leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
                               >
-                                Copy Image
+                                Publish to Fixed Store
                               </Button>
-                            )}
+                            </span>
+                          )}
 
-                            {item.status === 'EXPECTED' && (
-                              <span title="Available after Received">
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="sm"
-                                  disabled
-                                  leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
-                                >
-                                  Publish to Fixed Store
-                                </Button>
-                              </span>
-                            )}
+                          {item.status === 'RECEIVED' && !isPublished && (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              loading={isBusy}
+                              leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handlePublish(item)}
+                            >
+                              Publish to Fixed Store
+                            </Button>
+                          )}
 
-                            {item.status === 'RECEIVED' && !isPublished && (
+                          {item.status === 'RECEIVED' && isPublished && item.publishedProductId && (
+                            <>
+                              <Link
+                                to={`/admin/products/${item.publishedProductId}/edit`}
+                                className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-1.5"
+                              >
+                                <span>Edit Fixed Product</span>
+                                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                              </Link>
+                              <Link
+                                to="/admin/fixed-catalog"
+                                className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1.5"
+                              >
+                                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>View in Fixed Store</span>
+                              </Link>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                loading={isBusy}
+                                onClick={() => void handleUnpublish(item)}
+                              >
+                                Unpublish
+                              </Button>
+                            </>
+                          )}
+
+                          {item.status === 'RECEIVED' && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              loading={isBusy}
+                              leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleAdminMarkSent(item)}
+                            >
+                              Mark Sent / Gone
+                            </Button>
+                          )}
+
+                          {item.status === 'SENT' && (
+                            <>
                               <Button
                                 type="button"
                                 variant="primary"
                                 size="sm"
                                 loading={isBusy}
-                                leftIcon={<Sparkles className="w-4 h-4" aria-hidden="true" />}
-                                onClick={() => void handlePublish(item)}
+                                leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => void handleApproveSent(item)}
                               >
-                                Publish to Fixed Store
+                                Approve Handover ✓
                               </Button>
-                            )}
-
-                            {item.status === 'RECEIVED' && isPublished && item.publishedProductId && (
-                              <>
-                                <Link
-                                  to={`/admin/products/${item.publishedProductId}/edit`}
-                                  className="sv-btn sv-btn--secondary sv-btn--sm no-underline inline-flex items-center gap-1.5"
-                                >
-                                  <span>Edit Fixed Product</span>
-                                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                                </Link>
-                                <Link
-                                  to="/admin/fixed-catalog"
-                                  className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1.5"
-                                >
-                                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>View in Fixed Store</span>
-                                </Link>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  loading={isBusy}
-                                  onClick={() => void handleUnpublish(item)}
-                                >
-                                  Unpublish
-                                </Button>
-                              </>
-                            )}
-
-                            {item.status === 'RECEIVED' && (
                               <Button
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                loading={isBusy}
-                                leftIcon={<Send className="w-4 h-4" aria-hidden="true" />}
-                                onClick={() => void handleAdminMarkSent(item)}
+                                disabled={isBusy}
+                                leftIcon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => {
+                                  setRejectTarget(item);
+                                  setRejectReason('');
+                                }}
                               >
-                                Mark Sent / Gone
+                                Reject / Revert
                               </Button>
-                            )}
+                            </>
+                          )}
 
-                            {item.status === 'SENT' && (
-                              <>
-                                <Button
-                                  type="button"
-                                  variant="primary"
-                                  size="sm"
-                                  loading={isBusy}
-                                  leftIcon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
-                                  onClick={() => void handleApproveSent(item)}
-                                >
-                                  Approve Handover ✓
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="sm"
-                                  disabled={isBusy}
-                                  leftIcon={<RotateCcw className="w-4 h-4" aria-hidden="true" />}
-                                  onClick={() => {
-                                    setRejectTarget(item);
-                                    setRejectReason('');
-                                  }}
-                                >
-                                  Reject / Revert
-                                </Button>
-                              </>
-                            )}
+                          {isCompleted && item.publishedProductId && (
+                            <Link
+                              to={`/admin/products/${item.publishedProductId}/edit`}
+                              className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1"
+                            >
+                              <span>View Product</span>
+                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    </Card>
+                  </motion.div>
+                );
+              };
 
-                            {isCompleted && item.publishedProductId && (
-                              <Link
-                                to={`/admin/products/${item.publishedProductId}/edit`}
-                                className="sv-btn sv-btn--ghost sv-btn--sm no-underline inline-flex items-center gap-1"
-                              >
-                                <span>View Product</span>
-                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                              </Link>
+              return (
+                <>
+                  {activeTab === 'EXPECTED' ? (
+                    <div className="flex flex-col gap-5">
+                      {expectedSections.deliveredPending.length > 0 && (
+                        <section
+                          aria-label="Delivered — Pending Receiver Scan"
+                          className="rounded-[var(--r-md)] border p-3.5 flex flex-col gap-3 min-w-0"
+                          style={{
+                            backgroundColor: 'var(--success-soft)',
+                            borderColor: 'var(--success)',
+                          }}
+                        >
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <CheckCircle2
+                                className="w-4 h-4 shrink-0"
+                                style={{ color: 'var(--success)' }}
+                                aria-hidden="true"
+                              />
+                              <h2 className="sv-label font-bold text-ink m-0">
+                                Delivered — Pending Receiver Scan
+                              </h2>
+                              <Chip tone="success">
+                                {expectedSections.deliveredPending.length}
+                              </Chip>
+                            </div>
+                            <p className="sv-micro text-ink-secondary m-0">
+                              Amazon says delivered — scan parcel to confirm receipt
+                            </p>
+                          </div>
+                          <div className="flex flex-col gap-3">
+                            {expectedSections.deliveredPending.map((item, idx) =>
+                              renderAdminParcelCard(item, idx, 'delivered'),
                             )}
                           </div>
-                        </div>
-                      </Card>
-                    </motion.div>
-                  );
-                })}
-              </div>
+                        </section>
+                      )}
 
-              {data?.hasMore && (
-                <div className="flex justify-center pt-1">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    loading={loadingOlder}
-                    onClick={() => void handleLoadOlder()}
-                  >
-                    Load older items
-                  </Button>
-                </div>
-              )}
-            </>
+                      {expectedSections.todayUrgent.length > 0 && (
+                        <section
+                          aria-label="Out for Delivery / Arriving Today"
+                          className="flex flex-col gap-3 min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 px-1">
+                            <h2 className="sv-body font-bold text-ink m-0">
+                              Out for Delivery / Arriving Today
+                            </h2>
+                            <Chip tone="danger">
+                              {expectedSections.todayUrgent.length}
+                            </Chip>
+                          </div>
+                          <div className="flex flex-col gap-3">
+                            {expectedSections.todayUrgent.map((item, idx) =>
+                              renderAdminParcelCard(item, idx, 'today'),
+                            )}
+                          </div>
+                        </section>
+                      )}
+
+                      {expectedSections.tomorrowUrgent.length > 0 && (
+                        <section
+                          aria-label="Arriving Tomorrow"
+                          className="flex flex-col gap-3 min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 px-1">
+                            <h2 className="sv-label font-bold text-ink m-0">
+                              Arriving Tomorrow
+                            </h2>
+                            <Chip tone="warning">
+                              {expectedSections.tomorrowUrgent.length}
+                            </Chip>
+                          </div>
+                          <div className="flex flex-col gap-3">
+                            {expectedSections.tomorrowUrgent.map((item, idx) =>
+                              renderAdminParcelCard(item, idx, 'tomorrow'),
+                            )}
+                          </div>
+                        </section>
+                      )}
+
+                      {expectedSections.upcoming.length > 0 && (
+                        <section
+                          aria-label="Upcoming Deliveries"
+                          className="flex flex-col gap-3 min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 px-1">
+                            <h2 className="sv-label font-semibold text-ink-secondary m-0">
+                              Upcoming Deliveries
+                            </h2>
+                            <Chip tone="neutral">
+                              {expectedSections.upcoming.length}
+                            </Chip>
+                          </div>
+                          <div className="flex flex-col gap-3">
+                            {expectedSections.upcoming.map((item, idx) =>
+                              renderAdminParcelCard(item, idx, 'upcoming'),
+                            )}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-3">
+                      {items.map((item, idx) =>
+                        renderAdminParcelCard(item, idx, 'default'),
+                      )}
+                    </div>
+                  )}
+
+                  {data?.hasMore && (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        loading={loadingOlder}
+                        onClick={() => void handleLoadOlder()}
+                      >
+                        Load older items
+                      </Button>
+                    </div>
+                  )}
+                </>
+              );
+            })()
           ))}
 
         {/* Fixed Store Products Tab */}
