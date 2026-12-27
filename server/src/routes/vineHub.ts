@@ -479,6 +479,48 @@ function pickBetterEta(
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
+function isLikelyShortAmazonToken(raw: string | null | undefined): boolean {
+  const s = (raw ?? '').trim().toUpperCase();
+  if (!s) return false;
+  if (/^\d{10,20}$/.test(s)) return false;
+  if (/^TBA\d{8,}$/.test(s) || /^1Z[A-Z0-9]{16}$/.test(s)) return false;
+  // Matches short Amazon token strings like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
+  return /^[A-Z0-9]{7,10}$/.test(s) && /[A-Z]/.test(s);
+}
+
+function normalizeIncomingBundleItems(
+  raw: unknown,
+  fallbackOrderNo: string | null,
+  fallbackOrderDate: string | null,
+): BundledParcelItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BundledParcelItem[] = [];
+  for (const entry of raw.slice(0, 10)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const title =
+      typeof obj.productTitle === 'string'
+        ? obj.productTitle.trim().slice(0, 300)
+        : '';
+    if (!title || isPlaceholderParcelTitle(title)) continue;
+    const qty = Number(obj.available);
+    out.push({
+      orderNumber:
+        typeof obj.orderNumber === 'string' && obj.orderNumber.trim()
+          ? obj.orderNumber.trim().slice(0, 64)
+          : fallbackOrderNo || '',
+      productTitle: title,
+      productImageUrl: sanitizeImageUrl(obj.productImageUrl),
+      available: Number.isFinite(qty) && qty >= 1 ? Math.floor(qty) : 1,
+      orderDate:
+        typeof obj.orderDate === 'string' && obj.orderDate.trim()
+          ? obj.orderDate.trim().slice(0, 64)
+          : fallbackOrderDate,
+    });
+  }
+  return out;
+}
+
 function buildMergedBundleData(
   owner: {
     orderNumber: string | null;
@@ -1831,6 +1873,7 @@ router.post(
         description?: unknown;
         expectedDate?: unknown;
         orderDate?: unknown;
+        bundleItems?: unknown;
         note?: unknown;
         orderNumber?: unknown;
       };
@@ -1902,6 +1945,42 @@ router.post(
         typeof body.orderNumber === 'string' && body.orderNumber.trim()
           ? body.orderNumber.trim().slice(0, 64)
           : null;
+      const incomingBundleList = normalizeIncomingBundleItems(
+        body.bundleItems,
+        providedOrderNo,
+        orderDate,
+      );
+
+      const applyExtraBundleItems = (
+        baseOwner: {
+          orderNumber: string | null;
+          productTitle: string;
+          productImageUrl: string | null;
+          available?: number | null;
+          orderDate?: string | null;
+          expectedDate: string | null;
+          bundledItemsJson?: string | null;
+        },
+        firstIncoming: BundledParcelItem,
+        eta: string | null,
+      ) => {
+        let merged = buildMergedBundleData(baseOwner, firstIncoming, eta);
+        for (const extra of incomingBundleList) {
+          merged = buildMergedBundleData(
+            {
+              ...baseOwner,
+              productImageUrl: merged.productImageUrl,
+              orderDate: merged.orderDate,
+              expectedDate: merged.expectedDate,
+              bundledItemsJson: merged.bundledItemsJson,
+              available: merged.available,
+            },
+            extra,
+            eta,
+          );
+        }
+        return merged;
+      };
 
       // Upsert by orderNumber when provided (never overwrite lifecycle status)
       if (providedOrderNo) {
@@ -1925,8 +2004,13 @@ router.post(
               select: VINE_EXPECTED_SELECT,
             });
             if (owner) {
-              // Bundle if existingByOrder is an unclaimed EXPECTED stub with trackingId === null
-              if (!existingByOrder.trackingId && existingByOrder.status === 'EXPECTED') {
+              // Bundle & delete ONLY an EXPECTED stub whose trackingId was null OR a wrong short Amazon token when replaced by a real numeric Tracking ID
+              const canMergeStub =
+                existingByOrder.status === 'EXPECTED' &&
+                (!existingByOrder.trackingId ||
+                  (isLikelyShortAmazonToken(existingByOrder.trackingId) &&
+                    /^\d{10,20}$/.test(trackingId)));
+              if (canMergeStub) {
                 const incomingTitle = !isPlaceholderParcelTitle(productTitle)
                   ? productTitle
                   : existingByOrder.productTitle;
@@ -1941,7 +2025,7 @@ router.post(
                       : existingByOrder.available ?? 1,
                   orderDate: orderDate || existingByOrder.orderDate || null,
                 };
-                const mergedData = buildMergedBundleData(
+                const mergedData = applyExtraBundleItems(
                   owner,
                   incomingBundleItem,
                   expectedDate ?? existingByOrder.expectedDate,
@@ -1986,20 +2070,50 @@ router.post(
               ? existingByOrder.productTitle
               : productTitle || existingByOrder.productTitle;
 
+          const extraBundlePatch =
+            incomingBundleList.length > 1
+              ? applyExtraBundleItems(
+                  existingByOrder,
+                  {
+                    orderNumber: providedOrderNo,
+                    productTitle: nextTitle,
+                    productImageUrl:
+                      productImageUrl || existingByOrder.productImageUrl || null,
+                    available:
+                      Number.isFinite(rawAvailable) && rawAvailable >= 1
+                        ? Math.floor(rawAvailable)
+                        : existingByOrder.available ?? 1,
+                    orderDate: orderDate || existingByOrder.orderDate || null,
+                  },
+                  expectedDate,
+                )
+              : null;
+
           const updated = await prisma.vineExpected.update({
             where: { id: existingByOrder.id },
             data: {
               productTitle: nextTitle,
-              productImageUrl: productImageUrl || existingByOrder.productImageUrl,
+              productImageUrl:
+                extraBundlePatch?.productImageUrl ||
+                productImageUrl ||
+                existingByOrder.productImageUrl,
               available:
-                Number.isFinite(rawAvailable) && rawAvailable >= 1
+                extraBundlePatch?.available ??
+                (Number.isFinite(rawAvailable) && rawAvailable >= 1
                   ? Math.floor(rawAvailable)
-                  : existingByOrder.available,
+                  : existingByOrder.available),
               expectedDate: pickBetterEta(
                 expectedDate,
                 existingByOrder.expectedDate,
               ),
               ...(orderDate ? { orderDate } : {}),
+              ...(extraBundlePatch
+                ? {
+                    bundleCount: extraBundlePatch.bundleCount,
+                    bundledItemsJson: extraBundlePatch.bundledItemsJson,
+                    linkedOrderNumbers: extraBundlePatch.linkedOrderNumbers,
+                  }
+                : {}),
               trackingId: nextTrackingId,
               ...(note ? { recipient: note } : {}),
             },
@@ -2032,7 +2146,7 @@ router.post(
               available,
               orderDate,
             };
-            const mergedData = buildMergedBundleData(
+            const mergedData = applyExtraBundleItems(
               owner,
               incomingBundleItem,
               expectedDate,
@@ -2058,6 +2172,29 @@ router.post(
         }
       }
 
+      const createBundlePatch =
+        incomingBundleList.length > 1
+          ? applyExtraBundleItems(
+              {
+                orderNumber: providedOrderNo || '',
+                productTitle,
+                productImageUrl,
+                available,
+                orderDate,
+                expectedDate,
+                bundledItemsJson: null,
+              },
+              {
+                orderNumber: providedOrderNo || '',
+                productTitle,
+                productImageUrl,
+                available,
+                orderDate,
+              },
+              expectedDate,
+            )
+          : null;
+
       const created = await prisma.vineExpected.create({
         data: {
           memberCode: null,
@@ -2065,16 +2202,19 @@ router.post(
           assignedToType: null,
           orderNumber: providedOrderNo || generateManualOrderNumber(),
           productTitle,
-          productImageUrl,
+          productImageUrl: createBundlePatch?.productImageUrl ?? productImageUrl,
           category,
           pricingMode,
           sellingPrice,
           mrp,
-          available,
+          available: createBundlePatch?.available ?? available,
           description,
           trackingId: createTrackingId,
           expectedDate,
           orderDate,
+          bundleCount: createBundlePatch?.bundleCount ?? 1,
+          bundledItemsJson: createBundlePatch?.bundledItemsJson ?? null,
+          linkedOrderNumbers: createBundlePatch?.linkedOrderNumbers ?? null,
           recipient: note,
           manualEntry: true,
           status: 'EXPECTED',

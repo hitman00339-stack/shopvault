@@ -620,42 +620,107 @@ function parseOrderList(html, domain) {
   return orders;
 }
 
+function isNumericAtsTrackingId(raw) {
+  return /^\d{10,20}$/.test(String(raw || '').trim());
+}
+
+function isLikelyShortAmazonToken(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return false;
+  if (isNumericAtsTrackingId(s)) return false;
+  if (/^TBA\d{8,}$/.test(s) || /^1Z[A-Z0-9]{16}$/.test(s)) return false;
+  // Short alphanumeric Amazon tokens like T6DVM9FLZ / TGDQMQFLZ / TXQ3CLHYR
+  return /^[A-Z0-9]{7,10}$/.test(s) && /[A-Z]/.test(s);
+}
+
 function extractTrackingId(html) {
   const source = String(html || '');
   const text = stripTags(source);
+  const candidates = [];
 
-  // Strictly match real carrier Tracking ID / AWB selectors (NEVER shipmentId=)
+  const pushCandidate = (raw, priority) => {
+    const clean = String(raw || '')
+      .replace(/^(?:tracking\s*(?:id|number|#)?|awb|waybill)\s*[:#\-\s]*/i, '')
+      .trim()
+      .toUpperCase();
+    if (!clean || !/\d/.test(clean)) return;
+    if (!/^[A-Z0-9\-]{8,24}$/.test(clean)) return;
+    // Never accept short random alphanumeric tokens unless explicitly labeled below
+    if (priority > 1 && isLikelyShortAmazonToken(clean)) return;
+    candidates.push({
+      id: clean,
+      priority,
+      isNumericAts: /^\d{12,15}$/.test(clean) ? 0 : isNumericAtsTrackingId(clean) ? 1 : 2,
+    });
+  };
+
+  // Priority 1: Explicit visible "Tracking ID: <value>" text (e.g. under "Delivery by Amazon")
+  for (const m of text.matchAll(
+    /Tracking\s*ID\s*[:#]?\s*([0-9]{10,20}|[A-Z0-9]{8,24})\b/gi,
+  )) {
+    pushCandidate(m[1], 1);
+  }
+
+  // Priority 2: Explicit visible tracking-id DOM elements
   const selectorPatterns = [
-    /data-testid=["']tracking-id["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
-    /class=["'][^"']*(?:tracking-number|pt-delivery-card-trackingId)[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i,
-    /"trackingId"\s*:\s*"([A-Z0-9\-]{6,40})"/i,
-    /tracking(?:Id|Number|_id)=([A-Z0-9\-]{6,40})/i,
+    /data-testid=["']tracking-id["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
+    /class=["'][^"']*(?:tracking-number|pt-delivery-card-trackingId)[^"']*["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/gi,
   ];
   for (const re of selectorPatterns) {
-    const m = source.match(re);
-    if (!m) continue;
-    const candidate = stripTags(m[1])
-      .replace(/^(?:tracking\s*(?:id|number|#)?|awb|waybill)\s*[:\-]?\s*/i, '')
-      .trim();
-    if (/^[A-Z0-9\-]{6,40}$/i.test(candidate) && /\d/.test(candidate)) {
-      return candidate.toUpperCase();
+    for (const m of source.matchAll(re)) {
+      pushCandidate(stripTags(m[1]), 2);
     }
   }
 
-  // Visible text labels on Track Package / order-details pages
-  const nearLabel = text.match(
-    /(?:tracking\s*(?:id|number|#)|waybill|awb(?:\s*(?:id|number|no\.?))?)\s*[:\-]?\s*([A-Z0-9]{8,30})\b/i,
-  );
-  if (nearLabel) {
-    const token = nearLabel[1].toUpperCase();
-    if (/\d/.test(token)) return token;
+  // Priority 3: Known explicit courier barcode formats (TBA... / 1Z...)
+  for (const m of text.matchAll(/\b(TBA\d{8,}|1Z[A-Z0-9]{16})\b/gi)) {
+    pushCandidate(m[1], 3);
   }
 
-  // Known Amazon / courier waybill patterns
-  const waybill = text.match(/\b(TBA\d{8,}|1Z[A-Z0-9]{16})\b/i);
-  if (waybill) return waybill[1].toUpperCase();
+  if (candidates.length === 0) return '';
 
-  return '';
+  // Sort: prefer explicit label priority, then 12–15 digit numeric ATS IDs
+  candidates.sort((a, b) => {
+    if (a.isNumericAts !== b.isNumericAts) return a.isNumericAts - b.isNumericAts;
+    return a.priority - b.priority;
+  });
+  return candidates[0].id;
+}
+
+function extractOrdersInPackageInfo(html, domain) {
+  const source = String(html || '');
+  const text = stripTags(source);
+  const countMatch = text.match(/(\d+)\s+orders?\s+in\s+this\s+package/i);
+  const declaredCount = countMatch ? parseInt(countMatch[1], 10) : 1;
+
+  const orderIds = Array.from(
+    new Set(
+      Array.from(text.matchAll(/\b(\d{3}-\d{7}-\d{7})\b/g)).map((m) => m[1]),
+    ),
+  );
+  const items = extractItemsFromHtml(source, domain);
+
+  // Collect distinct product image thumbnails shown inside the package card
+  const packageImages = [];
+  const seenImgs = new Set();
+  for (const m of source.matchAll(/<img\b[^>]*>/gi)) {
+    const url = extractBestImageUrlFromImgTag(m[0], domain);
+    if (!url || !/(?:media-amazon|ssl-images-amazon)\.com\/images\/I\//i.test(url)) continue;
+    const baseKey = url.split('._')[0];
+    if (seenImgs.has(baseKey)) continue;
+    seenImgs.add(baseKey);
+    packageImages.push({
+      url,
+      alt: getTagAttr(m[0], 'alt') || '',
+    });
+  }
+
+  return {
+    declaredCount: Number.isFinite(declaredCount) && declaredCount > 1 ? declaredCount : 1,
+    orderIds,
+    items,
+    packageImages,
+  };
 }
 
 function extractCarrier(html) {
@@ -876,6 +941,9 @@ async function syncAll() {
 
       try {
         const cachedMeta = metaCache[orderNumber] || {};
+        const cachedTrackingValid =
+          Boolean(cachedMeta.trackingId) &&
+          !isLikelyShortAmazonToken(cachedMeta.trackingId);
         const cardHasImage = (card.items || []).some(
           (it) => !isBadAmazonImageUrl(it.imageUrl),
         );
@@ -883,20 +951,21 @@ async function syncAll() {
         const cardStatus = classifyDeliveryStatus(card.etaRaw);
         const alreadyComplete =
           cardStatus === 'DELIVERED' &&
-          Boolean(cachedMeta.trackingId) &&
+          cachedTrackingValid &&
           Boolean(cachedMeta.imageUrl || cardHasImage) &&
           Boolean(cachedMeta.orderDate || card.orderDate) &&
           Boolean(cachedMeta.hasRealTitle || cardHasTitle);
 
         let enriched = {
           ...card,
-          trackingId: cachedMeta.trackingId || '',
+          // Never keep a cached short Amazon token like T6DVM9FLZ
+          trackingId: cachedTrackingValid ? cachedMeta.trackingId : '',
           carrier: cachedMeta.carrier || '',
           orderDate: card.orderDate || cachedMeta.orderDate || '',
           trackUrls: card.trackUrls || [],
         };
 
-        // Always fetch order details when not delivered OR missing any backfill field
+        // Always fetch order details when not delivered OR missing tracking/image/orderDate/title
         if (!alreadyComplete) {
           if (i > 0) {
             await sleep(randomDelayMs(1000, 2000));
@@ -914,11 +983,12 @@ async function syncAll() {
           }
         }
 
-        // Follow Track package links to capture real Tracking ID / AWB, ETA, image, title & split shipments
+        // Follow Track package links to capture real numeric Tracking ID, carrier, ETA, images & "N orders in this package"
         const shipments = [];
         const needTrackFetch =
           (enriched.trackUrls || []).length > 0 &&
           (!enriched.trackingId ||
+            isLikelyShortAmazonToken(enriched.trackingId) ||
             !(enriched.items || []).length ||
             !(enriched.items || []).some((it) => !isBadAmazonImageUrl(it.imageUrl)) ||
             etaRank(enriched.etaRaw) < 2 ||
@@ -937,19 +1007,26 @@ async function syncAll() {
               const tTracking = extractTrackingId(trackHtml);
               const tCarrier = extractCarrier(trackHtml);
               const tEta = extractEtaFromHtml(trackHtml);
-              const tItems = extractItemsFromHtml(trackHtml, domain);
-              const tImage = findFirstProductImageInHtml(trackHtml, domain);
+              const pkgInfo = extractOrdersInPackageInfo(trackHtml, domain);
+              const tItems = pkgInfo.items;
+              const tImage =
+                pkgInfo.packageImages[0]?.url ||
+                findFirstProductImageInHtml(trackHtml, domain);
               const tOrderDate = extractOrderDate(trackHtml);
 
               if (tOrderDate && !enriched.orderDate) enriched.orderDate = tOrderDate;
               if (tCarrier && !enriched.carrier) enriched.carrier = tCarrier;
               if (etaRank(tEta) > etaRank(enriched.etaRaw)) enriched.etaRaw = tEta;
-              if (tTracking && !enriched.trackingId) enriched.trackingId = tTracking;
-
               if (
-                (enriched.items || []).length === 0 &&
-                tItems.length > 0
+                tTracking &&
+                (!enriched.trackingId ||
+                  (isLikelyShortAmazonToken(enriched.trackingId) &&
+                    isNumericAtsTrackingId(tTracking)))
               ) {
+                enriched.trackingId = tTracking;
+              }
+
+              if ((enriched.items || []).length === 0 && tItems.length > 0) {
                 enriched.items = tItems;
               } else if (
                 tImage &&
@@ -961,6 +1038,32 @@ async function syncAll() {
                 );
               }
 
+              // Build bundleItems when "N orders in this package" reports 2+ orders/items
+              const bundleItems = [];
+              if (pkgInfo.declaredCount > 1 || pkgInfo.orderIds.length > 1) {
+                const maxLen = Math.max(
+                  pkgInfo.orderIds.length,
+                  pkgInfo.items.length,
+                  pkgInfo.packageImages.length,
+                );
+                for (let b = 0; b < Math.min(maxLen, 10); b += 1) {
+                  const bi = pkgInfo.items[b];
+                  const bImg = pkgInfo.packageImages[b]?.url || bi?.imageUrl || '';
+                  const bTitle =
+                    bi?.title ||
+                    pkgInfo.packageImages[b]?.alt ||
+                    '';
+                  if (!bTitle) continue;
+                  bundleItems.push({
+                    orderNumber: pkgInfo.orderIds[b] || orderNumber,
+                    productTitle: bTitle.slice(0, 300),
+                    productImageUrl: bImg || null,
+                    available: bi?.quantity || 1,
+                    orderDate: enriched.orderDate || null,
+                  });
+                }
+              }
+
               if (tTracking && !seenTrackIds.has(tTracking)) {
                 seenTrackIds.add(tTracking);
                 shipments.push({
@@ -968,6 +1071,7 @@ async function syncAll() {
                   etaRaw: etaRank(tEta) >= etaRank(enriched.etaRaw) ? tEta : enriched.etaRaw,
                   items: tItems.length > 0 ? tItems : enriched.items,
                   imageUrl: tImage,
+                  bundleItems,
                 });
               }
             } catch (trackErr) {
@@ -992,7 +1096,12 @@ async function syncAll() {
         }
 
         metaCache[orderNumber] = {
-          trackingId: enriched.trackingId || cachedMeta.trackingId || '',
+          trackingId:
+            enriched.trackingId && !isLikelyShortAmazonToken(enriched.trackingId)
+              ? enriched.trackingId
+              : cachedTrackingValid
+                ? cachedMeta.trackingId
+                : '',
           carrier: enriched.carrier || cachedMeta.carrier || '',
           imageUrl: bestImageUrl,
           orderDate: bestOrderDate,
@@ -1011,7 +1120,6 @@ async function syncAll() {
         }
         nextStatusMap[orderNumber] = deliveryStatus;
 
-        // Build 1 payload per distinct shipment (split packages use -P2, -P3)
         const outgoingPackages =
           shipments.length > 1
             ? shipments.map((sh, sIdx) => ({
@@ -1020,14 +1128,16 @@ async function syncAll() {
                 etaRaw: sh.etaRaw,
                 summary: buildProductSummary(sh.items),
                 imageFallback: sh.imageUrl || bestImageUrl,
+                bundleItems: sh.bundleItems || [],
               }))
             : [
                 {
                   orderNumber,
-                  trackingId: metaCache[orderNumber].trackingId,
-                  etaRaw: enriched.etaRaw,
+                  trackingId: shipments[0]?.trackingId || metaCache[orderNumber].trackingId,
+                  etaRaw: shipments[0]?.etaRaw || enriched.etaRaw,
                   summary: primarySummary,
-                  imageFallback: bestImageUrl,
+                  imageFallback: shipments[0]?.imageUrl || bestImageUrl,
+                  bundleItems: shipments[0]?.bundleItems || [],
                 },
               ];
 
@@ -1046,6 +1156,9 @@ async function syncAll() {
           }
           if (bestOrderDate) {
             payload.orderDate = bestOrderDate;
+          }
+          if (Array.isArray(pkg.bundleItems) && pkg.bundleItems.length > 1) {
+            payload.bundleItems = pkg.bundleItems;
           }
           const etaLabel = String(pkg.etaRaw || '').trim();
           if (etaLabel) {
@@ -1181,6 +1294,8 @@ if (typeof module !== 'undefined' && module.exports) {
     extractBestImageUrlFromImgTag,
     findFirstProductImageInHtml,
     extractTrackPackageLinks,
+    extractOrdersInPackageInfo,
+    isLikelyShortAmazonToken,
     extractNextPageUrl,
     buildProductSummary,
     parseOrderList,
