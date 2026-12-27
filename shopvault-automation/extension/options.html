@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ShopVault Order Sync — Options</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f5f7;
+        --surface: #ffffff;
+        --ink: #1d1d1f;
+        --muted: #6e6e73;
+        --line: rgba(0, 0, 0, 0.1);
+        --accent: #1a7f4b;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0a0a0f;
+          --surface: #15151a;
+          --ink: #f5f5f7;
+          --muted: #98989d;
+          --line: rgba(255, 255, 255, 0.12);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        padding: 32px 16px;
+      }
+      .wrap {
+        max-width: 520px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 24px;
+      }
+      h1 {
+        font-size: 20px;
+        font-weight: 600;
+        margin: 0 0 6px;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        font-size: 13px;
+        color: var(--muted);
+        margin: 0 0 20px;
+        line-height: 1.45;
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      input,
+      select {
+        width: 100%;
+        min-height: 40px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 14px;
+      }
+      .hint {
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+      }
+      button {
+        margin-top: 6px;
+        min-height: 42px;
+        border-radius: 10px;
+        border: 0;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #status {
+        font-size: 13px;
+        margin: 4px 0 0;
+        color: var(--accent);
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <h1>ShopVault Order Sync Options</h1>
+      <p class="sub">
+        All 3 friends use the exact same settings below. Orders sync into the
+        shared Vine Hub pool without storing any Amazon password.
+      </p>
+
+      <form id="optionsForm">
+        <label>
+          Amazon Domain
+          <select id="amazonDomain">
+            <option value="www.amazon.in">www.amazon.in</option>
+            <option value="www.amazon.com">www.amazon.com</option>
+          </select>
+        </label>
+
+        <label>
+          ShopVault Backend URL
+          <input
+            id="shopvaultBaseUrl"
+            type="url"
+            placeholder="https://shopvault-backend-ul0n.onrender.com"
+            required
+          />
+          <span class="hint">Base URL only, without trailing slash.</span>
+        </label>
+
+        <label>
+          Extension API Key (EXT_API_KEY)
+          <input
+            id="extApiKey"
+            type="password"
+            placeholder="Paste the EXT_API_KEY value from Render"
+            autocomplete="off"
+            required
+          />
+          <span class="hint">
+            Stored locally in this browser profile (chrome.storage.local, unencrypted).
+          </span>
+        </label>
+
+        <label>
+          Receiver Location
+          <input
+            id="receiverLocation"
+            type="text"
+            placeholder="e.g. Hostel Desk / Main Hub"
+          />
+        </label>
+
+        <label>
+          Sync Interval (minutes)
+          <input
+            id="intervalMinutes"
+            type="number"
+            min="5"
+            max="240"
+            value="30"
+          />
+          <span class="hint">Default 30 min (allowed range: 5–240).</span>
+        </label>
+
+        <button type="submit">Save Settings</button>
+        <p id="status" role="status" aria-live="polite"></p>
+      </form>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

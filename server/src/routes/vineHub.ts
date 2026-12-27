@@ -219,6 +219,21 @@ function requireVineAdminOrAdminJwt(
   res.status(401).json({ error: 'Invalid Admin PIN or Admin authentication.' });
 }
 
+function requireManualItemAuth(
+  req: VineRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const extExpected = (process.env.EXT_API_KEY ?? '').trim();
+  const extProvided = getHeaderString(req, 'x-api-key');
+  if (extExpected && extProvided && safeEquals(extProvided, extExpected)) {
+    req.isVineAdmin = true;
+    next();
+    return;
+  }
+  requireVineAdminOrAdminJwt(req, res, next);
+}
+
 async function requireReceiverOrAdminPin(
   req: VineRequest,
   res: Response,
@@ -1654,7 +1669,7 @@ router.post(
 
 router.post(
   '/manual-item',
-  requireVineAdminOrAdminJwt,
+  requireManualItemAuth,
   parseOptionalVineImage,
   async (req: Request, res: Response): Promise<void> => {
     try {
@@ -1677,17 +1692,14 @@ router.post(
         typeof body.productTitle === 'string'
           ? body.productTitle.trim().slice(0, 300)
           : '';
-      const trackingId =
+      const rawTrackingId =
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
+      const trackingId = rawTrackingId || null;
 
       if (!productTitle) {
         res.status(400).json({ error: 'Product name is required.' });
-        return;
-      }
-      if (!trackingId) {
-        res.status(400).json({ error: 'Tracking ID / Barcode is required.' });
         return;
       }
 
@@ -1710,18 +1722,6 @@ router.post(
       if (pricingMode === 'FIXED' && (!sellingPrice || sellingPrice <= 0)) {
         res.status(400).json({
           error: 'Selling price (> 0) is required for Direct Buy mode.',
-        });
-        return;
-      }
-
-      const existing = await prisma.vineExpected.findFirst({
-        where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
-        select: VINE_EXPECTED_SELECT,
-      });
-      if (existing) {
-        res.status(409).json({
-          error: `Tracking ID "${trackingId}" already exists.`,
-          existing: serializeExpected(existing),
         });
         return;
       }
@@ -1752,6 +1752,87 @@ router.post(
           ? body.orderNumber.trim().slice(0, 64)
           : null;
 
+      // Upsert by orderNumber when provided (never overwrite lifecycle status)
+      if (providedOrderNo) {
+        const existingByOrder = await prisma.vineExpected.findUnique({
+          where: { orderNumber: providedOrderNo },
+          select: VINE_EXPECTED_SELECT,
+        });
+        if (existingByOrder) {
+          let nextTrackingId = existingByOrder.trackingId;
+          let trackingSkipped = false;
+          if (
+            trackingId &&
+            trackingId.toLowerCase() !==
+              (existingByOrder.trackingId ?? '').toLowerCase()
+          ) {
+            const owner = await prisma.vineExpected.findFirst({
+              where: {
+                trackingId: { equals: trackingId, mode: 'insensitive' },
+                NOT: { id: existingByOrder.id },
+              },
+              select: { id: true, orderNumber: true },
+            });
+            if (owner) {
+              console.warn(
+                `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}".`,
+              );
+              trackingSkipped = true;
+            } else {
+              nextTrackingId = trackingId;
+            }
+          }
+
+          const updated = await prisma.vineExpected.update({
+            where: { id: existingByOrder.id },
+            data: {
+              productTitle: productTitle || existingByOrder.productTitle,
+              productImageUrl: productImageUrl || existingByOrder.productImageUrl,
+              available:
+                Number.isFinite(rawAvailable) && rawAvailable >= 1
+                  ? Math.floor(rawAvailable)
+                  : existingByOrder.available,
+              expectedDate: expectedDate ?? existingByOrder.expectedDate,
+              trackingId: nextTrackingId,
+              ...(note ? { recipient: note } : {}),
+            },
+            select: VINE_EXPECTED_SELECT,
+          });
+
+          res.status(200).json({
+            ok: true,
+            updated: true,
+            trackingSkipped,
+            item: serializeExpected(updated),
+          });
+          return;
+        }
+      }
+
+      // Create path: skip colliding trackingId for orderNumber-keyed syncs; keep 409 for manual admin entries without orderNumber
+      let createTrackingId = trackingId;
+      let trackingSkipped = false;
+      if (trackingId) {
+        const dup = await prisma.vineExpected.findFirst({
+          where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+          select: { id: true, orderNumber: true },
+        });
+        if (dup) {
+          if (providedOrderNo) {
+            console.warn(
+              `Vine manual-item create: trackingId "${trackingId}" already belongs to order "${dup.orderNumber}"; saving "${providedOrderNo}" without trackingId.`,
+            );
+            createTrackingId = null;
+            trackingSkipped = true;
+          } else {
+            res.status(409).json({
+              error: `Tracking ID "${trackingId}" already exists.`,
+            });
+            return;
+          }
+        }
+      }
+
       const created = await prisma.vineExpected.create({
         data: {
           memberCode: null,
@@ -1766,7 +1847,7 @@ router.post(
           mrp,
           available,
           description,
-          trackingId,
+          trackingId: createTrackingId,
           expectedDate,
           recipient: note,
           manualEntry: true,
@@ -1775,7 +1856,12 @@ router.post(
         select: VINE_EXPECTED_SELECT,
       });
 
-      res.status(201).json({ ok: true, item: serializeExpected(created) });
+      res.status(201).json({
+        ok: true,
+        updated: false,
+        trackingSkipped,
+        item: serializeExpected(created),
+      });
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'P2002') {

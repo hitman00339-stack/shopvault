@@ -1310,6 +1310,10 @@ export function VineReceiverPage() {
                   No receiver yet — you will claim this parcel
                 </span>
 
+                <span className="sv-micro text-ink-secondary tabular-nums">
+                  Qty: {matchedItem.available ?? 1}
+                </span>
+
                 {matchedItem.trackingId && (
                   <span className="sv-label text-ink-secondary tabular-nums break-all">
                     Tracking ID: {renderTrackingBoldLast6(matchedItem.trackingId)}
