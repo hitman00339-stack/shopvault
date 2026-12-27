@@ -2027,6 +2027,12 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               {item.linkedProductId && (
                                 <Chip tone="info">Linked Product</Chip>
                               )}
+                              {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) && (
+                                <Chip tone="purple">
+                                  *{Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)}{' '}
+                                  · {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} PRODUCTS IN THIS PARCEL
+                                </Chip>
+                              )}
                               {isPublished && (
                                 <Chip tone={item.status === 'RECEIVED' ? 'purple' : 'neutral'}>
                                   {item.status === 'RECEIVED'
@@ -2078,6 +2084,49 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                             {item.productTitle}
                           </h2>
 
+                          {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) &&
+                            (item.bundledItems ?? []).length > 0 && (
+                              <div
+                                className="p-2.5 rounded-[var(--r-sm)] border border-line flex flex-col gap-2"
+                                style={{ backgroundColor: 'var(--info-soft)' }}
+                              >
+                                <span className="sv-micro font-semibold text-ink">
+                                  {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} products inside this parcel
+                                </span>
+                                {(item.bundledItems ?? []).map((bi, bIdx) => (
+                                  <div
+                                    key={`${bi.orderNumber || bIdx}-${bIdx}`}
+                                    className="flex items-center gap-2 min-w-0"
+                                  >
+                                    {bi.productImageUrl ? (
+                                      <img
+                                        src={bi.productImageUrl}
+                                        alt={bi.productTitle}
+                                        referrerPolicy="no-referrer"
+                                        className="w-9 h-9 rounded-[var(--r-sm)] object-cover border border-line bg-canvas shrink-0"
+                                      />
+                                    ) : (
+                                      <div className="w-9 h-9 rounded-[var(--r-sm)] border border-line bg-surface flex items-center justify-center shrink-0">
+                                        <span className="sv-micro font-bold text-ink-secondary">
+                                          {(bi.productTitle || 'P').charAt(0).toUpperCase()}
+                                        </span>
+                                      </div>
+                                    )}
+                                    <div className="flex-1 min-w-0 flex flex-col">
+                                      <span className="sv-micro font-medium text-ink line-clamp-1">
+                                        {bi.productTitle}
+                                      </span>
+                                      <span className="sv-micro text-ink-secondary tabular-nums truncate">
+                                        Qty: {bi.available ?? 1}
+                                        {bi.orderNumber ? ` · ${bi.orderNumber}` : ''}
+                                        {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-ink-secondary">
                             {item.trackingId && (
                               <span className="sv-label tabular-nums text-ink-secondary">
@@ -2094,10 +2143,17 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                 Category: {item.category}
                               </span>
                             )}
-                            {item.orderNumber && !item.orderNumber.startsWith('MANUAL-') && (
+                            {item.linkedOrderNumbers ? (
                               <span className="sv-micro tabular-nums">
-                                Order: {item.orderNumber}
+                                Orders: {item.linkedOrderNumbers}
                               </span>
+                            ) : (
+                              item.orderNumber &&
+                              !item.orderNumber.startsWith('MANUAL-') && (
+                                <span className="sv-micro tabular-nums">
+                                  Order: {item.orderNumber}
+                                </span>
+                              )
                             )}
                             {item.amwb && (
                               <span className="sv-micro tabular-nums">

@@ -340,6 +340,9 @@ const VINE_EXPECTED_SELECT = {
   linkedProductId: true,
   expectedDate: true,
   orderDate: true,
+  bundleCount: true,
+  bundledItemsJson: true,
+  linkedOrderNumbers: true,
   recipient: true,
   shipmentId: true,
   trackingId: true,
@@ -413,6 +416,140 @@ function sanitizeImageUrl(raw: unknown): string | null {
   return null;
 }
 
+interface BundledParcelItem {
+  orderNumber: string;
+  productTitle: string;
+  productImageUrl: string | null;
+  available: number;
+  orderDate: string | null;
+}
+
+function parseBundledItems(raw: string | null | undefined): BundledParcelItem[] {
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
+      .map((x) => ({
+        orderNumber: typeof x.orderNumber === 'string' ? x.orderNumber.trim() : '',
+        productTitle:
+          typeof x.productTitle === 'string' ? x.productTitle.trim().slice(0, 300) : '',
+        productImageUrl:
+          typeof x.productImageUrl === 'string' && x.productImageUrl.trim()
+            ? x.productImageUrl.trim()
+            : null,
+        available:
+          Number.isFinite(Number(x.available)) && Number(x.available) >= 1
+            ? Math.floor(Number(x.available))
+            : 1,
+        orderDate:
+          typeof x.orderDate === 'string' && x.orderDate.trim()
+            ? x.orderDate.trim().slice(0, 64)
+            : null,
+      }))
+      .filter((x) => x.productTitle.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function isPlaceholderParcelTitle(title: string | null | undefined): boolean {
+  const clean = (title ?? '').trim().toLowerCase();
+  return !clean || clean === 'amazon order parcel';
+}
+
+function etaSpecificityRank(eta: string | null | undefined): number {
+  const t = (eta ?? '').toLowerCase().trim();
+  if (!t) return 0;
+  if (t.includes('delivered') || t.includes('out for delivery')) return 4;
+  if (t.includes('arriving today') || t.includes('arriving tomorrow') || /arriving\s+\d/.test(t) || /arriving\s+[a-z]+day/i.test(t)) return 3;
+  if (t.includes('arriving') || t.includes('expected')) return 2;
+  return 1; // e.g. "Shipped", "Ordered"
+}
+
+function pickBetterEta(
+  incoming: string | null | undefined,
+  existing: string | null | undefined,
+): string | null {
+  const inc = (incoming ?? '').trim() || null;
+  const ex = (existing ?? '').trim() || null;
+  if (!inc) return ex;
+  if (!ex) return inc;
+  return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
+}
+
+function buildMergedBundleData(
+  owner: {
+    orderNumber: string | null;
+    productTitle: string;
+    productImageUrl: string | null;
+    available?: number | null;
+    orderDate?: string | null;
+    expectedDate: string | null;
+    bundledItemsJson?: string | null;
+  },
+  incoming: BundledParcelItem,
+  incomingEta: string | null,
+) {
+  const existingList = parseBundledItems(owner.bundledItemsJson);
+  const baseList: BundledParcelItem[] =
+    existingList.length > 0
+      ? existingList
+      : [
+          {
+            orderNumber: (owner.orderNumber ?? '').trim(),
+            productTitle: owner.productTitle,
+            productImageUrl: owner.productImageUrl,
+            available:
+              owner.available && owner.available >= 1
+                ? Math.floor(owner.available)
+                : 1,
+            orderDate: owner.orderDate ?? null,
+          },
+        ];
+
+  const incKey = incoming.orderNumber.toLowerCase();
+  const existingIdx = incKey
+    ? baseList.findIndex((it) => it.orderNumber.toLowerCase() === incKey)
+    : -1;
+
+  if (existingIdx >= 0) {
+    const prev = baseList[existingIdx];
+    baseList[existingIdx] = {
+      orderNumber: prev.orderNumber || incoming.orderNumber,
+      productTitle:
+        !isPlaceholderParcelTitle(incoming.productTitle)
+          ? incoming.productTitle
+          : prev.productTitle,
+      productImageUrl: incoming.productImageUrl || prev.productImageUrl,
+      available: Math.max(prev.available, incoming.available),
+      orderDate: incoming.orderDate || prev.orderDate,
+    };
+  } else {
+    baseList.push(incoming);
+  }
+
+  const totalQty = baseList.reduce(
+    (sum, it) => sum + (it.available >= 1 ? it.available : 1),
+    0,
+  );
+  const linkedOrderNumbers =
+    Array.from(new Set(baseList.map((it) => it.orderNumber).filter(Boolean))).join(
+      ', ',
+    ) || null;
+
+  return {
+    bundleCount: baseList.length,
+    bundledItemsJson: JSON.stringify(baseList),
+    linkedOrderNumbers,
+    available: Math.max(1, totalQty),
+    expectedDate: pickBetterEta(incomingEta, owner.expectedDate),
+    productImageUrl: owner.productImageUrl || incoming.productImageUrl || null,
+    orderDate: owner.orderDate || incoming.orderDate || null,
+  };
+}
+
 function serializeExpected(row: {
   id: string;
   memberCode: string | null;
@@ -428,6 +565,9 @@ function serializeExpected(row: {
   linkedProductId?: string | null;
   expectedDate: string | null;
   orderDate?: string | null;
+  bundleCount?: number | null;
+  bundledItemsJson?: string | null;
+  linkedOrderNumbers?: string | null;
   recipient: string | null;
   shipmentId: string | null;
   trackingId: string | null;
@@ -479,6 +619,9 @@ function serializeExpected(row: {
     linkedProductId: row.linkedProductId ?? null,
     expectedDate: row.expectedDate,
     orderDate: row.orderDate ?? null,
+    bundleCount: row.bundleCount && row.bundleCount > 0 ? row.bundleCount : 1,
+    bundledItems: parseBundledItems(row.bundledItemsJson),
+    linkedOrderNumbers: row.linkedOrderNumbers ?? null,
     recipient: row.recipient,
     shipmentId: row.shipmentId,
     trackingId: row.trackingId,
@@ -1779,11 +1922,57 @@ router.post(
                 trackingId: { equals: trackingId, mode: 'insensitive' },
                 NOT: { id: existingByOrder.id },
               },
-              select: { id: true, orderNumber: true },
+              select: VINE_EXPECTED_SELECT,
             });
             if (owner) {
+              // Bundle if existingByOrder is an unclaimed EXPECTED stub with trackingId === null
+              if (!existingByOrder.trackingId && existingByOrder.status === 'EXPECTED') {
+                const incomingTitle = !isPlaceholderParcelTitle(productTitle)
+                  ? productTitle
+                  : existingByOrder.productTitle;
+                const incomingBundleItem: BundledParcelItem = {
+                  orderNumber: providedOrderNo,
+                  productTitle: incomingTitle,
+                  productImageUrl:
+                    productImageUrl || existingByOrder.productImageUrl || null,
+                  available:
+                    Number.isFinite(rawAvailable) && rawAvailable >= 1
+                      ? Math.floor(rawAvailable)
+                      : existingByOrder.available ?? 1,
+                  orderDate: orderDate || existingByOrder.orderDate || null,
+                };
+                const mergedData = buildMergedBundleData(
+                  owner,
+                  incomingBundleItem,
+                  expectedDate ?? existingByOrder.expectedDate,
+                );
+                const mergedOwner = await prisma.$transaction(async (tx) => {
+                  const del = await tx.vineExpected.deleteMany({
+                    where: { id: existingByOrder.id, status: 'EXPECTED' },
+                  });
+                  if (del.count === 0) return null;
+                  return tx.vineExpected.update({
+                    where: { id: owner.id },
+                    data: mergedData,
+                    select: VINE_EXPECTED_SELECT,
+                  });
+                });
+                if (mergedOwner) {
+                  res.status(200).json({
+                    ok: true,
+                    updated: true,
+                    bundled: true,
+                    stubMerged: true,
+                    trackingSkipped: false,
+                    item: serializeExpected(mergedOwner),
+                  });
+                  return;
+                }
+              }
+
+              // Never delete/merge RECEIVED / SENT / COMPLETED / HANDED_OVER rows
               console.warn(
-                `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}".`,
+                `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}" (status=${existingByOrder.status}).`,
               );
               trackingSkipped = true;
             } else {
@@ -1791,16 +1980,25 @@ router.post(
             }
           }
 
+          const nextTitle =
+            isPlaceholderParcelTitle(productTitle) &&
+            !isPlaceholderParcelTitle(existingByOrder.productTitle)
+              ? existingByOrder.productTitle
+              : productTitle || existingByOrder.productTitle;
+
           const updated = await prisma.vineExpected.update({
             where: { id: existingByOrder.id },
             data: {
-              productTitle: productTitle || existingByOrder.productTitle,
+              productTitle: nextTitle,
               productImageUrl: productImageUrl || existingByOrder.productImageUrl,
               available:
                 Number.isFinite(rawAvailable) && rawAvailable >= 1
                   ? Math.floor(rawAvailable)
                   : existingByOrder.available,
-              expectedDate: expectedDate ?? existingByOrder.expectedDate,
+              expectedDate: pickBetterEta(
+                expectedDate,
+                existingByOrder.expectedDate,
+              ),
               ...(orderDate ? { orderDate } : {}),
               trackingId: nextTrackingId,
               ...(note ? { recipient: note } : {}),
@@ -1818,27 +2016,45 @@ router.post(
         }
       }
 
-      // Create path: skip colliding trackingId for orderNumber-keyed syncs; keep 409 for manual admin entries without orderNumber
-      let createTrackingId = trackingId;
-      let trackingSkipped = false;
+      // Create path: bundle onto existing row sharing trackingId for orderNumber-keyed syncs; keep 409 for manual entries without orderNumber
+      const createTrackingId = trackingId;
       if (trackingId) {
-        const dup = await prisma.vineExpected.findFirst({
+        const owner = await prisma.vineExpected.findFirst({
           where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
-          select: { id: true, orderNumber: true },
+          select: VINE_EXPECTED_SELECT,
         });
-        if (dup) {
+        if (owner) {
           if (providedOrderNo) {
-            console.warn(
-              `Vine manual-item create: trackingId "${trackingId}" already belongs to order "${dup.orderNumber}"; saving "${providedOrderNo}" without trackingId.`,
+            const incomingBundleItem: BundledParcelItem = {
+              orderNumber: providedOrderNo,
+              productTitle,
+              productImageUrl,
+              available,
+              orderDate,
+            };
+            const mergedData = buildMergedBundleData(
+              owner,
+              incomingBundleItem,
+              expectedDate,
             );
-            createTrackingId = null;
-            trackingSkipped = true;
-          } else {
-            res.status(409).json({
-              error: `Tracking ID "${trackingId}" already exists.`,
+            const mergedOwner = await prisma.vineExpected.update({
+              where: { id: owner.id },
+              data: mergedData,
+              select: VINE_EXPECTED_SELECT,
+            });
+            res.status(200).json({
+              ok: true,
+              updated: true,
+              bundled: true,
+              trackingSkipped: false,
+              item: serializeExpected(mergedOwner),
             });
             return;
           }
+          res.status(409).json({
+            error: `Tracking ID "${trackingId}" already exists.`,
+          });
+          return;
         }
       }
 
@@ -1869,7 +2085,8 @@ router.post(
       res.status(201).json({
         ok: true,
         updated: false,
-        trackingSkipped,
+        bundled: false,
+        trackingSkipped: false,
         item: serializeExpected(created),
       });
     } catch (err) {

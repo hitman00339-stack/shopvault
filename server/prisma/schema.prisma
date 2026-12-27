@@ -356,6 +356,9 @@ model VineExpected {
   linkedProductId        String?
   expectedDate           String?
   orderDate              String?
+  bundleCount            Int       @default(1)
+  bundledItemsJson       String?
+  linkedOrderNumbers     String?
   recipient              String?
   shipmentId             String?
   trackingId             String?   @unique

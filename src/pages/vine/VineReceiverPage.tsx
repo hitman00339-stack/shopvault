@@ -1198,6 +1198,11 @@ export function VineReceiverPage() {
                                 → {formatHandover(item)}
                               </span>
                             )}
+                            {((item.bundleCount ?? 1) > 1 || (item.bundledItems?.length ?? 0) > 1) && (
+                              <span className="sv-chip sv-chip--purple font-bold tabular-nums">
+                                *{Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} · {Math.max(item.bundleCount ?? 1, item.bundledItems?.length ?? 0)} products
+                              </span>
+                            )}
                             {activeTab === 'EXPECTED' && (
                               <span className="sv-chip sv-chip--warning">
                                 Unclaimed
@@ -1411,6 +1416,38 @@ export function VineReceiverPage() {
                 <h3 className="sv-h2 text-ink m-0 leading-snug">
                   {matchedItem.productTitle}
                 </h3>
+
+                {((matchedItem.bundleCount ?? 1) > 1 || (matchedItem.bundledItems?.length ?? 0) > 1) && (
+                  <div
+                    className="p-3 rounded-[var(--r-md)] border border-line flex flex-col gap-2"
+                    style={{ backgroundColor: 'var(--info-soft)' }}
+                  >
+                    <span className="sv-chip sv-chip--purple self-start font-bold tabular-nums">
+                      *{Math.max(matchedItem.bundleCount ?? 1, matchedItem.bundledItems?.length ?? 0)} —{' '}
+                      {Math.max(matchedItem.bundleCount ?? 1, matchedItem.bundledItems?.length ?? 0)} PRODUCTS IN THIS PARCEL
+                    </span>
+                    {(matchedItem.bundledItems ?? []).map((bi, bIdx) => (
+                      <div
+                        key={`${bi.orderNumber || bIdx}-${bIdx}`}
+                        className="flex items-center gap-2.5 min-w-0"
+                      >
+                        <SmallThumb
+                          src={bi.productImageUrl}
+                          alt={bi.productTitle}
+                        />
+                        <div className="flex-1 min-w-0 flex flex-col">
+                          <span className="sv-label font-medium text-ink line-clamp-2 leading-snug">
+                            {bi.productTitle}
+                          </span>
+                          <span className="sv-micro text-ink-secondary tabular-nums">
+                            Qty: {bi.available ?? 1}
+                            {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <span className="sv-chip sv-chip--warning self-start">
                   No receiver yet — you will claim this parcel

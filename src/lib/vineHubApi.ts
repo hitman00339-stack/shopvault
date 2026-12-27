@@ -19,6 +19,14 @@ export interface VineReceiverProfile {
   createdAt?: string;
 }
 
+export interface VineBundledItem {
+  orderNumber: string;
+  productTitle: string;
+  productImageUrl: string | null;
+  available: number;
+  orderDate: string | null;
+}
+
 export interface VineExpectedItem {
   id: string;
   memberCode: VineMemberCode | string | null;
@@ -40,6 +48,9 @@ export interface VineExpectedItem {
   linkedProductId?: string | null;
   expectedDate: string | null;
   orderDate?: string | null;
+  bundleCount?: number;
+  bundledItems?: VineBundledItem[];
+  linkedOrderNumbers?: string | null;
   recipient: string | null;
   shipmentId: string | null;
   trackingId: string | null;
