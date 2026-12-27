@@ -2146,6 +2146,8 @@ router.post(
         expectedDate?: unknown;
         orderDate?: unknown;
         bundleItems?: unknown;
+        ordersInPackage?: unknown;
+        packageOrderNumbers?: unknown;
         note?: unknown;
         orderNumber?: unknown;
       };
@@ -2255,7 +2257,33 @@ router.post(
           isExtensionRequest || isAmazonOrderNo,
         ),
       );
-      const explicitMultiBundle = incomingBundleList.length > 1;
+      const rawOrdersInPackage = Number(body.ordersInPackage);
+      const packageOrderNumbers = Array.isArray(body.packageOrderNumbers)
+        ? Array.from(
+            new Set(
+              body.packageOrderNumbers
+                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                .map((x) => x.trim().slice(0, 64)),
+            ),
+          )
+        : [];
+      const hasPackageBundleEvidence =
+        Number.isFinite(rawOrdersInPackage) &&
+        rawOrdersInPackage > 1 &&
+        packageOrderNumbers.length >= 2 &&
+        Boolean(
+          providedOrderNo &&
+            packageOrderNumbers.some(
+              (o) => o.toLowerCase() === providedOrderNo.toLowerCase(),
+            ),
+        );
+      const packageIncludesOrder = (orderNo: string | null | undefined): boolean => {
+        if (!hasPackageBundleEvidence || !orderNo) return false;
+        const target = orderNo.trim().toLowerCase();
+        return packageOrderNumbers.some((o) => o.toLowerCase() === target);
+      };
+      const explicitMultiBundle =
+        hasPackageBundleEvidence && incomingBundleList.length > 1;
 
       const applyExtraBundleItems = (
         baseOwner: {
@@ -2352,12 +2380,18 @@ router.post(
               select: VINE_EXPECTED_SELECT,
             });
             if (owner) {
-              // Bundle & delete ONLY an EXPECTED stub whose trackingId was null OR a wrong short Amazon token when replaced by a real carrier Tracking ID
+              const ownerIsManual = /^MANUAL-/i.test(owner.orderNumber ?? '');
+              const sameProduct = areTitlesSimilar(owner.productTitle, productTitle);
+              const canCrossOrderBundle =
+                hasPackageBundleEvidence && packageIncludesOrder(owner.orderNumber);
+              // Bundle/enrich ONLY if same product, MANUAL-* enrichment, OR explicit Amazon package-bundle evidence.
+              // NEVER auto-bundle unrelated Amazon orders solely because trackingId collided!
               const canMergeStub =
                 existingByOrder.status === 'EXPECTED' &&
                 (!existingByOrder.trackingId ||
                   (isLikelyShortAmazonToken(existingByOrder.trackingId) &&
-                    isRealCarrierTrackingId(trackingId)));
+                    isRealCarrierTrackingId(trackingId))) &&
+                (sameProduct || ownerIsManual || canCrossOrderBundle);
               if (canMergeStub) {
                 const incomingTitle = !isPlaceholderParcelTitle(productTitle)
                   ? productTitle
@@ -2527,8 +2561,10 @@ router.post(
         }
       }
 
-      // Create path: bundle onto existing row sharing trackingId for orderNumber-keyed syncs; keep 409 for manual entries without orderNumber
-      const createTrackingId = trackingId;
+      // Create path: prevent cross-order auto-bundling without explicit package-bundle evidence!
+      let createTrackingId = trackingId;
+      let createTrackingSkipped = false;
+      let collisionOwnerOrderNumber: string | null = null;
       if (trackingId) {
         const owner = await prisma.vineExpected.findFirst({
           where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
@@ -2536,60 +2572,77 @@ router.post(
         });
         if (owner) {
           if (providedOrderNo) {
-            const incomingBundleItem: BundledParcelItem = {
-              orderNumber: providedOrderNo,
-              productTitle,
-              productImageUrl,
-              available,
-              orderDate,
-            };
-            const mergedData = applyExtraBundleItems(
-              owner,
-              incomingBundleItem,
-              expectedDate,
-            );
-            const mergeChanged =
-              mergedData.bundleCount !== owner.bundleCount ||
-              (mergedData.bundledItemsJson ?? null) !== (owner.bundledItemsJson ?? null) ||
-              (mergedData.linkedOrderNumbers ?? null) !== (owner.linkedOrderNumbers ?? null) ||
-              mergedData.available !== owner.available ||
-              (mergedData.expectedDate ?? null) !== (owner.expectedDate ?? null) ||
-              (mergedData.productImageUrl ?? null) !== (owner.productImageUrl ?? null) ||
-              (mergedData.orderDate ?? null) !== (owner.orderDate ?? null);
-            if (!mergeChanged) {
+            const ownerIsManual = /^MANUAL-/i.test(owner.orderNumber ?? '');
+            const sameProduct = areTitlesSimilar(owner.productTitle, productTitle);
+            const canCrossOrderBundle =
+              hasPackageBundleEvidence && packageIncludesOrder(owner.orderNumber);
+
+            if (sameProduct || ownerIsManual || canCrossOrderBundle) {
+              const incomingBundleItem: BundledParcelItem = {
+                orderNumber: providedOrderNo,
+                productTitle,
+                productImageUrl,
+                available,
+                orderDate,
+              };
+              const mergedData = applyExtraBundleItems(
+                owner,
+                incomingBundleItem,
+                expectedDate,
+              );
+              const mergeChanged =
+                mergedData.bundleCount !== owner.bundleCount ||
+                (mergedData.bundledItemsJson ?? null) !== (owner.bundledItemsJson ?? null) ||
+                (mergedData.linkedOrderNumbers ?? null) !== (owner.linkedOrderNumbers ?? null) ||
+                mergedData.available !== owner.available ||
+                (mergedData.expectedDate ?? null) !== (owner.expectedDate ?? null) ||
+                (mergedData.productImageUrl ?? null) !== (owner.productImageUrl ?? null) ||
+                (mergedData.orderDate ?? null) !== (owner.orderDate ?? null);
+              if (!mergeChanged) {
+                res.status(200).json({
+                  ok: true,
+                  updated: false,
+                  unchanged: true,
+                  bundled: mergedData.bundleCount > 1,
+                  trackingSkipped: false,
+                  item: serializeExpected(owner),
+                });
+                return;
+              }
+              const mergedOwner = await prisma.vineExpected.update({
+                where: { id: owner.id },
+                data: mergedData,
+                select: VINE_EXPECTED_SELECT,
+              });
               res.status(200).json({
                 ok: true,
-                updated: false,
-                unchanged: true,
-                bundled: true,
+                updated: true,
+                bundled: mergedOwner.bundleCount > 1,
                 trackingSkipped: false,
-                item: serializeExpected(owner),
+                item: serializeExpected(mergedOwner),
               });
               return;
             }
-            const mergedOwner = await prisma.vineExpected.update({
-              where: { id: owner.id },
-              data: mergedData,
-              select: VINE_EXPECTED_SELECT,
-            });
-            res.status(200).json({
-              ok: true,
-              updated: true,
-              bundled: true,
-              trackingSkipped: false,
-              item: serializeExpected(mergedOwner),
+
+            // Different unrelated products WITHOUT explicit package-bundle evidence:
+            // Keep as separate row with trackingId: null so cross-contamination never causes a false *2 bundle!
+            console.warn(
+              `Vine manual-item create: trackingId "${trackingId}" already belongs to "${owner.orderNumber}" without package-bundle evidence; creating "${providedOrderNo}" separately with trackingId=null.`,
+            );
+            createTrackingId = null;
+            createTrackingSkipped = true;
+            collisionOwnerOrderNumber = owner.orderNumber;
+          } else {
+            res.status(409).json({
+              error: `Tracking ID "${trackingId}" already exists.`,
             });
             return;
           }
-          res.status(409).json({
-            error: `Tracking ID "${trackingId}" already exists.`,
-          });
-          return;
         }
       }
 
       const createBundlePatch =
-        incomingBundleList.length > 1
+        explicitMultiBundle && incomingBundleList.length > 1
           ? applyExtraBundleItems(
               {
                 orderNumber: providedOrderNo || '',
@@ -2641,8 +2694,9 @@ router.post(
       res.status(201).json({
         ok: true,
         updated: false,
-        bundled: false,
-        trackingSkipped: false,
+        bundled: Boolean(createBundlePatch && createBundlePatch.bundleCount > 1),
+        trackingSkipped: createTrackingSkipped,
+        ...(collisionOwnerOrderNumber ? { collisionOwnerOrderNumber } : {}),
         item: serializeExpected(created),
       });
     } catch (err) {
@@ -5118,6 +5172,111 @@ router.patch(
       }
       console.error('Vine expected update error:', err);
       res.status(500).json({ error: 'Failed to update parcel.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
+// POST /api/vine-hub/expected/:id/unbundle (Admin JWT or Admin PIN ONLY)
+// Safely splits a wrongly bundled EXPECTED parcel into separate rows
+// ---------------------------------------------------------------------
+
+router.post(
+  '/expected/:id/unbundle',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    const id = String(req.params.id ?? '').trim();
+    const clearOwnerTracking = req.body?.clearTracking !== false;
+    if (!id) {
+      res.status(400).json({ error: 'Parcel id is required.' });
+      return;
+    }
+    try {
+      const existing = await prisma.vineExpected.findUnique({
+        where: { id },
+        select: VINE_EXPECTED_SELECT,
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'Parcel not found.' });
+        return;
+      }
+      if (existing.status !== 'EXPECTED') {
+        res.status(409).json({
+          error: 'Only EXPECTED bundled parcels can be unbundled.',
+        });
+        return;
+      }
+      const items = parseBundledItems(existing.bundledItemsJson);
+      if ((existing.bundleCount ?? 1) <= 1 || items.length < 2) {
+        res.status(400).json({
+          error: 'Parcel does not have multiple bundled items to split.',
+        });
+        return;
+      }
+
+      const [first, ...rest] = items;
+      const result = await prisma.$transaction(async (tx) => {
+        const ownerUpdated = await tx.vineExpected.update({
+          where: { id: existing.id },
+          data: {
+            orderNumber: first.orderNumber || existing.orderNumber,
+            productTitle: first.productTitle || existing.productTitle,
+            productImageUrl: first.productImageUrl || existing.productImageUrl,
+            available: first.available && first.available >= 1 ? Math.floor(first.available) : 1,
+            orderDate: first.orderDate || existing.orderDate,
+            trackingId: clearOwnerTracking ? null : existing.trackingId,
+            bundleCount: 1,
+            bundledItemsJson: null,
+            linkedOrderNumbers: null,
+          },
+          select: VINE_EXPECTED_SELECT,
+        });
+
+        const createdRows = [];
+        for (const extra of rest) {
+          const extraOrderNo = extra.orderNumber?.trim() || generateManualOrderNumber();
+          const alreadyExists = await tx.vineExpected.findUnique({
+            where: { orderNumber: extraOrderNo },
+            select: { id: true },
+          });
+          if (alreadyExists) continue;
+          const row = await tx.vineExpected.create({
+            data: {
+              memberCode: null,
+              assignedToName: null,
+              assignedToType: null,
+              orderNumber: extraOrderNo,
+              productTitle: extra.productTitle,
+              productImageUrl: extra.productImageUrl || null,
+              category: existing.category || 'Other',
+              pricingMode: existing.pricingMode || 'REQUEST',
+              sellingPrice: existing.sellingPrice ?? null,
+              mrp: existing.mrp ?? null,
+              available: extra.available && extra.available >= 1 ? Math.floor(extra.available) : 1,
+              description: existing.description ?? null,
+              trackingId: null,
+              expectedDate: null,
+              orderDate: extra.orderDate || existing.orderDate,
+              bundleCount: 1,
+              bundledItemsJson: null,
+              linkedOrderNumbers: null,
+              manualEntry: true,
+              status: 'EXPECTED',
+            },
+            select: VINE_EXPECTED_SELECT,
+          });
+          createdRows.push(row);
+        }
+        return { ownerUpdated, createdRows };
+      });
+
+      res.json({
+        ok: true,
+        items: [result.ownerUpdated, ...result.createdRows].map(serializeExpected),
+      });
+    } catch (err) {
+      console.error('Vine expected unbundle error:', err);
+      res.status(500).json({ error: 'Failed to unbundle parcel.' });
     }
   },
 );

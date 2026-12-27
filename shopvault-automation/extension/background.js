@@ -14,7 +14,7 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.5.1';
+const PARSER_VERSION = '1.5.2';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
 const FETCH_TIMEOUT_MS = 25000;
 const PUSH_TIMEOUT_MS = 30000;
@@ -628,7 +628,16 @@ function extractItemsFromHtml(chunk, domain) {
   return items;
 }
 
-function extractTrackPackageLinks(html, domain) {
+function urlMatchesExpectedOrder(url, expectedOrderId) {
+  if (!expectedOrderId) return true;
+  const m = String(url || '').match(/[?&](?:orderId|orderID)=(\d{3}-\d{7}-\d{7})\b/i);
+  if (m && m[1] !== expectedOrderId) {
+    return false;
+  }
+  return true;
+}
+
+function extractTrackPackageLinks(html, domain, expectedOrderId = '') {
   const source = String(html || '')
     .replace(/\\\//g, '/')
     .replace(/\\u002F/gi, '/');
@@ -638,6 +647,7 @@ function extractTrackPackageLinks(html, domain) {
     const full = normalizeUrl(raw, domain);
     if (!full || seen.has(full)) return;
     if (/\/ap\/signin/i.test(full)) return;
+    if (!urlMatchesExpectedOrder(full, expectedOrderId)) return;
     seen.add(full);
     urls.push(full);
   };
@@ -787,7 +797,7 @@ function parseOrderList(html, domain) {
       const etaRaw = extractEtaFromHtml(chunk);
       const orderDate = extractOrderDate(chunk);
       const items = extractItemsFromHtml(chunk, domain);
-      const trackUrls = extractTrackPackageLinks(chunk, domain);
+      const trackUrls = extractTrackPackageLinks(chunk, domain, orderId);
       orders.push({ orderId, orderUrl, etaRaw, orderDate, items, trackUrls });
     } catch (err) {
       console.warn('parseOrderList card error:', err);
@@ -826,8 +836,39 @@ function trackingIdFormatRank(clean) {
   return 4;
 }
 
-function extractTrackingId(html) {
-  const source = stripStyleAndScript(html);
+function scopeHtmlForOrder(source, expectedOrderId) {
+  if (!expectedOrderId) return source;
+  if (!source.includes(expectedOrderId)) return '';
+  const allOrderIds = Array.from(
+    new Set(Array.from(stripTags(source).matchAll(/\b(\d{3}-\d{7}-\d{7})\b/g)).map((m) => m[1])),
+  );
+  if (allOrderIds.length <= 1) {
+    return source;
+  }
+  // If Amazon explicitly declares multiple orders in this single package containing expectedOrderId, keep full package card
+  const plain = stripTags(source);
+  const multiPkgMatch = plain.match(/(\d+)\s+orders?\s+in\s+this\s+package/i);
+  if (multiPkgMatch && parseInt(multiPkgMatch[1], 10) > 1 && allOrderIds.includes(expectedOrderId)) {
+    return source;
+  }
+  // Otherwise isolate strictly to the order card chunk that matches ONLY expectedOrderId
+  const chunks = splitOrderCardChunks(source).filter((ch) => ch.includes(expectedOrderId));
+  if (chunks.length > 0) {
+    const cleanChunk = chunks.find((ch) => {
+      const ids = Array.from(
+        new Set(Array.from(stripTags(ch).matchAll(/\b(\d{3}-\d{7}-\d{7})\b/g)).map((m) => m[1])),
+      );
+      return ids.length === 1 && ids[0] === expectedOrderId;
+    });
+    return cleanChunk || '';
+  }
+  return '';
+}
+
+function extractTrackingId(html, expectedOrderId = '') {
+  const rawSource = stripStyleAndScript(html);
+  const source = scopeHtmlForOrder(rawSource, expectedOrderId);
+  if (!source) return '';
   const text = stripTags(source);
   const candidates = [];
 
@@ -873,25 +914,31 @@ function extractTrackingId(html) {
     }
   }
 
-  // (c) Real Amazon India formats directly in visible text:
-  //     - TBA / AMZ / 1Z prefix formats
+  // (c) Real courier prefixes (TBA / AMZ / 1Z) inside this order's scoped container only
   for (const m of text.matchAll(
     /\b(TBA\d{8,}|AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}|1Z[A-Z0-9]{16})\b/gi,
   )) {
     pushCandidate(m[1], 3, false);
   }
-  //     - 10–18 digit numeric near delivery/tracking/AWB/carrier/"See all updates" context
-  for (const m of text.matchAll(/\b(\d{10,18})\b/g)) {
-    const val = m[1];
-    const start = Math.max(0, (m.index || 0) - 180);
-    const end = Math.min(text.length, (m.index || 0) + val.length + 140);
-    const ctx = text.slice(start, end);
-    if (
-      /(?:tracking|track\s+package|see\s+all\s+updates|waybill|awb|delivery\s+by\s+amazon|carrier|courier|shipped\s+with)/i.test(
-        ctx,
-      )
-    ) {
-      pushCandidate(val, 4, false);
+  // Never run a page-wide numeric fallback when expectedOrderId is missing or when multiple unrelated order IDs exist
+  const scopedOrderIds = Array.from(
+    new Set(Array.from(text.matchAll(/\b(\d{3}-\d{7}-\d{7})\b/g)).map((m) => m[1])),
+  );
+  const canScanScopedNumeric =
+    scopedOrderIds.length <= 1 && (!expectedOrderId || scopedOrderIds.includes(expectedOrderId));
+  if (canScanScopedNumeric) {
+    for (const m of text.matchAll(/\b(\d{10,18})\b/g)) {
+      const val = m[1];
+      const start = Math.max(0, (m.index || 0) - 180);
+      const end = Math.min(text.length, (m.index || 0) + val.length + 140);
+      const ctx = text.slice(start, end);
+      if (
+        /(?:tracking|track\s+package|see\s+all\s+updates|waybill|awb|delivery\s+by\s+amazon|carrier|courier|shipped\s+with)/i.test(
+          ctx,
+        )
+      ) {
+        pushCandidate(val, 4, false);
+      }
     }
   }
 
@@ -908,17 +955,21 @@ function extractTrackingId(html) {
   return candidates[0].id;
 }
 
-function extractOrdersInPackageInfo(html, domain) {
+function extractOrdersInPackageInfo(html, domain, expectedOrderId = '') {
   const source = String(html || '');
   const text = stripTags(source);
   const countMatch = text.match(/(\d+)\s+orders?\s+in\s+this\s+package/i);
-  const declaredCount = countMatch ? parseInt(countMatch[1], 10) : 1;
+  const rawDeclaredCount = countMatch ? parseInt(countMatch[1], 10) : 1;
 
   const orderIds = Array.from(
     new Set(
       Array.from(text.matchAll(/\b(\d{3}-\d{7}-\d{7})\b/g)).map((m) => m[1]),
     ),
   );
+  const matchesExpected = !expectedOrderId || orderIds.includes(expectedOrderId);
+  const explicitMultiPackage =
+    Number.isFinite(rawDeclaredCount) && rawDeclaredCount > 1 && matchesExpected && orderIds.length > 1;
+
   const items = extractItemsFromHtml(source, domain);
 
   // Collect distinct product image thumbnails shown inside the package card
@@ -937,8 +988,9 @@ function extractOrdersInPackageInfo(html, domain) {
   }
 
   return {
-    declaredCount: Number.isFinite(declaredCount) && declaredCount > 1 ? declaredCount : 1,
-    orderIds,
+    explicitMultiPackage,
+    declaredCount: explicitMultiPackage ? rawDeclaredCount : 1,
+    orderIds: explicitMultiPackage ? orderIds : matchesExpected && expectedOrderId ? [expectedOrderId] : [],
     items,
     packageImages,
   };
@@ -961,7 +1013,8 @@ function extractCarrier(html) {
 
 function parseOrderDetails(html, domain, fallbackOrder) {
   try {
-    const trackingId = extractTrackingId(html) || fallbackOrder.trackingId || '';
+    const trackingId =
+      extractTrackingId(html, fallbackOrder.orderId) || fallbackOrder.trackingId || '';
     const carrier = extractCarrier(html) || fallbackOrder.carrier || '';
     const pageEta = extractEtaFromHtml(html);
     const etaRaw =
@@ -974,9 +1027,11 @@ function parseOrderDetails(html, domain, fallbackOrder) {
     const trackUrls = Array.from(
       new Set([
         ...(fallbackOrder.trackUrls || []),
-        ...extractTrackPackageLinks(html, domain),
+        ...extractTrackPackageLinks(html, domain, fallbackOrder.orderId),
       ]),
-    ).slice(0, 5);
+    )
+      .filter((u) => urlMatchesExpectedOrder(u, fallbackOrder.orderId))
+      .slice(0, 5);
 
     let items = detailItems.length > 0 ? detailItems : fallbackOrder.items || [];
     if (items.length > 0 && !items.some((it) => !isBadAmazonImageUrl(it.imageUrl))) {
@@ -1266,6 +1321,10 @@ async function syncAll() {
         if (needTrackFetch && !alreadyComplete) {
           const seenTrackIds = new Set();
           for (const tUrl of enriched.trackUrls.slice(0, 5)) {
+            if (!urlMatchesExpectedOrder(tUrl, orderNumber)) {
+              console.warn(`[ShopVault Sync] skipping mismatched trackUrl for ${orderNumber}`);
+              continue;
+            }
             await sleep(randomDelayMs(1000, 2000));
             try {
               const trackRes = await fetchWithTimeout(tUrl, { credentials: 'include' }, FETCH_TIMEOUT_MS);
@@ -1273,10 +1332,10 @@ async function syncAll() {
               const trackHtml = await trackRes.text();
               if (isAmazonSignInPage(trackRes.url, trackHtml)) continue;
 
-              const tTracking = extractTrackingId(trackHtml);
+              const tTracking = extractTrackingId(trackHtml, orderNumber);
               const tCarrier = extractCarrier(trackHtml);
               const tEta = extractEtaFromHtml(trackHtml);
-              const pkgInfo = extractOrdersInPackageInfo(trackHtml, domain);
+              const pkgInfo = extractOrdersInPackageInfo(trackHtml, domain, orderNumber);
               const tItems = pkgInfo.items;
               const tImage =
                 pkgInfo.packageImages[0]?.url ||
@@ -1312,9 +1371,9 @@ async function syncAll() {
                 );
               }
 
-              // Build bundleItems when "N orders in this package" reports 2+ orders/items
+              // Build bundleItems ONLY when Amazon explicitly states "N orders in this package" containing orderNumber
               const bundleItems = [];
-              if (pkgInfo.declaredCount > 1 || pkgInfo.orderIds.length > 1) {
+              if (pkgInfo.explicitMultiPackage) {
                 const maxLen = Math.max(
                   pkgInfo.orderIds.length,
                   pkgInfo.items.length,
@@ -1346,6 +1405,9 @@ async function syncAll() {
                   etaRaw: etaRank(tEta) >= etaRank(enriched.etaRaw) ? tEta : enriched.etaRaw,
                   items: tItems.length > 0 ? tItems : enriched.items,
                   imageUrl: tImage,
+                  explicitMultiPackage: pkgInfo.explicitMultiPackage && bundleItems.length > 1,
+                  ordersInPackage: pkgInfo.explicitMultiPackage ? pkgInfo.declaredCount : 1,
+                  packageOrderNumbers: pkgInfo.explicitMultiPackage ? pkgInfo.orderIds : [],
                   bundleItems,
                 });
               }
@@ -1417,6 +1479,9 @@ async function syncAll() {
                 etaRaw: sh.etaRaw,
                 summary: buildProductSummary(sh.items),
                 imageFallback: sh.imageUrl || bestImageUrl,
+                explicitMultiPackage: Boolean(sh.explicitMultiPackage),
+                ordersInPackage: sh.ordersInPackage || 1,
+                packageOrderNumbers: sh.packageOrderNumbers || [],
                 bundleItems: sh.bundleItems || [],
               }))
             : [
@@ -1426,6 +1491,9 @@ async function syncAll() {
                   etaRaw: shipments[0]?.etaRaw || enriched.etaRaw,
                   summary: primarySummary,
                   imageFallback: shipments[0]?.imageUrl || bestImageUrl,
+                  explicitMultiPackage: Boolean(shipments[0]?.explicitMultiPackage),
+                  ordersInPackage: shipments[0]?.ordersInPackage || 1,
+                  packageOrderNumbers: shipments[0]?.packageOrderNumbers || [],
                   bundleItems: shipments[0]?.bundleItems || [],
                 },
               ];
@@ -1460,7 +1528,17 @@ async function syncAll() {
           if (bestOrderDate) {
             payload.orderDate = bestOrderDate;
           }
-          if (Array.isArray(pkg.bundleItems) && pkg.bundleItems.length > 1) {
+          if (
+            pkg.explicitMultiPackage &&
+            pkg.ordersInPackage > 1 &&
+            Array.isArray(pkg.packageOrderNumbers) &&
+            pkg.packageOrderNumbers.length > 1 &&
+            pkg.packageOrderNumbers.includes(orderNumber) &&
+            Array.isArray(pkg.bundleItems) &&
+            pkg.bundleItems.length > 1
+          ) {
+            payload.ordersInPackage = pkg.ordersInPackage;
+            payload.packageOrderNumbers = pkg.packageOrderNumbers;
             payload.bundleItems = pkg.bundleItems;
           }
           const etaLabel = sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate);
