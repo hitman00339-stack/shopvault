@@ -14,8 +14,8 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.4.0';
-const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 26); // 26 December 2026 inclusive
+const PARSER_VERSION = '1.4.1';
+const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 22); // 22 December 2026 inclusive
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 
@@ -1102,7 +1102,7 @@ async function syncAll() {
       for (const ord of pageOrders) {
         if (seenOrderIds.has(ord.orderId)) continue;
         seenOrderIds.add(ord.orderId);
-        // Hard cutoff: only orders placed on 26 December 2026 or later
+        // Hard cutoff: only orders placed on 22 December 2026 or later
         const afterCutoff = isOnOrAfterCutoffDate(ord.orderDate);
         if (afterCutoff === false) {
           hitPreCutoff = true;
@@ -1188,7 +1188,7 @@ async function syncAll() {
           }
         }
 
-        // Re-check hard 26 Dec cutoff after order-details fetched orderDate
+        // Re-check hard 22 Dec cutoff after order-details fetched orderDate
         if (isOnOrAfterCutoffDate(enriched.orderDate) === false) {
           continue;
         }

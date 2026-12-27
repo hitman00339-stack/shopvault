@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ShopVault Order Sync",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Reads your logged-in Amazon order history and syncs upcoming parcels into ShopVault's shared Vine Hub pool.",
   "permissions": [
     "storage",
