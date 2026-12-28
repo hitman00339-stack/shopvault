@@ -37,6 +37,7 @@ import {
   type TableColumn,
 } from '../../components/ui';
 import { matchesProductCategory } from '../../data/categories';
+import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
 import { useCategories } from '../../hooks/useCategories';
 import { dedupeById } from '../../hooks/useInfiniteScroll';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
@@ -359,15 +360,21 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             </span>
             <div className="flex items-center gap-2">
               <SourceBadge platform={product.sourcePlatform} />
-              <a
-                href={product.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
-              >
-                <span>Order link</span>
-                <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              </a>
+              {(() => {
+                const orderUrl = buildDealProductOrderUrl(product);
+                if (!orderUrl) return null;
+                return (
+                  <a
+                    href={orderUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+                  >
+                    <span>Order link</span>
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -768,15 +775,21 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                               <div className="flex-1 min-w-0 flex flex-col gap-1">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <SourceBadge platform={product.sourcePlatform} />
-                                  <a
-                                    href={product.sourceUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
-                                  >
-                                    <span>Order link</span>
-                                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                                  </a>
+                                  {(() => {
+                                    const orderUrl = buildDealProductOrderUrl(product);
+                                    if (!orderUrl) return null;
+                                    return (
+                                      <a
+                                        href={orderUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+                                      >
+                                        <span>Order link</span>
+                                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                      </a>
+                                    );
+                                  })()}
                                 </div>
                                 <h3 className="sv-body font-semibold text-ink m-0">
                                   {product.name}

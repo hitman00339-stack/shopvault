@@ -7,7 +7,7 @@ import {
   type FormEvent,
 } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Check, ImagePlus, Minus, Plus } from 'lucide-react';
+import { ArrowLeft, Check, Copy, ImagePlus, Minus, Plus } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { ProductCard } from '../../components/shop/ProductCard';
 import { FixedProductCard } from '../../components/shop/FixedProductCard';
@@ -15,6 +15,7 @@ import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { useCategories } from '../../hooks/useCategories';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { inspectDealProductOrderUrl } from '../../lib/dealProductUrl';
 import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   DEFAULT_PRODUCT_IMAGE,
@@ -103,6 +104,7 @@ export function ProductFormPage() {
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('danger');
   const [toastDurationMs, setToastDurationMs] = useState(4000);
   const [dragOver, setDragOver] = useState(false);
+  const [copiedOrderUrl, setCopiedOrderUrl] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -990,6 +992,66 @@ export function ProductFormPage() {
                   error={urlError}
                   required
                 />
+
+                {sourceUrl.trim().length > 0 && (() => {
+                  const selectedBrandName =
+                    brands.find((b) => b.id === brandId)?.name ?? null;
+                  const preview = inspectDealProductOrderUrl({
+                    sourceUrl,
+                    name,
+                    brand: selectedBrandName,
+                  });
+                  if (!preview.url) return null;
+                  return (
+                    <div
+                      className="p-3 rounded-[var(--r-sm)] border border-line bg-surface flex flex-col gap-2 min-w-0"
+                      aria-live="polite"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <span className="sv-micro font-semibold text-ink-secondary">
+                          {preview.asin
+                            ? `Detected ASIN: ${preview.asin}`
+                            : 'No ASIN — using product title search'}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-label="Copy generated customer order URL"
+                          leftIcon={
+                            copiedOrderUrl ? (
+                              <Check className="w-4 h-4 text-accent" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-4 h-4" aria-hidden="true" />
+                            )
+                          }
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(preview.url);
+                              setCopiedOrderUrl(true);
+                              window.setTimeout(() => setCopiedOrderUrl(false), 1800);
+                            } catch {
+                              // Ignore clipboard permission errors
+                            }
+                          }}
+                        >
+                          {copiedOrderUrl ? 'Copied' : 'Copy'}
+                        </Button>
+                      </div>
+                      <p className="sv-micro text-ink-secondary m-0 break-all">
+                        Customer order link will open:{' '}
+                        <a
+                          href={preview.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-accent font-medium underline"
+                        >
+                          {preview.url}
+                        </a>
+                      </p>
+                    </div>
+                  );
+                })()}
               </>
             )}
 

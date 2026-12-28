@@ -93,11 +93,11 @@ export function SharedSpecialCatalogPage() {
 
   const catalog = catalogPages?.pages[0]
     ? {
-        ...catalogPages.pages[0],
-        products: dedupeById(
-          catalogPages.pages.flatMap((page) => page.products),
-        ),
-      }
+      ...catalogPages.pages[0],
+      products: dedupeById(
+        catalogPages.pages.flatMap((page) => page.products),
+      ),
+    }
     : undefined;
 
   const { data: myRequests = [] } = useQuery({
@@ -160,8 +160,7 @@ export function SharedSpecialCatalogPage() {
               name: item.name,
               imageUrl: item.imageUrl,
               sourcePlatform: item.sourcePlatform,
-              sourceUrl:
-                existingReq.product?.sourceUrl || 'https://www.amazon.in/',
+              sourceUrl: existingReq.product?.sourceUrl || '',
               available: item.available,
               actualPrice: existingReq.quotedMrp ?? 0,
               offerPrice: existingReq.quotedOfferPrice ?? 0,
@@ -334,9 +333,7 @@ export function SharedSpecialCatalogPage() {
                               name: item.name,
                               imageUrl: item.imageUrl,
                               sourcePlatform: item.sourcePlatform,
-                              sourceUrl:
-                                quote.product?.sourceUrl ||
-                                `https://www.amazon.in/`,
+                              sourceUrl: quote.product?.sourceUrl || '',
                               available: item.available,
                               actualPrice: quote.quotedMrp ?? 0,
                               offerPrice: quote.quotedOfferPrice ?? 0,

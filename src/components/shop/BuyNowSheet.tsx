@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { compressUploadImage } from '../../lib/imageCompression';
+import { inspectDealProductOrderUrl } from '../../lib/dealProductUrl';
 import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   Check,
@@ -922,15 +923,21 @@ export function BuyNowSheet({
                                 ),
                           )}
                     </span>
-                    <a
-                      href={activeProduct.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
-                    >
-                      <span>Order link</span>
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    </a>
+                    {(() => {
+                      const linkInfo = inspectDealProductOrderUrl(activeProduct);
+                      if (!linkInfo.url) return null;
+                      return (
+                        <a
+                          href={linkInfo.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 sv-micro text-accent no-underline"
+                        >
+                          <span>Order link</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                      );
+                    })()}
                     {isMediator && (
                       <Chip tone="success">
                         Your Commission:{' '}
@@ -954,23 +961,33 @@ export function BuyNowSheet({
             </div>
 
             {/* Prominent Platform Order Page Link */}
-            <a
-              href={activeProduct.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="sv-btn sv-btn--secondary sv-btn--lg sv-btn--full no-underline"
-            >
-              <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>
-                Open{' '}
-                {activeProduct.sourcePlatform === 'flipkart'
-                  ? 'Flipkart'
-                  : activeProduct.sourcePlatform === 'amazon'
-                    ? 'Amazon'
-                    : 'Store'}{' '}
-                Order Page ↗
-              </span>
-            </a>
+            {(() => {
+              const linkInfo = inspectDealProductOrderUrl(activeProduct);
+              if (!linkInfo.url) return null;
+              const isAmazonSearch =
+                linkInfo.mode === 'asin-search' || linkInfo.mode === 'title-search';
+              return (
+                <a
+                  href={linkInfo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="sv-btn sv-btn--secondary sv-btn--lg sv-btn--full no-underline"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {isAmazonSearch
+                      ? 'Open Amazon Search ↗'
+                      : `Open ${
+                          activeProduct.sourcePlatform === 'flipkart'
+                            ? 'Flipkart'
+                            : activeProduct.sourcePlatform === 'amazon'
+                              ? 'Amazon'
+                              : 'Store'
+                        } Order Page ↗`}
+                  </span>
+                </a>
+              );
+            })()}
 
             {/* Review / Rating Instructions Callout */}
             {(hydratedInstructions || activeProduct.reviewInstructions) && (

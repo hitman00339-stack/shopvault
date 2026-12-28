@@ -5,6 +5,7 @@ import { Button, Card, Chip } from '../ui';
 import { DualImageCrossfade, TiltCard } from '../motion';
 import { SourceBadge } from './SourceBadge';
 import { formatINR } from '../../lib/api';
+import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
 import type { Product } from '../../data/products';
 
 function formatRemainingDuration(remainingMs: number): string {
@@ -264,15 +265,21 @@ export function ProductCard({
               </motion.button>
             )}
 
-            <a
-              href={product.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="sv-card-ext-link hidden sm:inline-flex"
-            >
-              <span>View product</span>
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-            </a>
+            {(() => {
+              const orderUrl = buildDealProductOrderUrl(product);
+              if (!orderUrl) return null;
+              return (
+                <a
+                  href={orderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="sv-card-ext-link hidden sm:inline-flex"
+                >
+                  <span>View product</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+              );
+            })()}
           </div>
         </div>
       </Card>
