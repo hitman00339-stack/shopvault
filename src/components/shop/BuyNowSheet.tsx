@@ -964,8 +964,18 @@ export function BuyNowSheet({
             {(() => {
               const linkInfo = inspectDealProductOrderUrl(activeProduct);
               if (!linkInfo.url) return null;
-              const isAmazonSearch =
-                linkInfo.mode === 'asin-search' || linkInfo.mode === 'title-search';
+              const ctaText =
+                linkInfo.mode === 'dp-link'
+                  ? 'Open Amazon Product ↗'
+                  : linkInfo.mode === 'exact-search'
+                    ? 'Search exact product on Amazon ↗'
+                    : `Open ${
+                        activeProduct.sourcePlatform === 'flipkart'
+                          ? 'Flipkart'
+                          : activeProduct.sourcePlatform === 'amazon'
+                            ? 'Amazon'
+                            : 'Store'
+                      } Order Page ↗`;
               return (
                 <a
                   href={linkInfo.url}
@@ -974,17 +984,7 @@ export function BuyNowSheet({
                   className="sv-btn sv-btn--secondary sv-btn--lg sv-btn--full no-underline"
                 >
                   <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>
-                    {isAmazonSearch
-                      ? 'Open Amazon Search ↗'
-                      : `Open ${
-                          activeProduct.sourcePlatform === 'flipkart'
-                            ? 'Flipkart'
-                            : activeProduct.sourcePlatform === 'amazon'
-                              ? 'Amazon'
-                              : 'Store'
-                        } Order Page ↗`}
-                  </span>
+                  <span>{ctaText}</span>
                 </a>
               );
             })()}

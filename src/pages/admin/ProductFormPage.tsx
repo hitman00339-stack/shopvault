@@ -15,7 +15,11 @@ import { RequestPriceCard } from '../../components/shop/RequestPriceCard';
 import { Button, Card, Chip, Input, Toast } from '../../components/ui';
 import { useCategories } from '../../hooks/useCategories';
 import { compressUploadImage } from '../../lib/imageCompression';
-import { inspectDealProductOrderUrl } from '../../lib/dealProductUrl';
+import {
+  extractAmazonAsin,
+  inspectDealProductOrderUrl,
+  normalizeAmazonAsin,
+} from '../../lib/dealProductUrl';
 import { isAllowedImageMime, useImagePaste } from '../../hooks/useImagePaste';
 import {
   DEFAULT_PRODUCT_IMAGE,
@@ -33,6 +37,7 @@ import {
   createProduct,
   fetchBrands,
   fetchProductById,
+  resolveAmazonLink,
   updateProduct,
   uploadProductImage,
 } from '../../lib/api';
@@ -80,6 +85,9 @@ export function ProductFormPage() {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [platform, setPlatform] = useState<SourcePlatform>('amazon');
   const [sourceUrl, setSourceUrl] = useState('');
+  const [amazonAsin, setAmazonAsin] = useState('');
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
   const [brandId, setBrandId] = useState('');
   const [pricingMode, setPricingMode] = useState<PricingMode>('FIXED');
   const [catalogType, setCatalogType] = useState<CatalogType>(initialCatalogType);
@@ -120,6 +128,7 @@ export function ProductFormPage() {
         setImageUrl(found.imageUrl);
         setPlatform(found.sourcePlatform || 'amazon');
         setSourceUrl(found.sourceUrl ?? '');
+        setAmazonAsin(found.amazonAsin ?? '');
         setBrandId(found.brandId ?? '');
         const resolvedCatalogType: CatalogType =
           found.catalogType === 'FIXED' ? 'FIXED' : 'NORMAL';
@@ -430,6 +439,7 @@ export function ProductFormPage() {
           description: description.trim(),
           sourcePlatform: '' as const,
           sourceUrl: '',
+          amazonAsin: null,
           available,
           pricingMode: (isFixedRequestMode ? 'REQUEST' : 'FIXED') as PricingMode,
           catalogType: 'FIXED' as const,
@@ -460,6 +470,7 @@ export function ProductFormPage() {
           imageUrl: imageUrl || DEFAULT_PRODUCT_IMAGE,
           sourcePlatform: platform,
           sourceUrl: sourceUrl.trim(),
+          amazonAsin: normalizeAmazonAsin(amazonAsin),
           available,
           pricingMode,
           catalogType: 'NORMAL' as const,
@@ -532,6 +543,7 @@ export function ProductFormPage() {
     description: description.trim(),
     sourcePlatform: isFixedCatalog ? '' : platform,
     sourceUrl: isFixedCatalog ? '' : sourceUrl.trim() || 'https://www.amazon.in/',
+    amazonAsin: isFixedCatalog ? null : normalizeAmazonAsin(amazonAsin),
     available,
     actualPrice: isFixedCatalog
       ? Number.isFinite(mrpNum) && mrpNum > 0
@@ -979,79 +991,190 @@ export function ProductFormPage() {
                 </div>
 
                 {/* Source URL */}
-                <Input
-                  size="lg"
-                  label="Source product & order URL"
-                  value={sourceUrl}
-                  onChange={(e) => setSourceUrl(e.target.value)}
-                  placeholder={
-                    platform === 'amazon'
-                      ? 'https://www.amazon.in/dp/...'
-                      : 'https://www.flipkart.com/...'
-                  }
-                  error={urlError}
-                  required
-                />
-
-                {sourceUrl.trim().length > 0 && (() => {
-                  const selectedBrandName =
-                    brands.find((b) => b.id === brandId)?.name ?? null;
-                  const preview = inspectDealProductOrderUrl({
-                    sourceUrl,
-                    name,
-                    brand: selectedBrandName,
-                  });
-                  if (!preview.url) return null;
-                  return (
-                    <div
-                      className="p-3 rounded-[var(--r-sm)] border border-line bg-surface flex flex-col gap-2 min-w-0"
-                      aria-live="polite"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                        <span className="sv-micro font-semibold text-ink-secondary">
-                          {preview.asin
-                            ? `Detected ASIN: ${preview.asin}`
-                            : 'No ASIN — using product title search'}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          aria-label="Copy generated customer order URL"
-                          leftIcon={
-                            copiedOrderUrl ? (
-                              <Check className="w-4 h-4 text-accent" aria-hidden="true" />
-                            ) : (
-                              <Copy className="w-4 h-4" aria-hidden="true" />
-                            )
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                    <div className="flex-1 min-w-0">
+                      <Input
+                        size="lg"
+                        label="Source product & order URL"
+                        value={sourceUrl}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setSourceUrl(next);
+                          setResolveError(null);
+                          const direct = extractAmazonAsin(next);
+                          if (direct) {
+                            setAmazonAsin(direct.asin);
+                          } else if (next.trim() !== sourceUrl.trim()) {
+                            setAmazonAsin('');
                           }
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(preview.url);
-                              setCopiedOrderUrl(true);
-                              window.setTimeout(() => setCopiedOrderUrl(false), 1800);
-                            } catch {
-                              // Ignore clipboard permission errors
-                            }
-                          }}
-                        >
-                          {copiedOrderUrl ? 'Copied' : 'Copy'}
-                        </Button>
-                      </div>
-                      <p className="sv-micro text-ink-secondary m-0 break-all">
-                        Customer order link will open:{' '}
-                        <a
-                          href={preview.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-accent font-medium underline"
-                        >
-                          {preview.url}
-                        </a>
-                      </p>
+                        }}
+                        onBlur={() => {
+                          const trimmed = sourceUrl.trim();
+                          if (
+                            !trimmed ||
+                            platform !== 'amazon' ||
+                            extractAmazonAsin(trimmed) ||
+                            normalizeAmazonAsin(amazonAsin) ||
+                            resolvingLink
+                          ) {
+                            return;
+                          }
+                          if (!/amzn\.(?:in|to)|amazon\./i.test(trimmed)) return;
+                          setResolvingLink(true);
+                          setResolveError(null);
+                          void resolveAmazonLink(trimmed)
+                            .then((res) => {
+                              setAmazonAsin(res.asin);
+                              setResolveError(null);
+                            })
+                            .catch((err) => {
+                              setResolveError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Could not resolve short link — paste full Amazon /dp/ link or enter ASIN',
+                              );
+                            })
+                            .finally(() => setResolvingLink(false));
+                        }}
+                        placeholder={
+                          platform === 'amazon'
+                            ? 'https://www.amazon.in/dp/...'
+                            : 'https://www.flipkart.com/...'
+                        }
+                        error={urlError}
+                        required
+                      />
                     </div>
-                  );
-                })()}
+                    {platform === 'amazon' && sourceUrl.trim().length > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="lg"
+                        loading={resolvingLink}
+                        onClick={() => {
+                          const trimmed = sourceUrl.trim();
+                          if (!trimmed) return;
+                          const direct = extractAmazonAsin(trimmed);
+                          if (direct) {
+                            setAmazonAsin(direct.asin);
+                            setResolveError(null);
+                            return;
+                          }
+                          setResolvingLink(true);
+                          setResolveError(null);
+                          void resolveAmazonLink(trimmed)
+                            .then((res) => {
+                              setAmazonAsin(res.asin);
+                              setResolveError(null);
+                            })
+                            .catch((err) => {
+                              setResolveError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Could not resolve short link — paste full Amazon /dp/ link or enter ASIN',
+                              );
+                            })
+                            .finally(() => setResolvingLink(false));
+                        }}
+                        className="shrink-0"
+                      >
+                        Resolve Link
+                      </Button>
+                    )}
+                  </div>
+
+                  {sourceUrl.trim().length > 0 && (() => {
+                    const selectedBrandName =
+                      brands.find((b) => b.id === brandId)?.name ?? null;
+                    const normalizedAsin = normalizeAmazonAsin(amazonAsin);
+                    const preview = inspectDealProductOrderUrl({
+                      sourceUrl,
+                      amazonAsin: normalizedAsin,
+                      name,
+                      brand: selectedBrandName,
+                    });
+                    if (!preview.url && !resolvingLink) return null;
+                    return (
+                      <div
+                        className="p-3 rounded-[var(--r-sm)] border border-line bg-surface flex flex-col gap-2 min-w-0"
+                        aria-live="polite"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                          <span className="sv-micro font-semibold text-ink-secondary">
+                            {resolvingLink
+                              ? 'Resolving link...'
+                              : preview.asin
+                                ? `Detected ASIN: ${preview.asin}`
+                                : 'No ASIN — using exact quoted title search'}
+                          </span>
+                          {!resolvingLink && preview.url && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              aria-label="Copy generated customer order URL"
+                              leftIcon={
+                                copiedOrderUrl ? (
+                                  <Check className="w-4 h-4 text-accent" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="w-4 h-4" aria-hidden="true" />
+                                )
+                              }
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(preview.url);
+                                  setCopiedOrderUrl(true);
+                                  window.setTimeout(() => setCopiedOrderUrl(false), 1800);
+                                } catch {
+                                  // Ignore clipboard permission errors
+                                }
+                              }}
+                            >
+                              {copiedOrderUrl ? 'Copied' : 'Copy'}
+                            </Button>
+                          )}
+                        </div>
+                        {resolveError && (
+                          <p className="sv-micro text-danger m-0" role="alert">
+                            {resolveError}
+                          </p>
+                        )}
+                        {!resolvingLink && preview.url && (
+                          <p className="sv-micro text-ink-secondary m-0 break-all">
+                            Customer order link will open:{' '}
+                            <a
+                              href={preview.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-accent font-medium underline"
+                            >
+                              {preview.url}
+                            </a>
+                          </p>
+                        )}
+                        {platform === 'amazon' && (resolveError || !preview.asin) && (
+                          <div className="flex flex-col gap-1">
+                            <Input
+                              size="md"
+                              label="Amazon ASIN (optional, 10 chars)"
+                              value={amazonAsin}
+                              onChange={(e) =>
+                                setAmazonAsin(
+                                  e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10),
+                                )
+                              }
+                              placeholder="e.g. B09XS7JWHH"
+                            />
+                            <p className="sv-micro text-ink-secondary m-0">
+                              Saves exact https://www.amazon.in/dp/&lt;ASIN&gt; link for customers.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
               </>
             )}
 

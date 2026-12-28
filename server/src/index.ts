@@ -23,6 +23,7 @@ import {
 import directOrdersRouter from './routes/directOrders';
 import categoriesRouter, { ensureDefaultCategories } from './routes/categories';
 import vineHubRouter from './routes/vineHub';
+import utilsRouter from './routes/utils';
 import { ensureAdminExists } from './seed';
 import { startReminderScheduler } from './jobs/reminders';
 
@@ -81,6 +82,7 @@ app.use('/api/requests', requestsRouter);
 app.use('/api/direct-orders', directOrdersRouter);
 app.use('/api/categories', categoriesRouter);
 app.use('/api/vine-hub', vineHubRouter);
+app.use('/api/utils', utilsRouter);
 app.use('/api/fixed-catalog', fixedCatalogRouter);
 app.use('/api/admin', fixedCatalogAdminRouter);
 app.use('/api/admin', adminRouter);

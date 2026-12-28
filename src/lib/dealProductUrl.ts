@@ -11,11 +11,12 @@ export interface DealProductOrderUrlInfo {
   url: string;
   asin: string | null;
   domain: AmazonSearchDomain | null;
-  mode: 'none' | 'asin-search' | 'title-search' | 'original';
+  mode: 'none' | 'dp-link' | 'exact-search' | 'original';
 }
 
 export interface DealProductUrlInput {
   sourceUrl?: string | null;
+  amazonAsin?: string | null;
   name?: string | null;
   brand?: string | { name?: string | null } | null;
 }
@@ -44,9 +45,26 @@ function isAmazonHost(hostname: string): boolean {
   );
 }
 
+function getMarketplaceFromUrl(rawUrl: string): AmazonSearchDomain {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'amazon.com' || host.endsWith('.amazon.com')
+      ? 'amazon.com'
+      : 'amazon.in';
+  } catch {
+    return 'amazon.in';
+  }
+}
+
+export function normalizeAmazonAsin(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase();
+  return /^[A-Z0-9]{10}$/.test(cleaned) ? cleaned : null;
+}
+
 /**
  * Extracts a 10-character Amazon ASIN strictly from known Amazon hosts and paths.
- * Short links (amzn.to / amzn.in) without an embedded ASIN return null.
+ * Short links (e.g. https://amzn.in/d/04AF8BYm with 8-char slugs) return null.
  */
 export function extractAmazonAsin(
   rawUrl: string | null | undefined,
@@ -64,18 +82,13 @@ export function extractAmazonAsin(
   const host = parsed.hostname.toLowerCase();
   if (!isAmazonHost(host)) return null;
 
-  // Match strictly on pathname + search (ignore tracking hashes/params unrelated to ASIN)
   const pathAndSearch = `${parsed.pathname}${parsed.search}`;
   for (const re of ASIN_PATTERNS) {
     const match = pathAndSearch.match(re);
     if (match?.[1]) {
-      const domain: AmazonSearchDomain =
-        host === 'amazon.com' || host.endsWith('.amazon.com')
-          ? 'amazon.com'
-          : 'amazon.in';
       return {
         asin: match[1].toUpperCase(),
-        domain,
+        domain: getMarketplaceFromUrl(safe),
       };
     }
   }
@@ -84,8 +97,8 @@ export function extractAmazonAsin(
 }
 
 /**
- * Builds a clean, specific Amazon search query from product title (and optional brand
- * when not already present in the title), preserving model/variant/pack-size qualifiers.
+ * Builds a clean exact product title query (stripping HTML tags, stray quotes,
+ * newlines, and control symbols while preserving model/variant/pack qualifiers).
  */
 export function buildAmazonSearchQuery(
   name: string | null | undefined,
@@ -94,9 +107,9 @@ export function buildAmazonSearchQuery(
   const cleanText = (input: string | null | undefined): string =>
     String(input ?? '')
       .replace(/<[^>]+>/g, ' ')
+      .replace(/["“”]+/g, ' ')
       .replace(/[\r\n\t]+/g, ' ')
-      // Keep word chars, digits, spaces, and common model/variant punctuation; drop emojis/weird symbols
-      .replace(/[^\w\s&()+.,/'":%-]+/g, ' ')
+      .replace(/[^\w\s&()+.,/'`:%-]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -119,10 +132,10 @@ export function buildAmazonSearchQuery(
 }
 
 /**
- * Resolves the customer-facing order link for a Deal Product with metadata for Admin preview:
- * - No admin-added sourceUrl -> { url: '', mode: 'none' } (leave untouched)
- * - Amazon URL with ASIN -> https://www.<amazon.in|amazon.com>/s?k=<ASIN>
- * - Amazon short/no-ASIN URL OR non-Amazon URL -> https://www.amazon.in/s?k=<encoded title>
+ * Resolves the customer-facing order link for a Deal Product:
+ * - No admin-added sourceUrl -> { url: '', mode: 'none' } (no link/button)
+ * - Known ASIN (product.amazonAsin or extracted from sourceUrl) -> clean https://www.<amazon.in|amazon.com>/dp/<ASIN>
+ * - Non-Amazon or unresolved short/no-ASIN link -> quoted exact-phrase search https://www.amazon.in/s?k=%22<title>%22
  * - Fallback if both ASIN and title are missing -> sanitized original sourceUrl
  */
 export function inspectDealProductOrderUrl(
@@ -134,13 +147,24 @@ export function inspectDealProductOrderUrl(
     return { url: '', asin: null, domain: null, mode: 'none' };
   }
 
+  const storedAsin = normalizeAmazonAsin(product?.amazonAsin);
+  if (storedAsin) {
+    const domain = getMarketplaceFromUrl(rawSource);
+    return {
+      url: `https://www.${domain}/dp/${storedAsin}`,
+      asin: storedAsin,
+      domain,
+      mode: 'dp-link',
+    };
+  }
+
   const asinHit = extractAmazonAsin(rawSource);
   if (asinHit) {
     return {
-      url: `https://www.${asinHit.domain}/s?k=${encodeURIComponent(asinHit.asin)}`,
+      url: `https://www.${asinHit.domain}/dp/${asinHit.asin}`,
       asin: asinHit.asin,
       domain: asinHit.domain,
-      mode: 'asin-search',
+      mode: 'dp-link',
     };
   }
 
@@ -151,10 +175,10 @@ export function inspectDealProductOrderUrl(
   const query = buildAmazonSearchQuery(product?.name, brandName);
   if (query) {
     return {
-      url: `https://www.amazon.in/s?k=${encodeURIComponent(query)}`,
+      url: `https://www.amazon.in/s?k=%22${encodeURIComponent(query)}%22`,
       asin: null,
       domain: 'amazon.in',
-      mode: 'title-search',
+      mode: 'exact-search',
     };
   }
 

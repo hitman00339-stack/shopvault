@@ -92,6 +92,7 @@ export interface Product {
   description?: string;
   sourcePlatform: SourcePlatform | '';
   sourceUrl: string;
+  amazonAsin?: string | null;
   available: number;
   actualPrice: number;
   offerPrice: number;

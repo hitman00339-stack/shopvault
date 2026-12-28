@@ -54,6 +54,7 @@ model Product {
   description        String?
   sourcePlatform     String   @default("")
   sourceUrl          String   @default("")
+  amazonAsin         String?
   available          Int      @default(0)
   actualPrice        Float    @default(0)
   offerPrice         Float    @default(0)

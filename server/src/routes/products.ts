@@ -15,6 +15,12 @@ import {
   uploadImageToSupabase,
 } from '../utils/supabaseStorage';
 import {
+  extractAmazonAsinFromUrl,
+  isAllowedAmazonHost,
+  normalizeAmazonAsin,
+  resolveAmazonShortLink,
+} from '../utils/amazonLinkResolver';
+import {
   serializePriceRequestForCaller,
   type PriceRequestRecord,
 } from './requests';
@@ -68,6 +74,7 @@ const PUBLIC_LIST_PRODUCT_SELECT = {
   description: true,
   sourcePlatform: true,
   sourceUrl: true,
+  amazonAsin: true,
   available: true,
   actualPrice: true,
   offerPrice: true,
@@ -119,6 +126,7 @@ type SerializableProduct = {
   description?: string | null;
   sourcePlatform: string;
   sourceUrl: string;
+  amazonAsin?: string | null;
   available: number;
   actualPrice: number;
   offerPrice: number;
@@ -169,6 +177,7 @@ function serializeProduct(
     description: p.description ?? '',
     sourcePlatform: isFixedCatalog ? '' : p.sourcePlatform,
     sourceUrl: isFixedCatalog ? '' : p.sourceUrl,
+    amazonAsin: isFixedCatalog ? null : p.amazonAsin ?? null,
     available: p.available,
     pricingMode,
     catalogType,
@@ -685,6 +694,7 @@ router.post(
         description?: string;
         sourcePlatform?: string;
         sourceUrl?: string;
+        amazonAsin?: string | null;
         available?: number;
         actualPrice?: number;
         offerPrice?: number;
@@ -713,6 +723,28 @@ router.post(
           : 'NORMAL';
       const isFixedCatalog = catalogType === 'FIXED';
       const sourceUrl = isFixedCatalog ? '' : (body.sourceUrl ?? '').trim();
+      let amazonAsin = isFixedCatalog
+        ? null
+        : normalizeAmazonAsin(body.amazonAsin);
+      if (!isFixedCatalog && sourceUrl && !amazonAsin) {
+        const direct = extractAmazonAsinFromUrl(sourceUrl);
+        if (direct) {
+          amazonAsin = direct.asin;
+        } else {
+          try {
+            const parsed = new URL(sourceUrl);
+            if (isAllowedAmazonHost(parsed.hostname)) {
+              const resolved = await resolveAmazonShortLink(sourceUrl);
+              amazonAsin = resolved.asin;
+            }
+          } catch (resolveErr) {
+            console.warn(
+              'Auto-resolve Amazon ASIN on product create skipped:',
+              resolveErr instanceof Error ? resolveErr.message : resolveErr,
+            );
+          }
+        }
+      }
       const rawBrandId = (body.brandId ?? '').trim();
       const pricingMode =
         String(body.pricingMode ?? 'FIXED').trim().toUpperCase() === 'REQUEST'
@@ -829,6 +861,7 @@ router.post(
               ? 'flipkart'
               : 'amazon',
           sourceUrl,
+          amazonAsin,
           available,
           actualPrice,
           offerPrice,
@@ -876,6 +909,7 @@ router.put(
         description?: string;
         sourcePlatform?: string;
         sourceUrl?: string;
+        amazonAsin?: string | null;
         available?: number;
         actualPrice?: number;
         offerPrice?: number;
@@ -903,6 +937,8 @@ router.put(
           catalogType: true,
           pricingMode: true,
           reviewInstructions: true,
+          sourceUrl: true,
+          amazonAsin: true,
         },
       });
       if (!existingProd) {
@@ -967,6 +1003,51 @@ router.put(
         Boolean(trimmedImageUrl) &&
         trimmedImageUrl!.includes(`/api/products/${id}/image`);
 
+      const nextSourceUrl = isFixedCatalog
+        ? ''
+        : body.sourceUrl !== undefined
+          ? body.sourceUrl.trim()
+          : existingProd.sourceUrl;
+      const sourceUrlChanged =
+        body.sourceUrl !== undefined &&
+        nextSourceUrl !== (existingProd.sourceUrl ?? '').trim();
+      let nextAmazonAsin: string | null | undefined = isFixedCatalog
+        ? null
+        : body.amazonAsin !== undefined
+          ? normalizeAmazonAsin(body.amazonAsin)
+          : undefined;
+      if (
+        !isFixedCatalog &&
+        nextSourceUrl &&
+        ((nextAmazonAsin === undefined && (sourceUrlChanged || !existingProd.amazonAsin)) ||
+          nextAmazonAsin === null)
+      ) {
+        const shouldAutoResolve =
+          body.amazonAsin === undefined || !String(body.amazonAsin ?? '').trim();
+        if (shouldAutoResolve) {
+          const direct = extractAmazonAsinFromUrl(nextSourceUrl);
+          if (direct) {
+            nextAmazonAsin = direct.asin;
+          } else {
+            try {
+              const parsed = new URL(nextSourceUrl);
+              if (isAllowedAmazonHost(parsed.hostname)) {
+                const resolved = await resolveAmazonShortLink(nextSourceUrl);
+                nextAmazonAsin = resolved.asin;
+              } else if (sourceUrlChanged) {
+                nextAmazonAsin = null;
+              }
+            } catch (resolveErr) {
+              console.warn(
+                'Auto-resolve Amazon ASIN on product update skipped:',
+                resolveErr instanceof Error ? resolveErr.message : resolveErr,
+              );
+              if (sourceUrlChanged) nextAmazonAsin = null;
+            }
+          }
+        }
+      }
+
       const updated = await prisma.product.update({
         where: { id },
         data: {
@@ -979,6 +1060,7 @@ router.put(
             : {}),
           sourcePlatform: isFixedCatalog ? '' : body.sourcePlatform,
           sourceUrl: isFixedCatalog ? '' : body.sourceUrl?.trim(),
+          ...(nextAmazonAsin !== undefined ? { amazonAsin: nextAmazonAsin } : {}),
           available,
           pricingMode: nextPricingMode,
           catalogType: nextCatalogType,

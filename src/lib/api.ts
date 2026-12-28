@@ -1257,6 +1257,22 @@ export async function fetchProductCheckoutFee(
   }
 }
 
+export interface ResolveAmazonLinkResponse {
+  resolvedUrl: string;
+  asin: string;
+  marketplace: 'amazon.in' | 'amazon.com';
+  canonicalProductUrl: string;
+}
+
+export async function resolveAmazonLink(
+  url: string,
+): Promise<ResolveAmazonLinkResponse> {
+  return apiClient<ResolveAmazonLinkResponse>('/api/utils/resolve-amazon-link', {
+    method: 'POST',
+    body: JSON.stringify({ url: url.trim() }),
+  });
+}
+
 export async function createProduct(
   product: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'brandId'> & {
     brandId?: string | null;

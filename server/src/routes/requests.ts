@@ -32,6 +32,7 @@ export interface PriceRequestRecord {
     available?: number | null;
     sourcePlatform?: string | null;
     sourceUrl?: string | null;
+    amazonAsin?: string | null;
     dealType?: string | null;
     dealCategory?: string | null;
     dealModel?: string | null;
@@ -71,6 +72,7 @@ export interface SerializedPriceRequest {
     available: number;
     sourcePlatform: string;
     sourceUrl: string;
+    amazonAsin: string | null;
     dealType: string;
     dealCategory: string;
     brandId?: string;
@@ -113,6 +115,7 @@ export function serializePriceRequestForCaller(
         available: reqRecord.product.available ?? 0,
         sourcePlatform: reqRecord.product.sourcePlatform ?? 'amazon',
         sourceUrl: reqRecord.product.sourceUrl ?? '',
+        amazonAsin: reqRecord.product.amazonAsin ?? null,
         dealType: reqRecord.product.dealType ?? 'review',
         dealCategory: reqRecord.product.dealCategory ?? 'STANDARD',
         ...(isAdmin && reqRecord.product.brand
@@ -206,6 +209,7 @@ requestsRouter.post(
           available: true,
           sourcePlatform: true,
           sourceUrl: true,
+          amazonAsin: true,
           dealType: true,
           dealCategory: true,
           updatedAt: true,
@@ -246,6 +250,7 @@ requestsRouter.post(
               available: true,
               sourcePlatform: true,
               sourceUrl: true,
+              amazonAsin: true,
               dealType: true,
               dealCategory: true,
               updatedAt: true,
@@ -291,6 +296,7 @@ requestsRouter.post(
                   available: true,
                   sourcePlatform: true,
                   sourceUrl: true,
+                  amazonAsin: true,
                   dealType: true,
                   dealCategory: true,
                   updatedAt: true,
@@ -317,6 +323,7 @@ requestsRouter.post(
                   available: true,
                   sourcePlatform: true,
                   sourceUrl: true,
+                  amazonAsin: true,
                   dealType: true,
                   dealCategory: true,
                   updatedAt: true,
@@ -388,6 +395,7 @@ requestsRouter.get(
               available: true,
               sourcePlatform: true,
               sourceUrl: true,
+              amazonAsin: true,
               dealType: true,
               dealCategory: true,
               updatedAt: true,
@@ -442,6 +450,7 @@ adminRouter.get(
               available: true,
               sourcePlatform: true,
               sourceUrl: true,
+              amazonAsin: true,
               dealType: true,
               dealCategory: true,
               dealModel: true,
@@ -591,6 +600,7 @@ adminRouter.patch(
               available: true,
               sourcePlatform: true,
               sourceUrl: true,
+              amazonAsin: true,
               dealType: true,
               dealCategory: true,
               dealModel: true,
@@ -678,6 +688,7 @@ adminRouter.patch(
               available: true,
               sourcePlatform: true,
               sourceUrl: true,
+              amazonAsin: true,
               dealType: true,
               dealCategory: true,
               dealModel: true,
