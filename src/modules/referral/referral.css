@@ -1,0 +1,87 @@
+/* Scoped styles for isolated WhatsApp Referral & Reward Module.
+   Consumes locked ShopVault design tokens only — zero global overrides, zero raw hex. */
+
+.rf-shell {
+  min-height: 100dvh;
+  background-color: var(--canvas);
+  color: var(--ink);
+  overflow-x: hidden;
+}
+
+.rf-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background-color: var(--surface-elevated);
+  backdrop-filter: var(--surface-elevated-filter);
+  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.rf-container {
+  width: 100%;
+  max-width: var(--user-max-width);
+  margin: 0 auto;
+  padding-inline: var(--space-16);
+}
+
+@media (min-width: 768px) {
+  .rf-container {
+    padding-inline: var(--space-32);
+  }
+}
+
+.rf-nav-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.rf-nav-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.rf-progress-track {
+  width: 100%;
+  height: var(--space-12);
+  border-radius: var(--r-full);
+  background-color: var(--line);
+  overflow: hidden;
+}
+
+.rf-progress-fill {
+  height: 100%;
+  border-radius: var(--r-full);
+  background-color: var(--accent);
+  transition: width var(--dur-page) var(--ease-page);
+}
+
+.rf-card-surface {
+  background-color: var(--surface);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+}
+
+.rf-code-box {
+  background-color: var(--canvas);
+  border: var(--hairline) dashed var(--accent);
+  border-radius: var(--r-md);
+  padding: var(--space-16);
+}
+
+.rf-faq-item {
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.rf-faq-item:last-child {
+  border-bottom: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rf-progress-fill {
+    transition: none;
+  }
+}

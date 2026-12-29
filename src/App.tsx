@@ -72,6 +72,36 @@ const VineAdminPage = lazy(() =>
     default: m.VineAdminPage,
   })),
 );
+const ReferralLandingPage = lazy(() =>
+  import('./modules/referral/public/ReferralLandingPage').then((m) => ({
+    default: m.ReferralLandingPage,
+  })),
+);
+const ReferralRegisterPage = lazy(() =>
+  import('./modules/referral/public/ReferralRegisterPage').then((m) => ({
+    default: m.ReferralRegisterPage,
+  })),
+);
+const ReferralDashboardPage = lazy(() =>
+  import('./modules/referral/public/ReferralDashboardPage').then((m) => ({
+    default: m.ReferralDashboardPage,
+  })),
+);
+const ReferralRewardsPage = lazy(() =>
+  import('./modules/referral/public/ReferralRewardsPage').then((m) => ({
+    default: m.ReferralRewardsPage,
+  })),
+);
+const ReferralTermsPage = lazy(() =>
+  import('./modules/referral/public/ReferralTermsPage').then((m) => ({
+    default: m.ReferralTermsPage,
+  })),
+);
+const ReferralCapturePage = lazy(() =>
+  import('./modules/referral/public/ReferralCapturePage').then((m) => ({
+    default: m.ReferralCapturePage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -537,6 +567,64 @@ export function App() {
               <ProtectedRoute allowedRoles={['admin']}>
                 <Navigate to="/admin/dashboard" replace />
               </ProtectedRoute>
+            }
+          />
+
+          {/* Public Isolated Referral Module Routes */}
+          <Route
+            path="/referral"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralLandingPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/referral/register"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralRegisterPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/referral/dashboard"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralDashboardPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/referral/rewards"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralRewardsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/referral/terms"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralTermsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/referral/r/:code"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralCapturePage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/r/:code"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <ReferralCapturePage />
+              </Suspense>
             }
           />
 
