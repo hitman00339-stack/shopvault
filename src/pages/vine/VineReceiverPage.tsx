@@ -2,10 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
+  Download,
+  ImagePlus,
   Info,
   Lock,
   LogOut,
@@ -16,6 +20,8 @@ import {
   ScanBarcode,
   Search,
   Send,
+  Share2,
+  Trash2,
 } from 'lucide-react';
 import {
   BottomSheet,
@@ -57,6 +63,18 @@ import {
   type VineExpectedItem,
   type VineStatus,
 } from '../../lib/vineHubApi';
+import {
+  buildSafeFileSlug,
+  collectParcelOrderIds,
+  compressCapturedPhoto,
+  copyBlobAsPngToClipboard,
+  copyTextToClipboard,
+  downloadBlob,
+  formatParcelShareText,
+  renderParcelShareCardBlob,
+  shareParcelViaWebShare,
+  type CompressedPhoto,
+} from '../../lib/vineReceiverShare';
 
 const VineScannerModal = lazy(() =>
   import('../../components/vine/VineScannerModal').then((m) => ({
@@ -275,9 +293,23 @@ export function VineReceiverPage() {
     state: 'scanning',
   });
 
-  // Smooth Claim Popup state ("OK, Received ✓")
+  // Smooth Claim Popup state ("OK, Received ✓") + client-side photo/share state
   const [matchedItem, setMatchedItem] = useState<VineExpectedItem | null>(null);
   const [confirmSuccess, setConfirmSuccess] = useState(false);
+  const [claimedSnapshot, setClaimedSnapshot] = useState<{
+    receivedBy: string;
+    receivedAt: string | null;
+  } | null>(null);
+  const [capturedPhoto, setCapturedPhoto] = useState<CompressedPhoto | null>(
+    null,
+  );
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [sharingParcel, setSharingParcel] = useState(false);
+  const [copyingPhoto, setCopyingPhoto] = useState(false);
+  const [buildingCard, setBuildingCard] = useState(false);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const capturedPhotoUrlRef = useRef<string | null>(null);
   const [alreadyReceivedNotice, setAlreadyReceivedNotice] = useState<{
     title: string;
     receivedBy: string | null;
@@ -476,6 +508,25 @@ export function VineReceiverPage() {
     }
   }, []);
 
+  const cleanupCapturedPhoto = useCallback(() => {
+    if (capturedPhotoUrlRef.current) {
+      URL.revokeObjectURL(capturedPhotoUrlRef.current);
+      capturedPhotoUrlRef.current = null;
+    }
+    setCapturedPhoto(null);
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (galleryInputRef.current) galleryInputRef.current.value = '';
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (capturedPhotoUrlRef.current) {
+        URL.revokeObjectURL(capturedPhotoUrlRef.current);
+        capturedPhotoUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const resetScanSessionState = useCallback(
     (notifyBackend = false) => {
       const oldSessionId = scanSessionIdRef.current;
@@ -528,13 +579,15 @@ export function VineReceiverPage() {
     unlockVineAudio();
     resetScanSessionState(true);
     setDisambiguationCandidates([]);
+    cleanupCapturedPhoto();
+    setClaimedSnapshot(null);
     setMatchedItem(null);
     setConfirmSuccess(false);
     setAlreadyReceivedNotice(null);
     setScanFeedback({ state: 'scanning', hasMiss: false });
     scanActiveRef.current = true;
     setScannerOpen(true);
-  }, [resetScanSessionState]);
+  }, [cleanupCapturedPhoto, resetScanSessionState]);
 
   const handleConfirmReceive = async (
     item: VineExpectedItem,
@@ -554,19 +607,14 @@ export function VineReceiverPage() {
       const saved = await markVineParcelReceived(pin, item.id, {
         scanCode: codeForLog,
       });
+      const claimedBy = saved.receivedByReceiverName || receiverName;
+      setClaimedSnapshot({
+        receivedBy: claimedBy,
+        receivedAt: saved.receivedAt ?? new Date().toISOString(),
+      });
       setConfirmSuccess(true);
       void queryClient.invalidateQueries({ queryKey: ['vine', 'receiver'] });
-
-      scanTimerRef.current = window.setTimeout(() => {
-        setMatchedItem(null);
-        setConfirmSuccess(false);
-        setLastScanCode('');
-        resetScanSessionState(true);
-        showToast(
-          `Received ✓ by ${saved.receivedByReceiverName || receiverName}`,
-          'success',
-        );
-      }, 650);
+      showToast(`Received ✓ by ${claimedBy}`, 'success');
     } catch (err) {
       if (err instanceof VineApiError && err.status === 409) {
         setMatchedItem(null);
@@ -769,11 +817,166 @@ export function VineReceiverPage() {
   }, [clearScanTimers, resetScanSessionState]);
 
   const handleCancelPopup = useCallback(() => {
-    if (confirmSuccess) return;
+    cleanupCapturedPhoto();
+    setClaimedSnapshot(null);
+    setConfirmSuccess(false);
     setMatchedItem(null);
     setLastScanCode('');
     resetScanSessionState(true);
-  }, [confirmSuccess, resetScanSessionState]);
+  }, [cleanupCapturedPhoto, resetScanSessionState]);
+
+  const handlePhotoSelected = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        showToast('Please select a valid image file.', 'danger');
+        return;
+      }
+      setCompressingPhoto(true);
+      try {
+        const compressed = await compressCapturedPhoto(file, 1080, 0.8);
+        if (capturedPhotoUrlRef.current) {
+          URL.revokeObjectURL(capturedPhotoUrlRef.current);
+        }
+        capturedPhotoUrlRef.current = compressed.previewUrl;
+        setCapturedPhoto(compressed);
+        showToast('Photo ready on device (not uploaded).', 'success');
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not process photo. Try again.',
+          'danger',
+        );
+      } finally {
+        setCompressingPhoto(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleCopyParcelDetails = useCallback(async () => {
+    if (!matchedItem) return;
+    const text = formatParcelShareText(matchedItem, {
+      receiverName: claimedSnapshot?.receivedBy || receiverName,
+      claimed: confirmSuccess,
+      receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
+    });
+    const ok = await copyTextToClipboard(text);
+    showToast(
+      ok ? 'Parcel details copied.' : 'Could not copy details on this device.',
+      ok ? 'success' : 'danger',
+    );
+  }, [claimedSnapshot, confirmSuccess, matchedItem, receiverName, showToast]);
+
+  const handleShareParcel = useCallback(async () => {
+    if (!matchedItem || sharingParcel) return;
+    setSharingParcel(true);
+    try {
+      const text = formatParcelShareText(matchedItem, {
+        receiverName: claimedSnapshot?.receivedBy || receiverName,
+        claimed: confirmSuccess,
+        receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
+      });
+      const result = await shareParcelViaWebShare({
+        title: matchedItem.productTitle,
+        text,
+        capturedFile: capturedPhoto?.file ?? null,
+        amazonImageUrl: matchedItem.productImageUrl,
+      });
+      if (result.status === 'aborted') return;
+      if (result.status === 'shared') {
+        if (result.mode === 'text') {
+          showToast(
+            'Shared details (browser did not attach image files).',
+            'success',
+          );
+        }
+        return;
+      }
+      showToast(
+        result.message ||
+          'Share is unavailable here. Use Copy Details or Download Share Card.',
+        'danger',
+      );
+    } finally {
+      setSharingParcel(false);
+    }
+  }, [
+    capturedPhoto,
+    claimedSnapshot,
+    confirmSuccess,
+    matchedItem,
+    receiverName,
+    sharingParcel,
+    showToast,
+  ]);
+
+  const handleCopyCapturedPhoto = useCallback(async () => {
+    if (!capturedPhoto || copyingPhoto) return;
+    setCopyingPhoto(true);
+    try {
+      const ok = await copyBlobAsPngToClipboard(capturedPhoto.file);
+      showToast(
+        ok
+          ? 'Captured photo copied to clipboard.'
+          : 'Image copy is unsupported here. Use Download Share Card.',
+        ok ? 'success' : 'danger',
+      );
+    } finally {
+      setCopyingPhoto(false);
+    }
+  }, [capturedPhoto, copyingPhoto, showToast]);
+
+  const handleShareCard = useCallback(
+    async (mode: 'download' | 'copy') => {
+      if (!matchedItem || buildingCard) return;
+      setBuildingCard(true);
+      try {
+        const blob = await renderParcelShareCardBlob(matchedItem, {
+          capturedPreviewUrl: capturedPhoto?.previewUrl ?? null,
+          receiverName: claimedSnapshot?.receivedBy || receiverName,
+          claimed: confirmSuccess,
+          receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
+        });
+        if (mode === 'download') {
+          const slug = buildSafeFileSlug(
+            matchedItem.trackingId || matchedItem.orderNumber || matchedItem.id,
+          );
+          downloadBlob(blob, `parcel-${slug}.png`);
+          showToast('Share card downloaded (PNG).', 'success');
+        } else {
+          const ok = await copyBlobAsPngToClipboard(blob);
+          showToast(
+            ok
+              ? 'Share card image copied to clipboard.'
+              : 'Clipboard image copy unsupported. Tap Download Share Card.',
+            ok ? 'success' : 'danger',
+          );
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not generate share card.',
+          'danger',
+        );
+      } finally {
+        setBuildingCard(false);
+      }
+    },
+    [
+      buildingCard,
+      capturedPhoto,
+      claimedSnapshot,
+      confirmSuccess,
+      matchedItem,
+      receiverName,
+      showToast,
+    ],
+  );
 
   const handleSaveUnknown = async (
     e?: React.FormEvent,
@@ -1487,129 +1690,392 @@ export function VineReceiverPage() {
         </Suspense>
       )}
 
-      {/* Smooth Scan Claim Popup ("OK, Received ✓") */}
+      {/* Smooth Scan Claim Popup ("OK, Received ✓") + Client-Side Photo & Share */}
       <BottomSheet
         open={Boolean(matchedItem)}
         onClose={handleCancelPopup}
         title={confirmSuccess ? 'Parcel Claimed ✓' : 'Confirm & Claim Parcel'}
         variant="modal"
       >
-        {matchedItem && (
-          <motion.div
-            initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-            className="flex flex-col gap-3"
-          >
-            {confirmSuccess ? (
-              <div className="py-6 flex flex-col items-center justify-center gap-3 text-center">
-                <motion.div
-                  initial={shouldReduceMotion ? false : { scale: 0.6, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ type: 'spring', stiffness: 320, damping: 20 }}
-                  className="w-16 h-16 rounded-full flex items-center justify-center"
-                  style={{ backgroundColor: 'var(--success-soft)' }}
+        {matchedItem && (() => {
+          const popupOrderIds = collectParcelOrderIds(matchedItem);
+          const popupBundledItems = matchedItem.bundledItems ?? [];
+          const popupBundleCount = Math.max(
+            matchedItem.bundleCount ?? 1,
+            popupBundledItems.length,
+          );
+          const effectiveReceiver =
+            claimedSnapshot?.receivedBy ||
+            matchedItem.receivedByReceiverName ||
+            receiverName;
+          const effectiveReceivedAt =
+            claimedSnapshot?.receivedAt ?? matchedItem.receivedAt;
+          const canShowCopyCaptured =
+            Boolean(capturedPhoto) &&
+            typeof ClipboardItem !== 'undefined' &&
+            Boolean(navigator.clipboard?.write);
+
+          return (
+            <motion.div
+              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
+              className="flex flex-col gap-3 min-w-0"
+            >
+              {/* Hidden file inputs (camera + fallback gallery, 100% client-side) */}
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+                onChange={(e) => void handlePhotoSelected(e)}
+              />
+              <input
+                ref={galleryInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                aria-hidden="true"
+                tabIndex={-1}
+                onChange={(e) => void handlePhotoSelected(e)}
+              />
+
+              {confirmSuccess ? (
+                <div
+                  className="p-3 rounded-[var(--r-md)] border border-line flex items-center gap-3"
+                  style={{
+                    backgroundColor: 'var(--success-soft)',
+                    borderColor: 'var(--success)',
+                  }}
                 >
-                  <CheckCircle2 className="w-10 h-10 text-success" aria-hidden="true" />
-                </motion.div>
-                <span className="sv-h2 text-ink">Received ✓</span>
-                <span className="sv-label text-ink-secondary">
-                  Claimed by {receiverName}
-                </span>
-              </div>
-            ) : (
-              <>
-                <ParcelImage
-                  src={matchedItem.productImageUrl}
-                  alt={matchedItem.productTitle}
-                  aspectClass="aspect-[4/3]"
-                  roundedClass="rounded-[var(--r-md)]"
-                />
-
-                <h3 className="sv-h2 text-ink m-0 leading-snug">
-                  {matchedItem.productTitle}
-                </h3>
-
-                {((matchedItem.bundleCount ?? 1) > 1 || (matchedItem.bundledItems?.length ?? 0) > 1) && (
-                  <div
-                    className="p-3 rounded-[var(--r-md)] border border-line flex flex-col gap-2"
-                    style={{ backgroundColor: 'var(--info-soft)' }}
-                  >
-                    <span className="sv-chip sv-chip--purple self-start font-bold tabular-nums">
-                      *{Math.max(matchedItem.bundleCount ?? 1, matchedItem.bundledItems?.length ?? 0)} —{' '}
-                      {Math.max(matchedItem.bundleCount ?? 1, matchedItem.bundledItems?.length ?? 0)} PRODUCTS IN THIS PARCEL
+                  <CheckCircle2
+                    className="w-6 h-6 text-success shrink-0"
+                    aria-hidden="true"
+                  />
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <span className="sv-label font-bold text-ink">
+                      Received ✓ · Claimed by {effectiveReceiver}
                     </span>
-                    {(matchedItem.bundledItems ?? []).map((bi, bIdx) => (
+                    {effectiveReceivedAt && (
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        {formatDateTime(effectiveReceivedAt)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <span className="sv-chip sv-chip--warning self-start">
+                  No receiver yet — you will claim this parcel
+                </span>
+              )}
+
+              <ParcelImage
+                src={matchedItem.productImageUrl}
+                alt={matchedItem.productTitle}
+                aspectClass="aspect-[4/3]"
+                roundedClass="rounded-[var(--r-md)]"
+              />
+
+              <h3 className="sv-h2 text-ink m-0 leading-snug">
+                {matchedItem.productTitle}
+              </h3>
+
+              {popupBundleCount > 1 && (
+                <div
+                  className="p-3 rounded-[var(--r-md)] border border-line flex flex-col gap-2"
+                  style={{ backgroundColor: 'var(--info-soft)' }}
+                >
+                  <span className="sv-chip sv-chip--purple self-start font-bold tabular-nums">
+                    *{popupBundleCount} — {popupBundleCount} PRODUCTS IN THIS PARCEL
+                  </span>
+                  {popupBundledItems.map((bi, bIdx) => (
+                    <div
+                      key={`${bi.orderNumber || bIdx}-${bIdx}`}
+                      className="flex items-center gap-2.5 min-w-0"
+                    >
+                      <SmallThumb
+                        src={bi.productImageUrl}
+                        alt={bi.productTitle}
+                      />
+                      <div className="flex-1 min-w-0 flex flex-col">
+                        <span className="sv-label font-medium text-ink line-clamp-2 leading-snug">
+                          {bi.productTitle}
+                        </span>
+                        <span className="sv-micro text-ink-secondary tabular-nums">
+                          Qty: {bi.available ?? 1}
+                          {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                        </span>
+                        {bi.orderNumber && (
+                          <span className="sv-micro text-ink-secondary tabular-nums break-all">
+                            Order: {bi.orderNumber}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Copy-friendly Parcel Details Card */}
+              <div className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex flex-col gap-1.5 min-w-0 select-text">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro font-semibold text-ink-secondary uppercase tracking-wide">
+                    Parcel Details
+                  </span>
+                  <span className="sv-micro text-ink-tertiary tabular-nums">
+                    Qty: {matchedItem.available ?? 1}
+                  </span>
+                </div>
+                {popupOrderIds.length > 0 && (
+                  <p className="sv-micro text-ink-secondary m-0 tabular-nums break-all">
+                    <strong className="text-ink font-semibold">Order ID:</strong>{' '}
+                    {popupOrderIds.join(', ')}
+                  </p>
+                )}
+                {matchedItem.trackingId && (
+                  <p className="sv-label text-ink-secondary m-0 tabular-nums break-all">
+                    <strong className="text-ink font-semibold">Tracking ID:</strong>{' '}
+                    {renderTrackingBoldLast6(matchedItem.trackingId)}
+                  </p>
+                )}
+                {matchedItem.orderDate && (
+                  <p className="sv-micro text-ink-secondary m-0 tabular-nums">
+                    <strong className="text-ink font-semibold">Ordered:</strong>{' '}
+                    {matchedItem.orderDate}
+                  </p>
+                )}
+                {matchedItem.expectedDate && (
+                  <p className="sv-micro text-ink-secondary m-0">
+                    <strong className="text-ink font-semibold">Delivery:</strong>{' '}
+                    {matchedItem.expectedDate}
+                  </p>
+                )}
+                {(confirmSuccess || matchedItem.receivedByReceiverName) && (
+                  <p className="sv-micro text-ink-secondary m-0 tabular-nums">
+                    <strong className="text-ink font-semibold">Receiver:</strong>{' '}
+                    {effectiveReceiver}
+                    {effectiveReceivedAt
+                      ? ` · ${formatDateTime(effectiveReceivedAt)}`
+                      : ''}
+                  </p>
+                )}
+              </div>
+
+              {/* Client-side Photo Capture & Preview Strip */}
+              <div className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex flex-col gap-2.5 min-w-0">
+                <div className="flex flex-col gap-0.5">
+                  <span className="sv-label font-semibold text-ink">
+                    Product Photo &amp; Share
+                  </span>
+                  <span className="sv-micro text-ink-secondary">
+                    Kept only on your phone — never uploaded to the server.
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    loading={compressingPhoto}
+                    leftIcon={<Camera className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="min-h-12"
+                  >
+                    {capturedPhoto ? 'Retake Photo' : 'Take Product Photo'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    fullWidth
+                    disabled={compressingPhoto}
+                    leftIcon={<ImagePlus className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="min-h-12 border border-line"
+                  >
+                    Choose Photo
+                  </Button>
+                </div>
+
+                {/* Preview thumbnails: Amazon + Captured + Bundled */}
+                <div className="flex items-start gap-2 overflow-x-auto pt-2.5 pr-2 pb-1">
+                  <div className="flex flex-col items-center gap-1 shrink-0 w-16">
+                    <SmallThumb
+                      src={matchedItem.productImageUrl}
+                      alt={matchedItem.productTitle}
+                    />
+                    <span className="sv-micro text-ink-secondary text-center leading-tight">
+                      Listing
+                    </span>
+                  </div>
+
+                  {capturedPhoto && (
+                    <div className="relative flex flex-col items-center gap-1 shrink-0 w-16">
+                      <img
+                        src={capturedPhoto.previewUrl}
+                        alt="Captured parcel photo"
+                        className="w-12 h-12 rounded-[var(--r-sm)] object-cover border border-accent bg-canvas shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={cleanupCapturedPhoto}
+                        aria-label="Remove captured photo"
+                        className="absolute -top-2 -right-2 inline-flex items-center justify-center min-w-11 min-h-11 rounded-full border-0 bg-transparent text-danger cursor-pointer p-0"
+                      >
+                        <span
+                          className="w-6 h-6 rounded-full flex items-center justify-center border border-line bg-surface"
+                          style={{ boxShadow: 'var(--elev-1)' }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </span>
+                      </button>
+                      <span className="sv-micro text-accent font-semibold text-center leading-tight">
+                        Captured
+                      </span>
+                    </div>
+                  )}
+
+                  {popupBundledItems.map((bi, bIdx) => {
+                    if (
+                      bi.productImageUrl &&
+                      bi.productImageUrl === matchedItem.productImageUrl &&
+                      bIdx === 0
+                    ) {
+                      return null;
+                    }
+                    return (
                       <div
-                        key={`${bi.orderNumber || bIdx}-${bIdx}`}
-                        className="flex items-center gap-2.5 min-w-0"
+                        key={`thumb-${bi.orderNumber || bIdx}-${bIdx}`}
+                        className="flex flex-col items-center gap-1 shrink-0 w-16"
                       >
                         <SmallThumb
                           src={bi.productImageUrl}
                           alt={bi.productTitle}
                         />
-                        <div className="flex-1 min-w-0 flex flex-col">
-                          <span className="sv-label font-medium text-ink line-clamp-2 leading-snug">
-                            {bi.productTitle}
-                          </span>
-                          <span className="sv-micro text-ink-secondary tabular-nums">
-                            Qty: {bi.available ?? 1}
-                            {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
-                          </span>
-                        </div>
+                        <span className="sv-micro text-ink-secondary text-center leading-tight">
+                          Item {bIdx + 1}
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                )}
+                    );
+                  })}
+                </div>
 
-                <span className="sv-chip sv-chip--warning self-start">
-                  No receiver yet — you will claim this parcel
-                </span>
+                {/* One-tap Copy & Share Actions */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    fullWidth
+                    loading={sharingParcel}
+                    leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleShareParcel()}
+                    className="min-h-12"
+                  >
+                    Share Photo + Details
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleCopyParcelDetails()}
+                    className="min-h-12"
+                  >
+                    Copy Details
+                  </Button>
+                </div>
 
-                <span className="sv-micro text-ink-secondary tabular-nums">
-                  Qty: {matchedItem.available ?? 1}
-                </span>
-
-                {matchedItem.orderDate && (
-                  <span className="sv-micro text-ink-secondary tabular-nums">
-                    Ordered: {matchedItem.orderDate}
-                  </span>
-                )}
-
-                {matchedItem.trackingId && (
-                  <span className="sv-label text-ink-secondary tabular-nums break-all">
-                    Tracking ID: {renderTrackingBoldLast6(matchedItem.trackingId)}
-                  </span>
-                )}
-
-                <div className="flex items-center gap-2 pt-2">
+                {/* Desktop / Non-Web-Share Fallback Row */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {canShowCopyCaptured && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      loading={copyingPhoto}
+                      leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                      onClick={() => void handleCopyCapturedPhoto()}
+                      className="min-h-11 px-3 border border-line"
+                    >
+                      Copy Captured Photo
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
-                    size="lg"
-                    onClick={handleCancelPopup}
-                    disabled={submittingId === matchedItem.id}
-                    className="min-h-14 px-4"
+                    size="sm"
+                    loading={buildingCard}
+                    leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleShareCard('download')}
+                    className="min-h-11 px-3 border border-line"
                   >
-                    Cancel
+                    Download Share Card
                   </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    loading={buildingCard}
+                    leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleShareCard('copy')}
+                    className="min-h-11 px-3 border border-line"
+                  >
+                    Copy Share Image
+                  </Button>
+                </div>
+              </div>
+
+              {/* Claim / Done CTA */}
+              <div className="flex items-center gap-2 pt-2">
+                {confirmSuccess ? (
                   <Button
                     type="button"
                     variant="primary"
                     size="lg"
                     fullWidth
-                    loading={submittingId === matchedItem.id}
                     leftIcon={<CheckCircle2 className="w-5 h-5" aria-hidden="true" />}
-                    onClick={() => void handleConfirmReceive(matchedItem, lastScanCode)}
-                    className="min-h-14 flex-1"
+                    onClick={handleCancelPopup}
+                    className="min-h-14"
                   >
-                    OK, Received ✓
+                    Done
                   </Button>
-                </div>
-              </>
-            )}
-          </motion.div>
-        )}
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="lg"
+                      onClick={handleCancelPopup}
+                      disabled={submittingId === matchedItem.id}
+                      className="min-h-14 px-4"
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      fullWidth
+                      loading={submittingId === matchedItem.id}
+                      leftIcon={<CheckCircle2 className="w-5 h-5" aria-hidden="true" />}
+                      onClick={() => void handleConfirmReceive(matchedItem, lastScanCode)}
+                      className="min-h-14 flex-1"
+                    >
+                      OK, Received ✓
+                    </Button>
+                  </>
+                )}
+              </div>
+            </motion.div>
+          );
+        })()}
       </BottomSheet>
 
       {/* Already Received Popup */}
