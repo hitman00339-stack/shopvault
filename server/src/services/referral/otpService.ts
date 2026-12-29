@@ -5,7 +5,7 @@ import {
   hashOtpCode,
   timingSafeEqualHex,
 } from '../../utils/referral/crypto';
-import { selectReferralOtpProvider } from './otpProvider';
+import { selectReferralOtpProviders } from './otpProvider';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
@@ -51,18 +51,36 @@ export async function issueReferralOtp(params: {
     throw err;
   }
 
-  const provider = selectReferralOtpProvider({ email: params.email });
+  const providers = selectReferralOtpProviders({ email: params.email });
   const otp = generateSixDigitOtp();
+  let sendResult: Awaited<ReturnType<(typeof providers)[number]['sendOtp']>> | null =
+    null;
+  let lastError: unknown = null;
+
+  for (const provider of providers) {
+    try {
+      sendResult = await provider.sendOtp({
+        normalizedPhone: params.normalizedPhone,
+        email: params.email,
+        otp,
+      });
+      if (sendResult.delivered) break;
+    } catch (err) {
+      lastError = err;
+      // Do not log OTP or provider API key; fall through to next configured channel (e.g. Resend email)
+    }
+  }
+
+  if (!sendResult || !sendResult.delivered) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Unable to deliver OTP via any configured channel.');
+  }
+
   const destinationRaw =
-    provider.channel === 'EMAIL_RESEND'
+    sendResult.channel === 'EMAIL_RESEND'
       ? (params.email ?? '').trim().toLowerCase()
       : params.normalizedPhone;
-
-  const sendResult = await provider.sendOtp({
-    normalizedPhone: params.normalizedPhone,
-    email: params.email,
-    otp,
-  });
 
   const record = await prisma.referralOtpVerification.create({
     data: {

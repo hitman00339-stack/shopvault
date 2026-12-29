@@ -34,16 +34,22 @@ router.get('/whatsapp/webhook', (req: Request, res: Response): void => {
 // POST /api/referral/v1/whatsapp/webhook (Meta Cloud API incoming message events)
 router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<void> => {
   try {
+    const rawBuffer = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.from(
+          typeof req.body === 'string'
+            ? req.body
+            : JSON.stringify(req.body ?? {}),
+          'utf8',
+        );
+
     const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();
     if (appSecret) {
       const signature =
         typeof req.headers['x-hub-signature-256'] === 'string'
           ? req.headers['x-hub-signature-256']
           : undefined;
-      const rawBody =
-        (req as Request & { rawBody?: Buffer | string }).rawBody ??
-        JSON.stringify(req.body ?? {});
-      if (!verifyMetaWebhookSignature(rawBody, signature, appSecret)) {
+      if (!verifyMetaWebhookSignature(rawBuffer, signature, appSecret)) {
         res.status(401).json({ error: 'Invalid WhatsApp webhook signature.' });
         return;
       }
@@ -54,7 +60,17 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const payload = (req.body ?? {}) as {
+    let parsedBody: unknown = req.body;
+    if (Buffer.isBuffer(req.body) || typeof req.body === 'string') {
+      try {
+        parsedBody = JSON.parse(rawBuffer.toString('utf8'));
+      } catch {
+        res.status(400).json({ error: 'Invalid JSON webhook payload.' });
+        return;
+      }
+    }
+
+    const payload = (parsedBody ?? {}) as {
       entry?: Array<{
         changes?: Array<{
           value?: {
