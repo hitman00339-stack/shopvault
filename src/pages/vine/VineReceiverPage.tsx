@@ -287,6 +287,9 @@ export function VineReceiverPage() {
   const [receivedTodayOpen, setReceivedTodayOpen] = useState(false);
 
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanMode, setScanMode] = useState<'receive' | 'photo-share'>('receive');
+  const [photoShareOnly, setPhotoShareOnly] = useState(false);
+  const scanModeRef = useRef<'receive' | 'photo-share'>('receive');
   const [readCount, setReadCount] = useState(0);
   const [isMatching, setIsMatching] = useState(false);
   const [scanFeedback, setScanFeedback] = useState<VineScanFeedback>({
@@ -575,19 +578,35 @@ export function VineReceiverPage() {
     };
   }, [scannerOpen]);
 
-  const startContinuousScan = useCallback(() => {
-    unlockVineAudio();
-    resetScanSessionState(true);
-    setDisambiguationCandidates([]);
-    cleanupCapturedPhoto();
-    setClaimedSnapshot(null);
-    setMatchedItem(null);
-    setConfirmSuccess(false);
-    setAlreadyReceivedNotice(null);
-    setScanFeedback({ state: 'scanning', hasMiss: false });
-    scanActiveRef.current = true;
-    setScannerOpen(true);
-  }, [cleanupCapturedPhoto, resetScanSessionState]);
+  const openScanner = useCallback(
+    (mode: 'receive' | 'photo-share') => {
+      unlockVineAudio();
+      resetScanSessionState(true);
+      setDisambiguationCandidates([]);
+      cleanupCapturedPhoto();
+      setClaimedSnapshot(null);
+      scanModeRef.current = mode;
+      setScanMode(mode);
+      setPhotoShareOnly(mode === 'photo-share');
+      setMatchedItem(null);
+      setConfirmSuccess(false);
+      setAlreadyReceivedNotice(null);
+      setScanFeedback({ state: 'scanning', hasMiss: false });
+      scanActiveRef.current = true;
+      setScannerOpen(true);
+    },
+    [cleanupCapturedPhoto, resetScanSessionState],
+  );
+
+  const startContinuousScan = useCallback(
+    () => openScanner('receive'),
+    [openScanner],
+  );
+
+  const startPhotoShareScan = useCallback(
+    () => openScanner('photo-share'),
+    [openScanner],
+  );
 
   const handleConfirmReceive = async (
     item: VineExpectedItem,
@@ -701,6 +720,41 @@ export function VineReceiverPage() {
           scanActiveRef.current = false;
           codeQueueRef.current = [];
           const existingItem = res.item;
+          const shouldOpenPhotoShare =
+            existingItem.status === 'RECEIVED' ||
+            scanModeRef.current === 'photo-share';
+
+          if (shouldOpenPhotoShare) {
+            setScanFeedback({
+              state:
+                scanModeRef.current === 'photo-share' ? 'matched' : 'already',
+              title: existingItem.productTitle,
+              detail: res.receivedAt ? formatDateTime(res.receivedAt) : undefined,
+            });
+            if (scanModeRef.current === 'photo-share') {
+              playSuccessBeep();
+            } else {
+              playAlreadyBeep();
+            }
+
+            scanTimerRef.current = window.setTimeout(() => {
+              setScannerOpen(false);
+              setScanFeedback({ state: 'scanning' });
+              resetScanSessionState(true);
+              setClaimedSnapshot({
+                receivedBy:
+                  res.receivedByReceiverName ??
+                  existingItem.receivedByReceiverName ??
+                  receiverName,
+                receivedAt: res.receivedAt ?? existingItem.receivedAt ?? null,
+              });
+              setConfirmSuccess(true);
+              setPhotoShareOnly(true);
+              setMatchedItem(existingItem);
+            }, 260);
+            return;
+          }
+
           setScanFeedback({
             state: 'already',
             title: existingItem.productTitle,
@@ -743,8 +797,19 @@ export function VineReceiverPage() {
             if (matchedCandidates.length > 1) {
               setDisambiguationCandidates(matchedCandidates);
             } else {
-              setConfirmSuccess(false);
-              setMatchedItem(res.item ?? matchedCandidates[0]);
+              const singleItem = res.item ?? matchedCandidates[0];
+              const isAlreadyReceived = singleItem.status === 'RECEIVED';
+              if (isAlreadyReceived) {
+                setClaimedSnapshot({
+                  receivedBy: singleItem.receivedByReceiverName || receiverName,
+                  receivedAt: singleItem.receivedAt ?? null,
+                });
+              }
+              setConfirmSuccess(isAlreadyReceived);
+              setPhotoShareOnly(
+                isAlreadyReceived || scanModeRef.current === 'photo-share',
+              );
+              setMatchedItem(singleItem);
             }
           }, 260);
           return;
@@ -820,6 +885,7 @@ export function VineReceiverPage() {
     cleanupCapturedPhoto();
     setClaimedSnapshot(null);
     setConfirmSuccess(false);
+    setPhotoShareOnly(false);
     setMatchedItem(null);
     setLastScanCode('');
     resetScanSessionState(true);
@@ -884,7 +950,6 @@ export function VineReceiverPage() {
         title: matchedItem.productTitle,
         text,
         capturedFile: capturedPhoto?.file ?? null,
-        amazonImageUrl: matchedItem.productImageUrl,
       });
       if (result.status === 'aborted') return;
       if (result.status === 'shared') {
@@ -1372,22 +1437,35 @@ export function VineReceiverPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-3 sm:px-6 pt-3 flex flex-col gap-3">
-        {/* Compact Scan Barcode CTA Block (Scan-Only Claim) */}
-        <section aria-label="Barcode scanner" className="flex flex-col gap-1.5">
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            fullWidth
-            loading={isMatching && !scannerOpen}
-            onClick={startContinuousScan}
-            leftIcon={<ScanBarcode className="w-5 h-5" aria-hidden="true" />}
-            className="min-h-12 py-2.5"
-          >
-            Scan Barcode
-          </Button>
+        {/* Two Clearly Separated Scanner Modes: Receive vs Photo & Share */}
+        <section aria-label="Barcode scanner modes" className="flex flex-col gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={isMatching && !scannerOpen && scanMode === 'receive'}
+              onClick={startContinuousScan}
+              leftIcon={<ScanBarcode className="w-5 h-5" aria-hidden="true" />}
+              className="min-h-12 py-2.5"
+            >
+              Scan Barcode
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              loading={isMatching && !scannerOpen && scanMode === 'photo-share'}
+              onClick={startPhotoShareScan}
+              className="min-h-12 py-2.5 border border-line"
+            >
+              📷 Photo &amp; Share
+            </Button>
+          </div>
           <p className="sv-micro text-ink-secondary m-0 px-1 leading-snug">
-            Scan a matching barcode and tap OK, Received to claim a parcel.
+            Scan Barcode to claim (2nd scan opens Photo &amp; Share) · Photo &amp; Share for any received or pending parcel.
           </p>
         </section>
 
@@ -1681,6 +1759,12 @@ export function VineReceiverPage() {
           <VineScannerModal
             open={scannerOpen}
             continuousMode
+            title={scanMode === 'photo-share' ? 'Photo & Share' : 'Scan Barcode'}
+            subtitle={
+              scanMode === 'photo-share'
+                ? 'Scan any received or pending barcode to share'
+                : 'Align barcode inside the frame'
+            }
             readCount={readCount}
             isMatching={isMatching}
             scanFeedback={scanFeedback}
@@ -1694,7 +1778,15 @@ export function VineReceiverPage() {
       <BottomSheet
         open={Boolean(matchedItem)}
         onClose={handleCancelPopup}
-        title={confirmSuccess ? 'Parcel Claimed ✓' : 'Confirm & Claim Parcel'}
+        title={
+          photoShareOnly
+            ? confirmSuccess
+              ? 'Received — Photo & Share'
+              : 'Photo & Share'
+            : confirmSuccess
+              ? 'Parcel Claimed ✓'
+              : 'Confirm & Claim Parcel'
+        }
         variant="modal"
       >
         {matchedItem && (() => {
@@ -1757,7 +1849,9 @@ export function VineReceiverPage() {
                   />
                   <div className="flex-1 min-w-0 flex flex-col">
                     <span className="sv-label font-bold text-ink">
-                      Received ✓ · Claimed by {effectiveReceiver}
+                      {photoShareOnly
+                        ? `Received by ${effectiveReceiver}`
+                        : `Received ✓ · Claimed by ${effectiveReceiver}`}
                     </span>
                     {effectiveReceivedAt && (
                       <span className="sv-micro text-ink-secondary tabular-nums">
@@ -1767,8 +1861,12 @@ export function VineReceiverPage() {
                   </div>
                 </div>
               ) : (
-                <span className="sv-chip sv-chip--warning self-start">
-                  No receiver yet — you will claim this parcel
+                <span
+                  className={`sv-chip self-start ${photoShareOnly ? 'sv-chip--info' : 'sv-chip--warning'}`}
+                >
+                  {photoShareOnly
+                    ? 'Photo & Share mode — not claimed yet'
+                    : 'No receiver yet — you will claim this parcel'}
                 </span>
               )}
 
@@ -1871,7 +1969,7 @@ export function VineReceiverPage() {
                     Product Photo &amp; Share
                   </span>
                   <span className="sv-micro text-ink-secondary">
-                    Kept only on your phone — never uploaded to the server.
+                    Only your camera-clicked photo is shared — never uploaded to the server.
                   </span>
                 </div>
 
@@ -1902,24 +2000,14 @@ export function VineReceiverPage() {
                   </Button>
                 </div>
 
-                {/* Preview thumbnails: Amazon + Captured + Bundled */}
-                <div className="flex items-start gap-2 overflow-x-auto pt-2.5 pr-2 pb-1">
-                  <div className="flex flex-col items-center gap-1 shrink-0 w-16">
-                    <SmallThumb
-                      src={matchedItem.productImageUrl}
-                      alt={matchedItem.productTitle}
-                    />
-                    <span className="sv-micro text-ink-secondary text-center leading-tight">
-                      Listing
-                    </span>
-                  </div>
-
-                  {capturedPhoto && (
-                    <div className="relative flex flex-col items-center gap-1 shrink-0 w-16">
+                {/* Preview thumbnail: Camera-clicked photo only (only this photo is shared) */}
+                {capturedPhoto ? (
+                  <div className="flex items-start gap-2 pt-2.5 pr-2 pb-1">
+                    <div className="relative flex flex-col items-center gap-1 shrink-0 w-20">
                       <img
                         src={capturedPhoto.previewUrl}
                         alt="Captured parcel photo"
-                        className="w-12 h-12 rounded-[var(--r-sm)] object-cover border border-accent bg-canvas shrink-0"
+                        className="w-16 h-16 rounded-[var(--r-sm)] object-cover border border-accent bg-canvas shrink-0"
                       />
                       <button
                         type="button"
@@ -1935,35 +2023,15 @@ export function VineReceiverPage() {
                         </span>
                       </button>
                       <span className="sv-micro text-accent font-semibold text-center leading-tight">
-                        Captured
+                        Will share
                       </span>
                     </div>
-                  )}
-
-                  {popupBundledItems.map((bi, bIdx) => {
-                    if (
-                      bi.productImageUrl &&
-                      bi.productImageUrl === matchedItem.productImageUrl &&
-                      bIdx === 0
-                    ) {
-                      return null;
-                    }
-                    return (
-                      <div
-                        key={`thumb-${bi.orderNumber || bIdx}-${bIdx}`}
-                        className="flex flex-col items-center gap-1 shrink-0 w-16"
-                      >
-                        <SmallThumb
-                          src={bi.productImageUrl}
-                          alt={bi.productTitle}
-                        />
-                        <span className="sv-micro text-ink-secondary text-center leading-tight">
-                          Item {bIdx + 1}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+                  </div>
+                ) : (
+                  <p className="sv-micro text-ink-tertiary m-0">
+                    No camera photo yet — tap Take Product Photo to attach a photo when sharing (listing thumbnails are never shared).
+                  </p>
+                )}
 
                 {/* One-tap Copy & Share Actions */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2004,7 +2072,7 @@ export function VineReceiverPage() {
                       onClick={() => void handleCopyCapturedPhoto()}
                       className="min-h-11 px-3 border border-line"
                     >
-                      Copy Captured Photo
+                      Copy Photo
                     </Button>
                   )}
                   <Button
@@ -2034,7 +2102,7 @@ export function VineReceiverPage() {
 
               {/* Claim / Done CTA */}
               <div className="flex items-center gap-2 pt-2">
-                {confirmSuccess ? (
+                {confirmSuccess || photoShareOnly ? (
                   <Button
                     type="button"
                     variant="primary"
@@ -2139,7 +2207,18 @@ export function VineReceiverPage() {
                 type="button"
                 onClick={() => {
                   setDisambiguationCandidates([]);
-                  setConfirmSuccess(false);
+                  const isNonExpected = cand.status !== 'EXPECTED';
+                  const openAsPhotoShare =
+                    cand.status === 'RECEIVED' ||
+                    scanModeRef.current === 'photo-share';
+                  if (isNonExpected && openAsPhotoShare) {
+                    setClaimedSnapshot({
+                      receivedBy: cand.receivedByReceiverName || receiverName,
+                      receivedAt: cand.receivedAt ?? null,
+                    });
+                  }
+                  setConfirmSuccess(isNonExpected && openAsPhotoShare);
+                  setPhotoShareOnly(openAsPhotoShare);
                   setMatchedItem(cand);
                 }}
                 className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex items-center gap-3 text-left cursor-pointer min-h-16"
@@ -2151,6 +2230,9 @@ export function VineReceiverPage() {
                   </span>
                   <span className="sv-micro text-ink-secondary tabular-nums">
                     {cand.trackingId ? `…${cand.trackingLast6 || cand.trackingId.slice(-6)}` : ''}
+                  </span>
+                  <span className={`${getStatusBadge(cand.status).cls} self-start`}>
+                    {getStatusBadge(cand.status).label}
                   </span>
                 </div>
               </button>

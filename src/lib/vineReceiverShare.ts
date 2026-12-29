@@ -19,7 +19,6 @@ export interface ShareParcelResult {
 
 const DEFAULT_MAX_DIM = 1080;
 const DEFAULT_JPEG_QUALITY = 0.8;
-const IMAGE_FETCH_TIMEOUT_MS = 3500;
 
 function formatShareTimestamp(iso: string | null | undefined): string | null {
   if (!iso) return null;
@@ -286,50 +285,10 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export async function fetchImageFileCors(
-  url: string | null | undefined,
-  filename = 'amazon-product.jpg',
-): Promise<File | null> {
-  const cleanUrl = String(url ?? '').trim();
-  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return null;
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(
-    () => controller.abort(),
-    IMAGE_FETCH_TIMEOUT_MS,
-  );
-  try {
-    const res = await fetch(cleanUrl, {
-      mode: 'cors',
-      credentials: 'omit',
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    if (!blob.type.startsWith('image/')) return null;
-    const ext =
-      blob.type === 'image/png'
-        ? 'png'
-        : blob.type === 'image/webp'
-          ? 'webp'
-          : 'jpg';
-    const base = buildSafeFileSlug(filename.replace(/\.[^.]+$/, ''));
-    return new File([blob], `${base}.${ext}`, {
-      type: blob.type,
-      lastModified: Date.now(),
-    });
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 export async function shareParcelViaWebShare(params: {
   title: string;
   text: string;
   capturedFile?: File | null;
-  amazonImageUrl?: string | null;
 }): Promise<ShareParcelResult> {
   if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
     return {
@@ -338,19 +297,8 @@ export async function shareParcelViaWebShare(params: {
     };
   }
 
-  const files: File[] = [];
-  if (params.capturedFile) {
-    files.push(params.capturedFile);
-  }
-  if (params.amazonImageUrl) {
-    const amazonFile = await fetchImageFileCors(
-      params.amazonImageUrl,
-      'amazon-reference',
-    );
-    if (amazonFile) {
-      files.push(amazonFile);
-    }
-  }
+  // Camera-clicked photo(s) ONLY — never fetch or attach Amazon listing thumbnails
+  const files: File[] = params.capturedFile ? [params.capturedFile] : [];
 
   const canShareFiles =
     files.length > 0 &&
@@ -543,34 +491,15 @@ export async function renderParcelShareCardBlob(
     opts.receivedAtIso ?? item.receivedAt,
   );
 
-  // Load images safely (direct CORS only for Amazon URL; zero proxy calls)
-  let amazonImg: HTMLImageElement | null = null;
+  // Camera-clicked photo ONLY — never fetch or draw Amazon listing thumbnails
   let capturedImg: HTMLImageElement | null = null;
-  const loaders: Array<Promise<void>> = [];
-
-  if (item.productImageUrl) {
-    loaders.push(
-      loadHtmlImage(item.productImageUrl, 'anonymous')
-        .then((img) => {
-          amazonImg = img;
-        })
-        .catch(() => {
-          amazonImg = null;
-        }),
-    );
-  }
   if (opts.capturedPreviewUrl) {
-    loaders.push(
-      loadHtmlImage(opts.capturedPreviewUrl)
-        .then((img) => {
-          capturedImg = img;
-        })
-        .catch(() => {
-          capturedImg = null;
-        }),
-    );
+    try {
+      capturedImg = await loadHtmlImage(opts.capturedPreviewUrl);
+    } catch {
+      capturedImg = null;
+    }
   }
-  await Promise.all(loaders);
 
   const width = 1080;
   const outerPad = 48;
@@ -622,8 +551,7 @@ export async function renderParcelShareCardBlob(
     lines: wrapCanvasLines(mctx, row.value, contentW - 220, 3),
   }));
 
-  const hasPhotos = Boolean(amazonImg || capturedImg || item.productTitle);
-  const photoBoxH = hasPhotos ? 380 : 0;
+  const photoBoxH = capturedImg ? 420 : 0;
   const headerH = 74;
   const titleH = titleLines.length * 42 + 16;
   const rowsH = measuredRows.reduce(
@@ -685,58 +613,18 @@ export async function renderParcelShareCardBlob(
 
   cursorY += headerH;
 
-  // Photos row
-  if (photoBoxH > 0) {
-    const gap = 20;
-    const showTwo = Boolean(capturedImg);
-    const boxW = showTwo ? Math.floor((contentW - gap) / 2) : contentW;
-
-    const drawAmazonOrMonogram = (x: number, y: number, w: number, h: number) => {
-      if (amazonImg) {
-        drawImageCover(ctx, amazonImg, x, y, w, h, 20);
-      } else {
-        drawRoundedRect(ctx, x, y, w, h, 20);
-        ctx.fillStyle = infoSoft;
-        ctx.fill();
-        ctx.strokeStyle = lineColor;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        const initial =
-          (item.productTitle || 'P').trim().charAt(0).toUpperCase() || 'P';
-        ctx.font = `700 96px ${fontSans}`;
-        ctx.fillStyle = inkSecondary;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(initial, x + w / 2, y + h / 2);
-        ctx.textAlign = 'left';
-      }
-      ctx.font = `600 16px ${fontSans}`;
-      const badge = 'AMAZON LISTING';
-      const bw = ctx.measureText(badge).width + 20;
-      drawRoundedRect(ctx, x + 12, y + h - 38, bw, 26, 13);
-      ctx.fillStyle = surfaceBg;
-      ctx.fill();
-      ctx.fillStyle = ink;
-      ctx.textBaseline = 'middle';
-      ctx.fillText(badge, x + 22, y + h - 25);
-    };
-
-    drawAmazonOrMonogram(contentX, cursorY, boxW, photoBoxH);
-
-    if (capturedImg) {
-      const rx = contentX + boxW + gap;
-      drawImageCover(ctx, capturedImg, rx, cursorY, boxW, photoBoxH, 20);
-      ctx.font = `600 16px ${fontSans}`;
-      const badge = 'PARCEL PHOTO';
-      const bw = ctx.measureText(badge).width + 20;
-      drawRoundedRect(ctx, rx + 12, cursorY + photoBoxH - 38, bw, 26, 13);
-      ctx.fillStyle = accent;
-      ctx.fill();
-      ctx.fillStyle = surfaceBg;
-      ctx.textBaseline = 'middle';
-      ctx.fillText(badge, rx + 22, cursorY + photoBoxH - 25);
-    }
-
+  // Camera-clicked photo only (full width when present)
+  if (capturedImg && photoBoxH > 0) {
+    drawImageCover(ctx, capturedImg, contentX, cursorY, contentW, photoBoxH, 20);
+    ctx.font = `600 16px ${fontSans}`;
+    const badge = 'PARCEL PHOTO';
+    const bw = ctx.measureText(badge).width + 20;
+    drawRoundedRect(ctx, contentX + 12, cursorY + photoBoxH - 38, bw, 26, 13);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.fillStyle = surfaceBg;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badge, contentX + 22, cursorY + photoBoxH - 25);
     cursorY += photoBoxH + 28;
   }
 

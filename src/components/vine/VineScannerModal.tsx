@@ -35,6 +35,8 @@ export interface VineScannerModalProps {
   open: boolean;
   onClose: () => void;
   continuousMode?: boolean;
+  title?: string;
+  subtitle?: string;
   readCount?: number;
   isMatching?: boolean;
   scanFeedback?: VineScanFeedback;
@@ -178,6 +180,8 @@ export function VineScannerModal({
   open,
   onClose,
   continuousMode = true,
+  title = 'Scan Barcode',
+  subtitle = 'Align barcode inside the frame',
   readCount = 0,
   isMatching = false,
   scanFeedback = { state: 'scanning' },
@@ -597,7 +601,7 @@ export function VineScannerModal({
           data-theme="dark"
           role="dialog"
           aria-modal="true"
-          aria-label="Scan Barcode"
+          aria-label={title}
           initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 20 }}
@@ -631,10 +635,10 @@ export function VineScannerModal({
 
             <div className="flex-1 min-w-0 flex flex-col items-center text-center">
               <span className="sv-body font-semibold text-ink leading-tight truncate">
-                Scan Barcode
+                {title}
               </span>
               <span className="sv-micro text-ink-secondary leading-tight truncate">
-                Align barcode inside the frame
+                {subtitle}
               </span>
             </div>
 
