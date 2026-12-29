@@ -5,12 +5,6 @@ export interface CompressedPhoto {
   previewUrl: string;
 }
 
-export interface ParcelShareOptions {
-  receiverName?: string | null;
-  claimed?: boolean;
-  receivedAtIso?: string | null;
-}
-
 export interface ShareParcelResult {
   status: 'shared' | 'aborted' | 'unsupported' | 'error';
   mode?: 'files' | 'text';
@@ -19,20 +13,6 @@ export interface ShareParcelResult {
 
 const DEFAULT_MAX_DIM = 1080;
 const DEFAULT_JPEG_QUALITY = 0.8;
-
-function formatShareTimestamp(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return null;
-  return dt.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  });
-}
 
 function readCssToken(name: string, fallbackKeyword: string): string {
   if (typeof window === 'undefined' || !document.documentElement) {
@@ -44,12 +24,9 @@ function readCssToken(name: string, fallbackKeyword: string): string {
   return value || fallbackKeyword;
 }
 
-function loadHtmlImage(src: string, crossOrigin?: string): Promise<HTMLImageElement> {
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    if (crossOrigin) {
-      img.crossOrigin = crossOrigin;
-    }
     img.decoding = 'async';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Image could not be loaded.'));
@@ -152,105 +129,15 @@ export async function compressCapturedPhoto(
   }
 }
 
-export function collectParcelOrderIds(item: VineExpectedItem): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const push = (raw: string | null | undefined) => {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed) return;
-    const key = trimmed.toUpperCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(trimmed);
-  };
-
-  push(item.orderNumber);
-  if (item.linkedOrderNumbers) {
-    for (const part of item.linkedOrderNumbers.split(/[,|\n;]+/)) {
-      push(part);
-    }
-  }
-  for (const bi of item.bundledItems ?? []) {
-    push(bi.orderNumber);
-  }
-  return out;
-}
-
-export function collectParcelProductTitles(item: VineExpectedItem): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const push = (raw: string | null | undefined) => {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed) return;
-    const key = trimmed.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(trimmed);
-  };
-
-  push(item.productTitle);
-  for (const bi of item.bundledItems ?? []) {
-    push(bi.productTitle);
-  }
-  return out;
-}
-
-export function formatParcelShareText(
-  item: VineExpectedItem,
-  opts: ParcelShareOptions = {},
-): string {
-  const isClaimed =
-    Boolean(opts.claimed) ||
-    item.status === 'RECEIVED' ||
-    item.status === 'SENT' ||
-    item.status === 'COMPLETED' ||
-    item.status === 'HANDED_OVER';
-  const titles = collectParcelProductTitles(item);
-  const orderIds = collectParcelOrderIds(item);
-  const receiverLabel = (
-    opts.receiverName ||
-    item.receivedByReceiverName ||
-    ''
-  ).trim();
-  const receivedTime = formatShareTimestamp(
-    opts.receivedAtIso ?? item.receivedAt,
-  );
-  const qty = item.available ?? 1;
-
-  const lines: string[] = [
-    isClaimed ? '🟢 Parcel Received' : '📦 Parcel Matched — Pending Claim',
-  ];
-
-  if (titles.length === 1) {
-    lines.push(`Product: ${titles[0]}`);
-  } else if (titles.length > 1) {
-    lines.push(`Products (${titles.length}):`);
-    titles.forEach((title, idx) => {
-      lines.push(`${idx + 1}. ${title}`);
-    });
-  }
-
-  if (orderIds.length > 0) {
-    lines.push(`Order ID: ${orderIds.join(', ')}`);
-  }
-  if (item.trackingId?.trim()) {
-    lines.push(`Tracking ID: ${item.trackingId.trim()}`);
-  }
-  lines.push(`Qty: ${qty}`);
-  if (item.orderDate?.trim()) {
-    lines.push(`Ordered: ${item.orderDate.trim()}`);
-  }
-  if (item.expectedDate?.trim()) {
-    lines.push(`Delivery: ${item.expectedDate.trim()}`);
-  }
-  if (receiverLabel) {
-    lines.push(`Receiver: ${receiverLabel}`);
-  }
-  if (isClaimed && receivedTime) {
-    lines.push(`Received At: ${receivedTime}`);
-  }
-  lines.push(`Status: ${isClaimed ? 'Received' : 'Pending Claim'}`);
-
+/**
+ * Minimal share text: Product Name + Order Number only.
+ */
+export function formatParcelShareText(item: VineExpectedItem): string {
+  const lines: string[] = [];
+  const productName = (item.productTitle ?? '').trim();
+  const orderNumber = (item.orderNumber ?? '').trim();
+  if (productName) lines.push(`Product: ${productName}`);
+  if (orderNumber) lines.push(`Order Number: ${orderNumber}`);
   return lines.join('\n');
 }
 
@@ -297,7 +184,7 @@ export async function shareParcelViaWebShare(params: {
     };
   }
 
-  // Camera-clicked photo(s) ONLY — never fetch or attach Amazon listing thumbnails
+  // Camera-clicked photo ONLY — never fetch or attach Amazon listing thumbnails
   const files: File[] = params.capturedFile ? [params.capturedFile] : [];
 
   const canShareFiles =
@@ -459,39 +346,20 @@ function drawImageCover(
   ctx.restore();
 }
 
+/**
+ * Minimal PNG share card: camera-clicked photo (optional) + Product Name + Order Number only.
+ */
 export async function renderParcelShareCardBlob(
   item: VineExpectedItem,
-  opts: ParcelShareOptions & { capturedPreviewUrl?: string | null } = {},
+  opts: { capturedPreviewUrl?: string | null } = {},
 ): Promise<Blob> {
   const canvasBg = readCssToken('--canvas', 'whitesmoke');
   const surfaceBg = readCssToken('--surface', 'white');
   const ink = readCssToken('--ink', 'black');
   const inkSecondary = readCssToken('--ink-secondary', 'dimgray');
   const lineColor = readCssToken('--line', 'lightgray');
-  const accent = readCssToken('--accent', 'seagreen');
-  const accentSoft = readCssToken('--success-soft', 'honeydew');
-  const infoSoft = readCssToken('--info-soft', 'aliceblue');
   const fontSans = readCssToken('--font-sans', 'sans-serif');
 
-  const isClaimed =
-    Boolean(opts.claimed) ||
-    item.status === 'RECEIVED' ||
-    item.status === 'SENT' ||
-    item.status === 'COMPLETED' ||
-    item.status === 'HANDED_OVER';
-
-  const titles = collectParcelProductTitles(item);
-  const orderIds = collectParcelOrderIds(item);
-  const receiverLabel = (
-    opts.receiverName ||
-    item.receivedByReceiverName ||
-    ''
-  ).trim();
-  const receivedTime = formatShareTimestamp(
-    opts.receivedAtIso ?? item.receivedAt,
-  );
-
-  // Camera-clicked photo ONLY — never fetch or draw Amazon listing thumbnails
   let capturedImg: HTMLImageElement | null = null;
   if (opts.capturedPreviewUrl) {
     try {
@@ -509,65 +377,29 @@ export async function renderParcelShareCardBlob(
   const innerPad = 40;
   const contentW = cardW - innerPad * 2;
 
-  // Measure dynamic height with a scratch context
   const measureCanvas = document.createElement('canvas');
   const mctx = measureCanvas.getContext('2d');
   if (!mctx) {
     throw new Error('Canvas is unavailable in this browser.');
   }
 
-  mctx.font = `700 32px ${fontSans}`;
+  mctx.font = `700 34px ${fontSans}`;
   const titleLines = wrapCanvasLines(
     mctx,
-    titles.join(' + ') || 'Parcel',
+    (item.productTitle ?? '').trim() || 'Product',
     contentW,
     4,
   );
 
-  const rows: Array<{ label: string; value: string }> = [];
-  if (orderIds.length > 0) {
-    rows.push({ label: 'Order ID', value: orderIds.join(', ') });
-  }
-  if (item.trackingId?.trim()) {
-    rows.push({ label: 'Tracking ID', value: item.trackingId.trim() });
-  }
-  rows.push({ label: 'Qty', value: String(item.available ?? 1) });
-  if (item.orderDate?.trim()) {
-    rows.push({ label: 'Ordered', value: item.orderDate.trim() });
-  }
-  if (item.expectedDate?.trim()) {
-    rows.push({ label: 'Delivery', value: item.expectedDate.trim() });
-  }
-  if (receiverLabel) {
-    rows.push({ label: 'Receiver', value: receiverLabel });
-  }
-  if (isClaimed && receivedTime) {
-    rows.push({ label: 'Received At', value: receivedTime });
-  }
-
-  mctx.font = `600 24px ${fontSans}`;
-  const measuredRows = rows.map((row) => ({
-    label: row.label,
-    lines: wrapCanvasLines(mctx, row.value, contentW - 220, 3),
-  }));
-
-  const photoBoxH = capturedImg ? 420 : 0;
-  const headerH = 74;
-  const titleH = titleLines.length * 42 + 16;
-  const rowsH = measuredRows.reduce(
-    (sum, row) => sum + Math.max(44, row.lines.length * 32 + 16),
-    0,
-  );
-  const footerH = 44;
+  const orderNumber = (item.orderNumber ?? '').trim();
+  const photoBoxH = capturedImg ? 520 : 0;
+  const titleH = titleLines.length * 44;
+  const orderH = orderNumber ? 64 : 0;
   const cardH =
     innerPad +
-    headerH +
-    (photoBoxH > 0 ? photoBoxH + 28 : 0) +
+    (photoBoxH > 0 ? photoBoxH + 32 : 0) +
     titleH +
-    24 +
-    rowsH +
-    28 +
-    footerH +
+    (orderH > 0 ? 24 + orderH : 0) +
     innerPad;
   const height = cardH + outerPad * 2;
 
@@ -579,11 +411,9 @@ export async function renderParcelShareCardBlob(
     throw new Error('Canvas is unavailable in this browser.');
   }
 
-  // Outer canvas background
   ctx.fillStyle = canvasBg;
   ctx.fillRect(0, 0, width, height);
 
-  // Main surface card
   drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 28);
   ctx.fillStyle = surfaceBg;
   ctx.fill();
@@ -594,83 +424,37 @@ export async function renderParcelShareCardBlob(
   let cursorY = cardY + innerPad;
   const contentX = cardX + innerPad;
 
-  // Status pill
-  const statusText = isClaimed ? 'PARCEL RECEIVED' : 'PENDING CLAIM';
-  ctx.font = `700 20px ${fontSans}`;
-  const pillW = Math.ceil(ctx.measureText(statusText).width) + 44;
-  drawRoundedRect(ctx, contentX, cursorY, pillW, 46, 23);
-  ctx.fillStyle = isClaimed ? accentSoft : infoSoft;
-  ctx.fill();
-  ctx.fillStyle = isClaimed ? accent : ink;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(statusText, contentX + 22, cursorY + 23);
-
-  ctx.font = `600 20px ${fontSans}`;
-  ctx.fillStyle = inkSecondary;
-  const brandLabel = 'ShopVault Vine Receiver';
-  const brandW = ctx.measureText(brandLabel).width;
-  ctx.fillText(brandLabel, contentX + contentW - brandW, cursorY + 23);
-
-  cursorY += headerH;
-
-  // Camera-clicked photo only (full width when present)
   if (capturedImg && photoBoxH > 0) {
     drawImageCover(ctx, capturedImg, contentX, cursorY, contentW, photoBoxH, 20);
-    ctx.font = `600 16px ${fontSans}`;
-    const badge = 'PARCEL PHOTO';
-    const bw = ctx.measureText(badge).width + 20;
-    drawRoundedRect(ctx, contentX + 12, cursorY + photoBoxH - 38, bw, 26, 13);
-    ctx.fillStyle = accent;
-    ctx.fill();
-    ctx.fillStyle = surfaceBg;
-    ctx.textBaseline = 'middle';
-    ctx.fillText(badge, contentX + 22, cursorY + photoBoxH - 25);
-    cursorY += photoBoxH + 28;
+    cursorY += photoBoxH + 32;
   }
 
-  // Product title(s)
-  ctx.font = `700 32px ${fontSans}`;
+  ctx.font = `700 34px ${fontSans}`;
   ctx.fillStyle = ink;
   ctx.textBaseline = 'top';
   for (const line of titleLines) {
     ctx.fillText(line, contentX, cursorY);
-    cursorY += 42;
+    cursorY += 44;
   }
-  cursorY += 16;
 
-  // Divider
-  ctx.strokeStyle = lineColor;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(contentX, cursorY);
-  ctx.lineTo(contentX + contentW, cursorY);
-  ctx.stroke();
-  cursorY += 24;
+  if (orderNumber) {
+    cursorY += 24;
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(contentX, cursorY);
+    ctx.lineTo(contentX + contentW, cursorY);
+    ctx.stroke();
+    cursorY += 22;
 
-  // Detail rows
-  for (const row of measuredRows) {
-    ctx.font = `600 21px ${fontSans}`;
+    ctx.font = `600 22px ${fontSans}`;
     ctx.fillStyle = inkSecondary;
-    ctx.textBaseline = 'top';
-    ctx.fillText(row.label, contentX, cursorY + 2);
+    ctx.fillText('Order Number', contentX, cursorY + 4);
 
-    ctx.font = `600 24px ${fontSans}`;
+    ctx.font = `700 28px ${fontSans}`;
     ctx.fillStyle = ink;
-    row.lines.forEach((line, idx) => {
-      ctx.fillText(line, contentX + 200, cursorY + idx * 32);
-    });
-    cursorY += Math.max(44, row.lines.length * 32 + 16);
+    ctx.fillText(orderNumber, contentX + 180, cursorY);
   }
-
-  cursorY += 12;
-  ctx.font = `500 18px ${fontSans}`;
-  ctx.fillStyle = inkSecondary;
-  ctx.textBaseline = 'bottom';
-  ctx.fillText(
-    'Generated on device · Photo never uploaded',
-    contentX,
-    cardY + cardH - innerPad,
-  );
 
   return canvasToBlob(canvas, 'image/png');
 }

@@ -65,7 +65,6 @@ import {
 } from '../../lib/vineHubApi';
 import {
   buildSafeFileSlug,
-  collectParcelOrderIds,
   compressCapturedPhoto,
   copyBlobAsPngToClipboard,
   copyTextToClipboard,
@@ -925,27 +924,19 @@ export function VineReceiverPage() {
 
   const handleCopyParcelDetails = useCallback(async () => {
     if (!matchedItem) return;
-    const text = formatParcelShareText(matchedItem, {
-      receiverName: claimedSnapshot?.receivedBy || receiverName,
-      claimed: confirmSuccess,
-      receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
-    });
+    const text = formatParcelShareText(matchedItem);
     const ok = await copyTextToClipboard(text);
     showToast(
-      ok ? 'Parcel details copied.' : 'Could not copy details on this device.',
+      ok ? 'Product name & order number copied.' : 'Could not copy details on this device.',
       ok ? 'success' : 'danger',
     );
-  }, [claimedSnapshot, confirmSuccess, matchedItem, receiverName, showToast]);
+  }, [matchedItem, showToast]);
 
   const handleShareParcel = useCallback(async () => {
     if (!matchedItem || sharingParcel) return;
     setSharingParcel(true);
     try {
-      const text = formatParcelShareText(matchedItem, {
-        receiverName: claimedSnapshot?.receivedBy || receiverName,
-        claimed: confirmSuccess,
-        receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
-      });
+      const text = formatParcelShareText(matchedItem);
       const result = await shareParcelViaWebShare({
         title: matchedItem.productTitle,
         text,
@@ -969,15 +960,7 @@ export function VineReceiverPage() {
     } finally {
       setSharingParcel(false);
     }
-  }, [
-    capturedPhoto,
-    claimedSnapshot,
-    confirmSuccess,
-    matchedItem,
-    receiverName,
-    sharingParcel,
-    showToast,
-  ]);
+  }, [capturedPhoto, matchedItem, sharingParcel, showToast]);
 
   const handleCopyCapturedPhoto = useCallback(async () => {
     if (!capturedPhoto || copyingPhoto) return;
@@ -1002,13 +985,10 @@ export function VineReceiverPage() {
       try {
         const blob = await renderParcelShareCardBlob(matchedItem, {
           capturedPreviewUrl: capturedPhoto?.previewUrl ?? null,
-          receiverName: claimedSnapshot?.receivedBy || receiverName,
-          claimed: confirmSuccess,
-          receivedAtIso: claimedSnapshot?.receivedAt ?? matchedItem.receivedAt,
         });
         if (mode === 'download') {
           const slug = buildSafeFileSlug(
-            matchedItem.trackingId || matchedItem.orderNumber || matchedItem.id,
+            matchedItem.orderNumber || matchedItem.id,
           );
           downloadBlob(blob, `parcel-${slug}.png`);
           showToast('Share card downloaded (PNG).', 'success');
@@ -1032,15 +1012,7 @@ export function VineReceiverPage() {
         setBuildingCard(false);
       }
     },
-    [
-      buildingCard,
-      capturedPhoto,
-      claimedSnapshot,
-      confirmSuccess,
-      matchedItem,
-      receiverName,
-      showToast,
-    ],
+    [buildingCard, capturedPhoto, matchedItem, showToast],
   );
 
   const handleSaveUnknown = async (
@@ -1780,9 +1752,7 @@ export function VineReceiverPage() {
         onClose={handleCancelPopup}
         title={
           photoShareOnly
-            ? confirmSuccess
-              ? 'Received — Photo & Share'
-              : 'Photo & Share'
+            ? 'Photo & Share'
             : confirmSuccess
               ? 'Parcel Claimed ✓'
               : 'Confirm & Claim Parcel'
@@ -1790,7 +1760,6 @@ export function VineReceiverPage() {
         variant="modal"
       >
         {matchedItem && (() => {
-          const popupOrderIds = collectParcelOrderIds(matchedItem);
           const popupBundledItems = matchedItem.bundledItems ?? [];
           const popupBundleCount = Math.max(
             matchedItem.bundleCount ?? 1,
@@ -1835,129 +1804,112 @@ export function VineReceiverPage() {
                 onChange={(e) => void handlePhotoSelected(e)}
               />
 
-              {confirmSuccess ? (
-                <div
-                  className="p-3 rounded-[var(--r-md)] border border-line flex items-center gap-3"
-                  style={{
-                    backgroundColor: 'var(--success-soft)',
-                    borderColor: 'var(--success)',
-                  }}
-                >
-                  <CheckCircle2
-                    className="w-6 h-6 text-success shrink-0"
-                    aria-hidden="true"
-                  />
-                  <div className="flex-1 min-w-0 flex flex-col">
-                    <span className="sv-label font-bold text-ink">
-                      {photoShareOnly
-                        ? `Received by ${effectiveReceiver}`
-                        : `Received ✓ · Claimed by ${effectiveReceiver}`}
-                    </span>
-                    {effectiveReceivedAt && (
-                      <span className="sv-micro text-ink-secondary tabular-nums">
-                        {formatDateTime(effectiveReceivedAt)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <span
-                  className={`sv-chip self-start ${photoShareOnly ? 'sv-chip--info' : 'sv-chip--warning'}`}
-                >
-                  {photoShareOnly
-                    ? 'Photo & Share mode — not claimed yet'
-                    : 'No receiver yet — you will claim this parcel'}
-                </span>
-              )}
-
-              <ParcelImage
-                src={matchedItem.productImageUrl}
-                alt={matchedItem.productTitle}
-                aspectClass="aspect-[4/3]"
-                roundedClass="rounded-[var(--r-md)]"
-              />
-
-              <h3 className="sv-h2 text-ink m-0 leading-snug">
-                {matchedItem.productTitle}
-              </h3>
-
-              {popupBundleCount > 1 && (
-                <div
-                  className="p-3 rounded-[var(--r-md)] border border-line flex flex-col gap-2"
-                  style={{ backgroundColor: 'var(--info-soft)' }}
-                >
-                  <span className="sv-chip sv-chip--purple self-start font-bold tabular-nums">
-                    *{popupBundleCount} — {popupBundleCount} PRODUCTS IN THIS PARCEL
-                  </span>
-                  {popupBundledItems.map((bi, bIdx) => (
+              {!photoShareOnly && (
+                <>
+                  {confirmSuccess ? (
                     <div
-                      key={`${bi.orderNumber || bIdx}-${bIdx}`}
-                      className="flex items-center gap-2.5 min-w-0"
+                      className="p-3 rounded-[var(--r-md)] border border-line flex items-center gap-3"
+                      style={{
+                        backgroundColor: 'var(--success-soft)',
+                        borderColor: 'var(--success)',
+                      }}
                     >
-                      <SmallThumb
-                        src={bi.productImageUrl}
-                        alt={bi.productTitle}
+                      <CheckCircle2
+                        className="w-6 h-6 text-success shrink-0"
+                        aria-hidden="true"
                       />
                       <div className="flex-1 min-w-0 flex flex-col">
-                        <span className="sv-label font-medium text-ink line-clamp-2 leading-snug">
-                          {bi.productTitle}
+                        <span className="sv-label font-bold text-ink">
+                          Received ✓ · Claimed by {effectiveReceiver}
                         </span>
-                        <span className="sv-micro text-ink-secondary tabular-nums">
-                          Qty: {bi.available ?? 1}
-                          {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
-                        </span>
-                        {bi.orderNumber && (
-                          <span className="sv-micro text-ink-secondary tabular-nums break-all">
-                            Order: {bi.orderNumber}
+                        {effectiveReceivedAt && (
+                          <span className="sv-micro text-ink-secondary tabular-nums">
+                            {formatDateTime(effectiveReceivedAt)}
                           </span>
                         )}
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
+                  ) : (
+                    <span className="sv-chip sv-chip--warning self-start">
+                      No receiver yet — you will claim this parcel
+                    </span>
+                  )}
 
-              {/* Copy-friendly Parcel Details Card */}
-              <div className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex flex-col gap-1.5 min-w-0 select-text">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="sv-micro font-semibold text-ink-secondary uppercase tracking-wide">
-                    Parcel Details
-                  </span>
-                  <span className="sv-micro text-ink-tertiary tabular-nums">
+                  <ParcelImage
+                    src={matchedItem.productImageUrl}
+                    alt={matchedItem.productTitle}
+                    aspectClass="aspect-[4/3]"
+                    roundedClass="rounded-[var(--r-md)]"
+                  />
+
+                  <h3 className="sv-h2 text-ink m-0 leading-snug">
+                    {matchedItem.productTitle}
+                  </h3>
+
+                  {popupBundleCount > 1 && (
+                    <div
+                      className="p-3 rounded-[var(--r-md)] border border-line flex flex-col gap-2"
+                      style={{ backgroundColor: 'var(--info-soft)' }}
+                    >
+                      <span className="sv-chip sv-chip--purple self-start font-bold tabular-nums">
+                        *{popupBundleCount} — {popupBundleCount} PRODUCTS IN THIS PARCEL
+                      </span>
+                      {popupBundledItems.map((bi, bIdx) => (
+                        <div
+                          key={`${bi.orderNumber || bIdx}-${bIdx}`}
+                          className="flex items-center gap-2.5 min-w-0"
+                        >
+                          <SmallThumb
+                            src={bi.productImageUrl}
+                            alt={bi.productTitle}
+                          />
+                          <div className="flex-1 min-w-0 flex flex-col">
+                            <span className="sv-label font-medium text-ink line-clamp-2 leading-snug">
+                              {bi.productTitle}
+                            </span>
+                            <span className="sv-micro text-ink-secondary tabular-nums">
+                              Qty: {bi.available ?? 1}
+                              {bi.orderDate ? ` · Ordered: ${bi.orderDate}` : ''}
+                            </span>
+                            {bi.orderNumber && (
+                              <span className="sv-micro text-ink-secondary tabular-nums break-all">
+                                Order: {bi.orderNumber}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <span className="sv-micro text-ink-secondary tabular-nums">
                     Qty: {matchedItem.available ?? 1}
                   </span>
-                </div>
-                {popupOrderIds.length > 0 && (
+
+                  {matchedItem.orderDate && (
+                    <span className="sv-micro text-ink-secondary tabular-nums">
+                      Ordered: {matchedItem.orderDate}
+                    </span>
+                  )}
+
+                  {matchedItem.trackingId && (
+                    <span className="sv-label text-ink-secondary tabular-nums break-all">
+                      Tracking ID: {renderTrackingBoldLast6(matchedItem.trackingId)}
+                    </span>
+                  )}
+                </>
+              )}
+
+              {/* Minimal Share Details Card: Product Name + Order Number only */}
+              <div className="p-3 rounded-[var(--r-md)] border border-line bg-surface flex flex-col gap-1.5 min-w-0 select-text">
+                <p className="sv-label text-ink m-0 leading-snug">
+                  <strong className="font-semibold">Product:</strong>{' '}
+                  {matchedItem.productTitle}
+                </p>
+                {matchedItem.orderNumber && (
                   <p className="sv-micro text-ink-secondary m-0 tabular-nums break-all">
-                    <strong className="text-ink font-semibold">Order ID:</strong>{' '}
-                    {popupOrderIds.join(', ')}
-                  </p>
-                )}
-                {matchedItem.trackingId && (
-                  <p className="sv-label text-ink-secondary m-0 tabular-nums break-all">
-                    <strong className="text-ink font-semibold">Tracking ID:</strong>{' '}
-                    {renderTrackingBoldLast6(matchedItem.trackingId)}
-                  </p>
-                )}
-                {matchedItem.orderDate && (
-                  <p className="sv-micro text-ink-secondary m-0 tabular-nums">
-                    <strong className="text-ink font-semibold">Ordered:</strong>{' '}
-                    {matchedItem.orderDate}
-                  </p>
-                )}
-                {matchedItem.expectedDate && (
-                  <p className="sv-micro text-ink-secondary m-0">
-                    <strong className="text-ink font-semibold">Delivery:</strong>{' '}
-                    {matchedItem.expectedDate}
-                  </p>
-                )}
-                {(confirmSuccess || matchedItem.receivedByReceiverName) && (
-                  <p className="sv-micro text-ink-secondary m-0 tabular-nums">
-                    <strong className="text-ink font-semibold">Receiver:</strong>{' '}
-                    {effectiveReceiver}
-                    {effectiveReceivedAt
-                      ? ` · ${formatDateTime(effectiveReceivedAt)}`
-                      : ''}
+                    <strong className="text-ink font-semibold">Order Number:</strong>{' '}
+                    {matchedItem.orderNumber}
                   </p>
                 )}
               </div>
