@@ -98,6 +98,16 @@ function ReferralDashboardBody() {
     enabled: hasToken && Boolean(dashQuery.data),
   });
 
+  const isUnauthorized =
+    dashQuery.error instanceof ReferralApiError && dashQuery.error.status === 401;
+
+  useEffect(() => {
+    if (!isUnauthorized) return;
+    clearReferralSessionToken();
+    queryClient.removeQueries({ queryKey: ['referral', 'dashboard'] });
+    queryClient.removeQueries({ queryKey: ['referral', 'my-referrals'] });
+  }, [isUnauthorized, queryClient]);
+
   const data = dashQuery.data;
   const eligibleTarget = data?.stats.eligible ?? 0;
   const animatedEligible = useAnimatedCount(eligibleTarget, Boolean(shouldReduceMotion));
@@ -107,13 +117,23 @@ function ReferralDashboardBody() {
     setToast(msg);
   };
 
-  if (!hasToken || (dashQuery.error instanceof ReferralApiError && dashQuery.error.status === 401)) {
+  if (!hasToken || isUnauthorized) {
     return (
       <div className="rf-glass-card p-6 sm:p-10">
         <EmptyState
           title={t.dashboard.signInTitle}
           description={t.dashboard.signInDesc}
-          action={{ label: t.dashboard.signInCta, onClick: () => navigate('/referral/register') }}
+          secondarySlot={
+            <Link
+              to="/referral/register"
+              onClick={() => {
+                if (isUnauthorized) clearReferralSessionToken();
+              }}
+              className="rf-glow-btn inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-bold no-underline"
+            >
+              <span>{t.dashboard.signInCta}</span>
+            </Link>
+          }
         />
       </div>
     );

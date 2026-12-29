@@ -12,10 +12,13 @@ import {
 } from 'lucide-react';
 import { Button, Input, Toast } from '../../../components/ui';
 import {
+  clearReferralSessionToken,
   clearStoredAttribution,
   fetchPublicCampaign,
+  fetchReferralDashboard,
   getReferralSessionToken,
   getStoredAttribution,
+  ReferralApiError,
   registerReferralParticipant,
   saveReferralSessionToken,
   sendReferralOtp,
@@ -57,9 +60,24 @@ function ReferralRegisterBody() {
   });
 
   useEffect(() => {
-    if (getReferralSessionToken()) {
-      navigate('/referral/dashboard', { replace: true });
-    }
+    if (!getReferralSessionToken()) return;
+    let cancelled = false;
+    void fetchReferralDashboard()
+      .then(() => {
+        if (!cancelled) {
+          navigate('/referral/dashboard', { replace: true });
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        // Clear stale/revoked session tokens only on real 401 so users are never stuck in a redirect loop
+        if (err instanceof ReferralApiError && err.status === 401) {
+          clearReferralSessionToken();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [navigate]);
 
   useEffect(() => {
