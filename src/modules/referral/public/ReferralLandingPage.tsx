@@ -67,9 +67,9 @@ export function ReferralLandingPage() {
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <Link
                 to="/referral/register"
-                className="inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] bg-accent text-white sv-body font-semibold no-underline"
+                className="rf-glow-btn inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-semibold no-underline"
               >
-                <span>PARTICIPATE NOW</span>
+                <span>Participate Now / New Member Join</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </Link>
               {campaign.whatsappChannelUrl && (
@@ -109,7 +109,7 @@ export function ReferralLandingPage() {
                 {
                   step: '01',
                   title: 'Register & Verify OTP',
-                  desc: 'Sign up with your name, mobile number, and email verification code to get your unique link.',
+                  desc: 'Sign up with your name and secure 10-digit SMS OTP to get your unique link.',
                 },
                 {
                   step: '02',
@@ -240,9 +240,9 @@ export function ReferralLandingPage() {
               </Button>
               <Link
                 to="/referral/register"
-                className="inline-flex items-center justify-center min-h-11 px-5 rounded-[var(--r-md)] bg-accent text-white sv-label font-semibold no-underline"
+                className="rf-glow-btn inline-flex items-center justify-center min-h-11 px-5 rounded-[var(--r-md)] sv-label font-semibold no-underline"
               >
-                Register Now
+                New Member Join
               </Link>
             </div>
           </section>

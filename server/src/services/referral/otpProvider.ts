@@ -1,8 +1,6 @@
-import { sendEmailOtp } from '../../utils/mailer';
 import { getLast10Digits } from '../../utils/referral/phone';
 
 export type ReferralOtpChannel =
-  | 'EMAIL_RESEND'
   | 'SMS_BULKBLASTER'
   | 'SMS_FAST2SMS'
   | 'SMS_MSG91'
@@ -30,7 +28,6 @@ export interface ReferralOtpProvider {
   isConfigured: () => boolean;
   sendOtp: (params: {
     normalizedPhone: string;
-    email?: string | null;
     otp: string;
   }) => Promise<ReferralOtpSendResult>;
 }
@@ -38,6 +35,7 @@ export interface ReferralOtpProvider {
 const DEFAULT_BULKBLASTER_BASE_URL =
   'https://bulkblaster-india-sms-lc-290441563653.asia-south1.run.app';
 const SMS_TIMEOUT_MS = 7000;
+const FRIENDLY_SMS_ERROR = 'Unable to send SMS OTP right now. Please try again.';
 
 const isProd = () => process.env.NODE_ENV === 'production';
 
@@ -66,30 +64,6 @@ export function normalizeIndianPhone10(raw: string): string {
   return last10;
 }
 
-function getOtpChannelsPreference(): Array<'sms' | 'email'> {
-  const raw = String(process.env.REFERRAL_OTP_CHANNELS ?? 'sms,email')
-    .trim()
-    .toLowerCase();
-  const parts = raw
-    .split(',')
-    .map((p) => p.trim())
-    .filter((p): p is 'sms' | 'email' => p === 'sms' || p === 'email');
-  return parts.length > 0 ? Array.from(new Set(parts)) : ['sms', 'email'];
-}
-
-export const emailResendProvider: ReferralOtpProvider = {
-  channel: 'EMAIL_RESEND',
-  isConfigured: () => Boolean(process.env.RESEND_API_KEY?.trim()),
-  async sendOtp({ email, otp }) {
-    const target = (email ?? '').trim().toLowerCase();
-    if (!target) {
-      throw new Error('Email address is required to deliver OTP via Resend.');
-    }
-    await sendEmailOtp(target, otp, 'signup');
-    return { channel: 'EMAIL_RESEND', delivered: true };
-  },
-};
-
 export const bulkBlasterSmsProvider: ReferralOtpProvider = {
   channel: 'SMS_BULKBLASTER',
   isConfigured: () => {
@@ -104,9 +78,7 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
   async sendOtp({ normalizedPhone, otp }) {
     const apiKey = process.env.BULKBLASTER_SMS_API_KEY?.trim();
     if (!apiKey) {
-      const err = new Error(
-        'Bulk Blaster SMS API key is not configured on this server.',
-      );
+      const err = new Error(FRIENDLY_SMS_ERROR);
       (err as Error & { status?: number }).status = 503;
       throw err;
     }
@@ -134,26 +106,17 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
       });
 
       const text = await res.text();
-      let payload: { success?: unknown; error?: unknown; message?: unknown } | null =
-        null;
+      let payload: { success?: unknown } | null = null;
       if (text) {
         try {
-          payload = JSON.parse(text) as {
-            success?: unknown;
-            error?: unknown;
-            message?: unknown;
-          };
+          payload = JSON.parse(text) as { success?: unknown };
         } catch {
           payload = null;
         }
       }
 
       if (!res.ok || !payload || payload.success !== true) {
-        const err = new Error(
-          typeof payload?.error === 'string' && payload.error.trim()
-            ? payload.error.trim()
-            : `SMS delivery failed (HTTP ${res.status}).`,
-        );
+        const err = new Error(FRIENDLY_SMS_ERROR);
         (err as Error & { status?: number }).status = 502;
         throw err;
       }
@@ -161,13 +124,16 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
       return { channel: 'SMS_BULKBLASTER', delivered: true };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        const timeoutErr = new Error(
-          'SMS gateway timed out. Please try again or use email OTP.',
-        );
+        const timeoutErr = new Error(FRIENDLY_SMS_ERROR);
         (timeoutErr as Error & { status?: number }).status = 504;
         throw timeoutErr;
       }
-      throw err;
+      if (err && typeof err === 'object' && 'status' in err) {
+        throw err;
+      }
+      const wrapped = new Error(FRIENDLY_SMS_ERROR);
+      (wrapped as Error & { status?: number }).status = 502;
+      throw wrapped;
     } finally {
       clearTimeout(timer);
     }
@@ -264,11 +230,6 @@ function getConfiguredSmsProviderName():
   return null;
 }
 
-const smsAdapterNotWiredError = (provider: string) =>
-  new Error(
-    `SMS provider "${provider}" is not wired in this build yet. Configure bulkblaster or supply an email address for Resend OTP.`,
-  );
-
 const smsPlaceholderProvider = (
   channel: Extract<
     ReferralOtpChannel,
@@ -279,7 +240,9 @@ const smsPlaceholderProvider = (
   channel,
   isConfigured: () => getConfiguredSmsProviderName() === name,
   async sendOtp() {
-    throw smsAdapterNotWiredError(name);
+    const err = new Error(FRIENDLY_SMS_ERROR);
+    (err as Error & { status?: number }).status = 503;
+    throw err;
   },
 });
 
@@ -303,7 +266,6 @@ const SMS_PROVIDERS: ReferralOtpProvider[] = [
 ];
 
 export function getOtpProviderStatus(): ReferralOtpProviderStatus {
-  const emailOk = emailResendProvider.isConfigured();
   const smsName = getConfiguredSmsProviderName();
   const devOk = isDevMockAllowed();
   const availableChannels: ReferralOtpChannel[] = [];
@@ -312,68 +274,36 @@ export function getOtpProviderStatus(): ReferralOtpProviderStatus {
   if (smsName === 'MSG91') availableChannels.push('SMS_MSG91');
   if (smsName === 'TWILIO') availableChannels.push('SMS_TWILIO');
   if (smsName === 'AWS_SNS') availableChannels.push('SMS_AWS_SNS');
-  if (emailOk) availableChannels.push('EMAIL_RESEND');
   if (devOk) availableChannels.push('DEV_MOCK');
 
   return {
-    emailResendConfigured: emailOk,
+    emailResendConfigured: false,
     smsProviderConfigured: Boolean(smsName),
     configuredSmsProvider: smsName,
-    otpChannelsOrder: getOtpChannelsPreference(),
+    otpChannelsOrder: ['sms'],
     devMockAllowed: devOk,
     availableChannels,
   };
 }
 
 /**
- * Returns ordered candidate OTP providers (primary first, fallback second).
- * REFERRAL_SMS_PROVIDER=bulkblaster is always selected first when configured;
- * Resend email OTP acts as fallback when an email address is provided.
+ * Referral flow is strictly SMS-only (no Resend email fallback even if RESEND_API_KEY exists).
+ * Dev mock is allowed strictly when NODE_ENV !== 'production' && REFERRAL_ALLOW_DEV_OTP === 'true'.
  */
-export function selectReferralOtpProviders(params: {
-  email?: string | null;
-  preferSms?: boolean;
-}): ReferralOtpProvider[] {
-  const hasEmail = Boolean(params.email && params.email.trim());
+export function selectReferralOtpProviders(): ReferralOtpProvider[] {
   const configuredSms = SMS_PROVIDERS.find((p) => p.isConfigured()) ?? null;
-  const emailReady = hasEmail && emailResendProvider.isConfigured();
-  const order = getOtpChannelsPreference();
-  const candidates: ReferralOtpProvider[] = [];
-
-  if (configuredSms && configuredSms.channel === 'SMS_BULKBLASTER') {
-    candidates.push(configuredSms);
-    if (emailReady) candidates.push(emailResendProvider);
-    return candidates;
+  if (configuredSms) {
+    return [configuredSms];
+  }
+  if (isDevMockAllowed()) {
+    return [devMockProvider];
   }
 
-  for (const ch of order) {
-    if (ch === 'sms' && configuredSms && !candidates.includes(configuredSms)) {
-      candidates.push(configuredSms);
-    }
-    if (ch === 'email' && emailReady && !candidates.includes(emailResendProvider)) {
-      candidates.push(emailResendProvider);
-    }
-  }
-
-  if (candidates.length > 0) return candidates;
-  if (isDevMockAllowed()) return [devMockProvider];
-
-  if (!hasEmail) {
-    const err = new Error(
-      'SMS OTP gateway is not configured yet on this server. Please enter an email address to receive your verification code via Resend.',
-    );
-    (err as Error & { status?: number }).status = 400;
-    throw err;
-  }
-
-  const err = new Error('OTP delivery provider is not configured on this server.');
+  const err = new Error(FRIENDLY_SMS_ERROR);
   (err as Error & { status?: number }).status = 503;
   throw err;
 }
 
-export function selectReferralOtpProvider(params: {
-  email?: string | null;
-  preferSms?: boolean;
-}): ReferralOtpProvider {
-  return selectReferralOtpProviders(params)[0];
+export function selectReferralOtpProvider(): ReferralOtpProvider {
+  return selectReferralOtpProviders()[0];
 }

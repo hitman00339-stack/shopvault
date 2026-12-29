@@ -314,7 +314,6 @@ export function trackReferralVisit(code: string) {
 
 export function sendReferralOtp(payload: {
   phone: string;
-  email?: string;
   purpose: 'REGISTER' | 'LOGIN';
   campaignSlug?: string;
 }) {
@@ -362,7 +361,6 @@ export function verifyReferralOtp(payload: {
 export function registerReferralParticipant(payload: {
   fullName: string;
   phone: string;
-  email?: string;
   consentAccepted: boolean;
   verificationId: string;
   otpProof: string;

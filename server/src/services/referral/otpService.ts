@@ -15,7 +15,6 @@ const OTP_MAX_ATTEMPTS = 5;
 export async function issueReferralOtp(params: {
   campaignId: string;
   normalizedPhone: string;
-  email?: string | null;
   purpose: 'REGISTER' | 'LOGIN';
   ipHash: string;
   participantId?: string | null;
@@ -51,36 +50,31 @@ export async function issueReferralOtp(params: {
     throw err;
   }
 
-  const providers = selectReferralOtpProviders({ email: params.email });
+  const provider = selectReferralOtpProviders()[0];
   const otp = generateSixDigitOtp();
-  let sendResult: Awaited<ReturnType<(typeof providers)[number]['sendOtp']>> | null =
-    null;
-  let lastError: unknown = null;
-
-  for (const provider of providers) {
-    try {
-      sendResult = await provider.sendOtp({
-        normalizedPhone: params.normalizedPhone,
-        email: params.email,
-        otp,
-      });
-      if (sendResult.delivered) break;
-    } catch (err) {
-      lastError = err;
-      // Do not log OTP or provider API key; fall through to next configured channel (e.g. Resend email)
+  let sendResult: Awaited<ReturnType<typeof provider.sendOtp>>;
+  try {
+    sendResult = await provider.sendOtp({
+      normalizedPhone: params.normalizedPhone,
+      otp,
+    });
+  } catch (err) {
+    // Strictly SMS-only — never fall back to email OTP and never log OTP/API key
+    if (err && typeof err === 'object' && 'status' in err) {
+      throw err;
     }
+    const friendly = new Error('Unable to send SMS OTP right now. Please try again.');
+    (friendly as Error & { status?: number }).status = 502;
+    throw friendly;
   }
 
   if (!sendResult || !sendResult.delivered) {
-    throw lastError instanceof Error
-      ? lastError
-      : new Error('Unable to deliver OTP via any configured channel.');
+    const friendly = new Error('Unable to send SMS OTP right now. Please try again.');
+    (friendly as Error & { status?: number }).status = 502;
+    throw friendly;
   }
 
-  const destinationRaw =
-    sendResult.channel === 'EMAIL_RESEND'
-      ? (params.email ?? '').trim().toLowerCase()
-      : params.normalizedPhone;
+  const destinationRaw = params.normalizedPhone;
 
   const record = await prisma.referralOtpVerification.create({
     data: {

@@ -55,12 +55,12 @@ export function ReferralAdminOverviewPage() {
             <Card className="p-4 flex items-start gap-3">
               <Info className="w-5 h-5 text-info shrink-0 mt-0.5" aria-hidden="true" />
               <div className="flex flex-col gap-1 min-w-0">
-                <span className="sv-label font-semibold text-ink">OTP Delivery Channels</span>
+                <span className="sv-label font-semibold text-ink">OTP Delivery Channel (SMS Only)</span>
                 <span className="sv-micro text-ink-secondary">
-                  Email (Resend): {data.otpProvider.emailResendConfigured ? 'Configured' : 'Missing'} · SMS Gateway:{' '}
+                  SMS Gateway:{' '}
                   {data.otpProvider.smsProviderConfigured
                     ? data.otpProvider.configuredSmsProvider
-                    : 'Not configured yet (email OTP active)'}
+                    : 'Not configured yet (set REFERRAL_SMS_PROVIDER=bulkblaster & BULKBLASTER_SMS_API_KEY on Render)'}
                 </span>
               </div>
             </Card>

@@ -28,9 +28,9 @@ export function ReferralPublicShell({ children }: { children: ReactNode }) {
             </Link>
             <Link
               to="/referral/register"
-              className="sm:hidden inline-flex items-center justify-center min-h-11 px-4 rounded-[var(--r-md)] bg-accent text-white sv-label font-semibold no-underline whitespace-nowrap"
+              className="sm:hidden rf-glow-btn inline-flex items-center justify-center min-h-11 px-4 rounded-[var(--r-md)] sv-label font-semibold no-underline whitespace-nowrap"
             >
-              Join
+              Join Now
             </Link>
           </div>
 
@@ -51,9 +51,9 @@ export function ReferralPublicShell({ children }: { children: ReactNode }) {
             ))}
             <Link
               to="/referral/register"
-              className="hidden sm:inline-flex items-center justify-center min-h-11 px-4 rounded-[var(--r-md)] bg-accent text-white sv-label font-semibold no-underline whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex rf-glow-btn items-center justify-center min-h-11 px-5 rounded-[var(--r-md)] sv-label font-semibold no-underline whitespace-nowrap shrink-0"
             >
-              Participate
+              New Member Join
             </Link>
           </nav>
         </div>

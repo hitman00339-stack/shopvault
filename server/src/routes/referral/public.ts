@@ -60,10 +60,6 @@ function getOptionalString(val: unknown, maxLen = 200): string | null {
   return trimmed ? trimmed.slice(0, maxLen) : null;
 }
 
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 160;
-}
-
 function extractDeviceSignal(req: Request, body: Record<string, unknown>) {
   const rawId = getOptionalString(body.deviceRiskId, 128);
   const userAgent = String(req.headers['user-agent'] ?? '').slice(0, 240);
@@ -226,12 +222,6 @@ router.post('/send-otp', otpSendLimiter, async (req: Request, res: Response): Pr
       return;
     }
 
-    let email = getOptionalString(body.email, 160)?.toLowerCase() ?? null;
-    if (email && !isValidEmail(email)) {
-      res.status(400).json({ error: 'Enter a valid email address.' });
-      return;
-    }
-
     const existing = await prisma.referralParticipant.findUnique({
       where: {
         campaignId_normalizedPhone: {
@@ -239,7 +229,7 @@ router.post('/send-otp', otpSendLimiter, async (req: Request, res: Response): Pr
           normalizedPhone,
         },
       },
-      select: { id: true, email: true, isSuspended: true },
+      select: { id: true, isSuspended: true },
     });
 
     if (purpose === 'REGISTER' && existing) {
@@ -258,9 +248,6 @@ router.post('/send-otp', otpSendLimiter, async (req: Request, res: Response): Pr
         res.status(403).json({ error: 'This referral account is suspended.' });
         return;
       }
-      if (!email && existing.email) {
-        email = existing.email;
-      }
     }
 
     const { ipHash, proxySuspect } = extractIpRiskContext(req);
@@ -276,7 +263,6 @@ router.post('/send-otp', otpSendLimiter, async (req: Request, res: Response): Pr
     const result = await issueReferralOtp({
       campaignId: campaign.id,
       normalizedPhone,
-      email,
       purpose,
       ipHash,
       participantId: existing?.id ?? null,
@@ -408,8 +394,8 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
     const normalizedPhone = normalizePhone(
       typeof body.phone === 'string' ? body.phone : null,
     );
-    const email = getOptionalString(body.email, 160)?.toLowerCase() ?? null;
-    const consentAccepted = body.consentAccepted === true;
+    const consentAccepted =
+      body.consentAccepted === true || body.termsAccepted === true;
     const verificationId = getOptionalString(body.verificationId, 80);
     const otpProof = getOptionalString(body.otpProof, 128);
     const attributionToken = getOptionalString(body.attributionToken, 1024);
@@ -422,10 +408,6 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
     }
     if (!normalizedPhone) {
       res.status(400).json({ error: 'Please enter a valid mobile number.' });
-      return;
-    }
-    if (email && !isValidEmail(email)) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
     if (!consentAccepted) {
@@ -493,7 +475,6 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
           fullName,
           normalizedPhone,
           phoneLast4: getPhoneLast4(normalizedPhone),
-          email,
           status: 'OTP_VERIFIED',
           otpVerifiedAt: otpRow.verifiedAt,
           deviceRiskHash: device.deviceRiskHash,

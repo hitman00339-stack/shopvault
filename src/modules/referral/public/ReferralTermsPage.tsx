@@ -52,7 +52,7 @@ export function ReferralTermsPage() {
             <h2 className="sv-h2 text-ink m-0">Privacy &amp; Data Handling</h2>
             <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
               {campaign?.privacyText ||
-                '• OTP codes, session tokens, and historical IP addresses are cryptographically hashed.\n• Device risk checks use a random pseudonymous identifier (no invasive canvas/audio fingerprinting).\n• Shared Wi-Fi or hostel devices are flagged for review only and never automatically rejected.\n• Other participants never see your full phone number or email address.'}
+                '• OTP codes, session tokens, and historical IP addresses are cryptographically hashed.\n• Device risk checks use a random pseudonymous identifier (no invasive canvas/audio fingerprinting).\n• Shared Wi-Fi or hostel devices are flagged for review only and never automatically rejected.\n• Other participants never see your full mobile number.'}
             </p>
           </Card>
 
