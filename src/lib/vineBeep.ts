@@ -1,6 +1,6 @@
 let sharedAudioCtx: AudioContext | null = null;
 let webAudioUnlocked = false;
-let htmlAudioUnlocked = false;
+const unlockedAudioEls = new WeakSet<HTMLAudioElement>();
 let successAudioEl: HTMLAudioElement | null = null;
 let alreadyAudioEl: HTMLAudioElement | null = null;
 let silentAudioEl: HTMLAudioElement | null = null;
@@ -47,8 +47,8 @@ function buildWavDataUri(
       amplitude === 0
         ? 0
         : Math.sin(2 * Math.PI * frequencyHz * t) *
-          Math.min(1, amplitude) *
-          envelope;
+        Math.min(1, amplitude) *
+        envelope;
     view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
   }
 
@@ -112,17 +112,48 @@ function getPreloadedAudioElements(): {
   };
 }
 
+function primeAudioElement(el: HTMLAudioElement | null): void {
+  if (!el || unlockedAudioEls.has(el)) return;
+  try {
+    el.muted = true;
+    el.currentTime = 0;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          unlockedAudioEls.add(el);
+          // Only pause/reset if real playback hasn't unmuted this element
+          if (el.muted) {
+            try {
+              el.pause();
+              el.currentTime = 0;
+            } catch {
+              // Ignore pause/seek errors
+            }
+          }
+        })
+        .catch(() => {
+          // Leave out of unlockedAudioEls so the next gesture retries
+        });
+    } else {
+      unlockedAudioEls.add(el);
+    }
+  } catch {
+    // Silent fallback
+  }
+}
+
 /**
  * MUST be called SYNCHRONOUSLY inside a direct user gesture (e.g. "Scan Barcode"
  * button click, "OK, Received" button click, or first pointerdown tap).
- * Unlocks both WebAudio AudioContext and HTMLAudio playback on iOS Safari & Android Chrome.
+ * Unlocks both WebAudio AudioContext and every HTMLAudioElement (per-element gate on iOS Safari).
  */
 export function unlockVineAudio(): void {
   try {
     const ctx = getAudioContext();
     if (ctx) {
       if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
+        void ctx.resume().catch(() => { });
       }
       if (!webAudioUnlocked) {
         const buffer = ctx.createBuffer(1, 1, 22050);
@@ -139,16 +170,9 @@ export function unlockVineAudio(): void {
 
   try {
     const { silent, success, already } = getPreloadedAudioElements();
-    if (silent && !htmlAudioUnlocked) {
-      silent.currentTime = 0;
-      const playPromise = silent.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        void playPromise.catch(() => {});
-      }
-      htmlAudioUnlocked = true;
-    }
-    if (success && success.readyState === 0) success.load();
-    if (already && already.readyState === 0) already.load();
+    primeAudioElement(silent);
+    primeAudioElement(success);
+    primeAudioElement(already);
   } catch {
     // Silent fallback
   }
@@ -179,7 +203,7 @@ function playOscillatorIfRunning(
     const ctx = getAudioContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+      void ctx.resume().catch(() => { });
     }
     if ((ctx.state as AudioContextState) !== 'running') return;
 
@@ -220,7 +244,7 @@ function playHtmlAudioElement(
         try {
           const fresh = new Audio(fallbackUri);
           fresh.volume = 1;
-          void fresh.play().catch(() => {});
+          void fresh.play().catch(() => { });
         } catch {
           // Silent fallback
         }
