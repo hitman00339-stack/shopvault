@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   CheckCircle2,
   Copy,
@@ -10,6 +11,7 @@ import {
   MessageCircle,
   Share2,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { Button, Card, EmptyState, Skeleton, Toast } from '../../../components/ui';
 import {
@@ -22,7 +24,12 @@ import {
   ReferralApiError,
   trackReferralShare,
 } from '../../../lib/referralApi';
-import { ReferralPublicShell } from './ReferralSharedChrome';
+import { ReferralPublicShell, ReferralStepChips } from './ReferralSharedChrome';
+
+const RING_SIZE = 112;
+const RING_STROKE = 9;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function statusChipClass(tone: string): string {
   switch (tone) {
@@ -42,6 +49,7 @@ function statusChipClass(tone: string): string {
 export function ReferralDashboardPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const shouldReduceMotion = useReducedMotion();
   const hasToken = Boolean(getReferralSessionToken());
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
@@ -68,11 +76,13 @@ export function ReferralDashboardPage() {
   if (!hasToken || (dashQuery.error instanceof ReferralApiError && dashQuery.error.status === 401)) {
     return (
       <ReferralPublicShell>
-        <EmptyState
-          title="Sign in to view your referral dashboard"
-          description="Register or sign in with your mobile number to get your personal referral link and track your progress."
-          action={{ label: 'Participate / Sign In', onClick: () => navigate('/referral/register') }}
-        />
+        <div className="rf-glass-card p-6 sm:p-10">
+          <EmptyState
+            title="Sign in to view your referral dashboard"
+            description="Register or sign in with your mobile number to get your personal referral link and track your progress."
+            action={{ label: 'Participate / Sign In', onClick: () => navigate('/referral/register') }}
+          />
+        </div>
       </ReferralPublicShell>
     );
   }
@@ -144,6 +154,21 @@ export function ReferralDashboardPage() {
   const pct = data
     ? Math.min(100, Math.round((data.stats.eligible / Math.max(1, data.stats.target)) * 100))
     : 0;
+  const ringOffset = RING_CIRCUMFERENCE * (1 - pct / 100);
+
+  const completedSteps: number[] = data
+    ? [
+        1,
+        ...(data.participant.joinClaimedAt ? [2] : []),
+        ...(data.whatsapp.contactVerifiedAt ? [3] : []),
+        ...(data.stats.eligible >= data.stats.target ? [4] : []),
+      ]
+    : [];
+  const activeStep = [1, 2, 3, 4].find((s) => !completedSteps.includes(s)) ?? 4;
+
+  const enterAnim = shouldReduceMotion
+    ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
+    : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
 
   return (
     <ReferralPublicShell>
@@ -163,11 +188,21 @@ export function ReferralDashboardPage() {
           action={{ label: 'Retry', onClick: () => void dashQuery.refetch() }}
         />
       ) : (
-        <div className="flex flex-col gap-6 sv-page-enter">
+        <motion.div
+          {...enterAnim}
+          transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+          className="flex flex-col gap-6"
+        >
           <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-col gap-1">
-              <h1 className="sv-h1 text-ink m-0">Hi, {data.participant.fullName}</h1>
-              <p className="sv-label text-ink-secondary m-0">
+            <div className="flex flex-col gap-1 min-w-0">
+              <span className="sv-chip rf-shimmer-badge self-start font-semibold inline-flex items-center gap-1.5 px-3 py-1">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Participant Dashboard</span>
+              </span>
+              <h1 className="sv-h1 rf-shimmer-text m-0 break-words">
+                Hi, {data.participant.fullName}
+              </h1>
+              <p className="sv-label text-ink-secondary m-0 tabular-nums">
                 {data.campaign.title} · Phone ••••••{data.participant.phoneLast4}
               </p>
             </div>
@@ -177,32 +212,88 @@ export function ReferralDashboardPage() {
               size="sm"
               leftIcon={<LogOut className="w-4 h-4" aria-hidden="true" />}
               onClick={() => void handleLogout()}
-              className="self-start sm:self-auto min-h-11"
+              className="self-start sm:self-auto min-h-11 border border-line"
             >
               Sign out
             </Button>
           </header>
 
-          {/* Progress Banner */}
-          <Card className="p-5 sm:p-6 flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="sv-h2 text-ink tabular-nums">
-                {data.stats.eligible} / {data.stats.target} ELIGIBLE REFERRALS —{' '}
-                {data.stats.remaining > 0 ? `${data.stats.remaining} MORE TO GO` : 'TARGET REACHED'}
-              </span>
-              <span className="sv-chip sv-chip--success tabular-nums">{pct}%</span>
+          {/* Dynamic 4-Step Progress Chips */}
+          <ReferralStepChips activeStep={activeStep} completedSteps={completedSteps} />
+
+          {/* Luminous Progress Ring + Bar Banner */}
+          <section className="rf-stage relative">
+            <div className="rf-glow-aura" aria-hidden="true" />
+            <div className="rf-glow-card-wrap">
+              <div className="rf-glow-card p-5 sm:p-7 flex flex-col sm:flex-row items-center gap-5 sm:gap-7">
+                <div className="relative shrink-0" style={{ width: RING_SIZE, height: RING_SIZE }}>
+                  <svg
+                    width={RING_SIZE}
+                    height={RING_SIZE}
+                    viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+                    className="-rotate-90"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx={RING_SIZE / 2}
+                      cy={RING_SIZE / 2}
+                      r={RING_RADIUS}
+                      fill="none"
+                      strokeWidth={RING_STROKE}
+                      className="rf-ring-track"
+                    />
+                    <circle
+                      cx={RING_SIZE / 2}
+                      cy={RING_SIZE / 2}
+                      r={RING_RADIUS}
+                      fill="none"
+                      strokeWidth={RING_STROKE}
+                      strokeLinecap="round"
+                      strokeDasharray={RING_CIRCUMFERENCE}
+                      strokeDashoffset={ringOffset}
+                      className="rf-ring-fill"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="sv-h2 text-ink font-bold tabular-nums leading-none">
+                      {pct}%
+                    </span>
+                    <span className="sv-micro text-ink-secondary tabular-nums mt-0.5">
+                      {data.stats.eligible}/{data.stats.target}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex-1 w-full min-w-0 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="sv-h2 text-ink m-0 tabular-nums">
+                      {data.stats.eligible} / {data.stats.target} Eligible Referrals
+                    </h2>
+                    <span className="sv-chip rf-shimmer-badge tabular-nums font-semibold">
+                      {data.stats.remaining > 0 ? `${data.stats.remaining} more to go` : 'Target reached'}
+                    </span>
+                  </div>
+                  <div
+                    className="rf-progress-track"
+                    role="progressbar"
+                    aria-label="Referral eligibility progress"
+                    aria-valuenow={pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div className="rf-progress-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p className="sv-micro text-ink-secondary m-0 leading-relaxed">
+                    Rejected, duplicate, and unverified referrals do not count toward your target.
+                    Retention waiting period: {data.campaign.retentionDays} days.
+                  </p>
+                </div>
+              </div>
             </div>
-            <div className="rf-progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-              <div className="rf-progress-fill" style={{ width: `${pct}%` }} />
-            </div>
-            <p className="sv-micro text-ink-secondary m-0">
-              Rejected, duplicate, and unverified referrals do not count toward your target.
-              Retention waiting period: {data.campaign.retentionDays} days.
-            </p>
-          </Card>
+          </section>
 
           {/* Share Link Card */}
-          <Card className="p-5 flex flex-col gap-3">
+          <section className="rf-glass-card p-5 flex flex-col gap-3.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="sv-h2 text-ink m-0">Your Personal Referral Link</h2>
               {data.referralCode && (
@@ -211,25 +302,24 @@ export function ReferralDashboardPage() {
                 </span>
               )}
             </div>
-            <div className="p-3 rounded-[var(--r-sm)] border border-line bg-canvas break-all sv-label text-ink">
+            <div className="p-3.5 rounded-[var(--r-md)] border border-line bg-canvas break-all sv-label text-ink min-w-0">
               {referralUrl || 'Generating link…'}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
                 type="button"
-                variant="primary"
-                leftIcon={<MessageCircle className="w-4 h-4" aria-hidden="true" />}
                 onClick={() => void handleShare('whatsapp')}
-                className="min-h-11"
+                className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-semibold cursor-pointer"
               >
-                Share on WhatsApp
-              </Button>
+                <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Share on WhatsApp</span>
+              </button>
               <Button
                 type="button"
                 variant="secondary"
                 leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
                 onClick={() => void handleShare('native')}
-                className="min-h-11"
+                className="min-h-12 flex-1 sm:flex-initial"
               >
                 Native Share
               </Button>
@@ -238,22 +328,22 @@ export function ReferralDashboardPage() {
                 variant="ghost"
                 leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
                 onClick={() => void handleCopy(referralUrl, 'Referral link')}
-                className="min-h-11 border border-line"
+                className="min-h-12 border border-line flex-1 sm:flex-initial"
               >
                 Copy Link
               </Button>
             </div>
-          </Card>
+          </section>
 
           {/* WhatsApp Channel Join + Unique Verification Code (Honest: Contact Verified only) */}
-          <Card className="p-5 flex flex-col gap-4">
+          <section className="rf-glass-card p-5 flex flex-col gap-4 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <ShieldCheck className="w-5 h-5 text-accent shrink-0" aria-hidden="true" />
                 <h2 className="sv-h2 text-ink m-0">WhatsApp Verification Step</h2>
               </div>
               {data.whatsapp.contactVerifiedAt ? (
-                <span className="sv-chip sv-chip--success">Contact Verified</span>
+                <span className="sv-chip rf-shimmer-badge font-semibold">Contact Verified</span>
               ) : data.participant.joinClaimedAt ? (
                 <span className="sv-chip sv-chip--warning">Join Claimed — Code Pending</span>
               ) : (
@@ -268,16 +358,16 @@ export function ReferralDashboardPage() {
             </p>
 
             {data.whatsapp.whatsappChannelUrl && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <a
                   href={data.whatsapp.whatsappChannelUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => void handleClaimJoin()}
-                  className="inline-flex items-center gap-2 min-h-11 px-4 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-4 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
                 >
                   <span>1. Join WhatsApp Channel</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary" aria-hidden="true" />
+                  <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
                 </a>
                 {!data.participant.joinClaimedAt && (
                   <Button
@@ -286,7 +376,7 @@ export function ReferralDashboardPage() {
                     size="sm"
                     loading={claimingJoin}
                     onClick={() => void handleClaimJoin()}
-                    className="min-h-11 border border-line"
+                    className="min-h-11 border border-line w-full sm:w-auto"
                   >
                     I clicked Join
                   </Button>
@@ -295,7 +385,7 @@ export function ReferralDashboardPage() {
             )}
 
             {data.whatsapp.code && !data.whatsapp.contactVerifiedAt && (
-              <div className="rf-code-box flex flex-col gap-3">
+              <div className="rf-code-box flex flex-col gap-3 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="sv-micro text-ink-secondary font-semibold uppercase">
                     2. Your Unique Verification Code
@@ -306,19 +396,19 @@ export function ReferralDashboardPage() {
                     </span>
                   )}
                 </div>
-                <div className="sv-h1 text-ink font-bold tabular-nums tracking-wider">
+                <div className="sv-h1 text-ink font-bold tabular-nums tracking-wider break-words">
                   {data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {data.whatsapp.clickToChatUrl ? (
                     <a
                       href={data.whatsapp.clickToChatUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 min-h-11 px-5 rounded-[var(--r-md)] bg-accent text-white sv-label font-semibold no-underline"
+                      className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-semibold no-underline"
                     >
-                      <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                      <span>Send Verification Code on WhatsApp</span>
+                      <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Send Verification Code</span>
                     </a>
                   ) : (
                     <span className="sv-micro text-warning">
@@ -337,13 +427,13 @@ export function ReferralDashboardPage() {
                         'Verification message',
                       )
                     }
-                    className="min-h-11"
+                    className="min-h-12 w-full sm:w-auto"
                   >
                     Copy Code
                   </Button>
                 </div>
                 {!data.whatsapp.webhookConfigured && (
-                  <p className="sv-micro text-ink-tertiary m-0">
+                  <p className="sv-micro text-ink-tertiary m-0 leading-relaxed">
                     Automatic webhook processing is not configured yet — once you send the code, an
                     administrator can review and mark Contact Verified.
                   </p>
@@ -353,7 +443,7 @@ export function ReferralDashboardPage() {
 
             {data.whatsapp.contactVerifiedAt && (
               <div
-                className="p-3 rounded-[var(--r-sm)] border border-line flex items-center gap-2"
+                className="p-3.5 rounded-[var(--r-md)] border border-line flex items-center gap-2.5"
                 style={{ backgroundColor: 'var(--success-soft)' }}
               >
                 <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
@@ -362,7 +452,7 @@ export function ReferralDashboardPage() {
                 </span>
               </div>
             )}
-          </Card>
+          </section>
 
           {/* Stats Grid */}
           <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -376,10 +466,13 @@ export function ReferralDashboardPage() {
               { label: 'Eligible', value: data.stats.eligible },
               { label: 'Rejected', value: data.stats.rejected },
             ].map((stat) => (
-              <Card key={stat.label} className="p-4 flex flex-col gap-1">
+              <div
+                key={stat.label}
+                className="rf-glass-card rf-card-glow-hover p-4 flex flex-col gap-1 min-w-0"
+              >
                 <span className="sv-micro text-ink-secondary">{stat.label}</span>
                 <span className="sv-h1 text-ink tabular-nums">{stat.value}</span>
-              </Card>
+              </div>
             ))}
           </section>
 
@@ -387,13 +480,15 @@ export function ReferralDashboardPage() {
           <section className="flex flex-col gap-3">
             <h2 className="sv-h2 text-ink m-0">My Referrals</h2>
             {(referralsQuery.data?.items ?? []).length === 0 ? (
-              <EmptyState
-                title="No referrals recorded yet"
-                description="Share your personal link above to invite friends."
-              />
+              <div className="rf-glass-card p-6">
+                <EmptyState
+                  title="No referrals recorded yet"
+                  description="Share your personal link above to invite friends."
+                />
+              </div>
             ) : (
               <>
-                <div className="hidden md:block rf-card-surface overflow-hidden">
+                <div className="hidden md:block rf-glass-card overflow-hidden">
                   <table className="sv-table w-full">
                     <thead>
                       <tr>
@@ -421,21 +516,21 @@ export function ReferralDashboardPage() {
                     </tbody>
                   </table>
                 </div>
-                <div className="md:hidden flex flex-col gap-2">
+                <div className="md:hidden flex flex-col gap-2.5">
                   {(referralsQuery.data?.items ?? []).map((row) => (
-                    <Card key={row.id} className="p-4 flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="sv-label font-semibold text-ink">{row.maskedName}</span>
+                    <div key={row.id} className="rf-glass-card p-4 flex flex-col gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="sv-label font-semibold text-ink break-words">{row.maskedName}</span>
                         <span className={statusChipClass(row.statusTone)}>{row.statusLabel}</span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 sv-micro text-ink-secondary tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 sv-micro text-ink-secondary tabular-nums">
                         <span>{row.maskedPhone}</span>
                         <span>{new Date(row.createdAt).toLocaleDateString('en-IN')}</span>
                       </div>
                       {row.reason && (
-                        <span className="sv-micro text-danger">{row.reason}</span>
+                        <span className="sv-micro text-danger break-words">{row.reason}</span>
                       )}
-                    </Card>
+                    </div>
                   ))}
                 </div>
               </>
@@ -443,24 +538,24 @@ export function ReferralDashboardPage() {
           </section>
 
           {/* Rewards preview */}
-          <Card className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+          <section className="rf-glass-card rf-card-glow-hover p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <Gift className="w-6 h-6 text-accent shrink-0" aria-hidden="true" />
-              <div>
+              <div className="min-w-0">
                 <h2 className="sv-h2 text-ink m-0">Reward Status</h2>
-                <p className="sv-label text-ink-secondary m-0">
+                <p className="sv-label text-ink-secondary m-0 leading-relaxed">
                   Manual admin approval is required before any reward is dispatched.
                 </p>
               </div>
             </div>
             <Link
               to="/referral/rewards"
-              className="inline-flex items-center justify-center min-h-11 px-4 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline shrink-0"
+              className="w-full sm:w-auto inline-flex items-center justify-center min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline shrink-0 rf-card-glow-hover"
             >
               View Rewards
             </Link>
-          </Card>
-        </div>
+          </section>
+        </motion.div>
       )}
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />

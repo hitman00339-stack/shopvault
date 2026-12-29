@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   CheckCircle2,
-  Lock,
   Phone,
   ShieldCheck,
   Sparkles,
@@ -22,7 +21,9 @@ import {
   sendReferralOtp,
   verifyReferralOtp,
 } from '../../../lib/referralApi';
-import { ReferralPublicShell } from './ReferralSharedChrome';
+import { ReferralPublicShell, ReferralStepChips } from './ReferralSharedChrome';
+
+const OTP_LENGTH = 6;
 
 export function ReferralRegisterPage() {
   const navigate = useNavigate();
@@ -34,9 +35,8 @@ export function ReferralRegisterPage() {
   const [phone, setPhone] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
 
-  const [otp, setOtp] = useState('');
-  const [verificationId, setVerificationId] = useState('');
-  const [otpProof, setOtpProof] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''));
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
 
@@ -46,6 +46,7 @@ export function ReferralRegisterPage() {
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
   const attribution = getStoredAttribution();
+  const otpValue = otpDigits.join('');
 
   useQuery({
     queryKey: ['referral', 'public-campaign'],
@@ -65,6 +66,59 @@ export function ReferralRegisterPage() {
     return () => window.clearTimeout(t);
   }, [cooldownSec]);
 
+  useEffect(() => {
+    if (step === 'otp') {
+      const t = window.setTimeout(() => otpRefs.current[0]?.focus(), 140);
+      return () => window.clearTimeout(t);
+    }
+  }, [step]);
+
+  const handleOtpBoxChange = (idx: number, raw: string) => {
+    const clean = raw.replace(/\D/g, '');
+    if (!clean) {
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        next[idx] = '';
+        return next;
+      });
+      return;
+    }
+
+    // Support paste or SMS autofill across multiple boxes
+    if (clean.length > 1) {
+      const chars = clean.slice(0, OTP_LENGTH).split('');
+      setOtpDigits((prev) => {
+        const next = [...prev];
+        chars.forEach((ch, offset) => {
+          if (idx + offset < OTP_LENGTH) next[idx + offset] = ch;
+        });
+        return next;
+      });
+      const focusIdx = Math.min(OTP_LENGTH - 1, idx + chars.length - 1);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    setOtpDigits((prev) => {
+      const next = [...prev];
+      next[idx] = clean;
+      return next;
+    });
+    if (idx < OTP_LENGTH - 1) {
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[idx] && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && idx < OTP_LENGTH - 1) {
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
   const handleSendOtp = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg(null);
@@ -72,8 +126,7 @@ export function ReferralRegisterPage() {
       setErrorMsg('Please enter your full name.');
       return;
     }
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 10) {
+    if (phone.replace(/\D/g, '').length < 10) {
       setErrorMsg('Please enter a valid 10-digit Indian mobile number.');
       return;
     }
@@ -90,6 +143,7 @@ export function ReferralRegisterPage() {
       });
       setCooldownSec(res.cooldownSec || 60);
       setDevOtpHint(res.devOtp ?? null);
+      setOtpDigits(Array(OTP_LENGTH).fill(''));
       setStep('otp');
       setToastTone('success');
       setToast('SMS OTP sent to your mobile number.');
@@ -107,8 +161,8 @@ export function ReferralRegisterPage() {
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!/^\d{6}$/.test(otp.trim())) {
-      setErrorMsg('Enter the 6-digit SMS OTP code.');
+    if (!/^\d{6}$/.test(otpValue)) {
+      setErrorMsg('Enter all 6 digits of your SMS OTP.');
       return;
     }
 
@@ -116,7 +170,7 @@ export function ReferralRegisterPage() {
     try {
       const res = await verifyReferralOtp({
         phone: phone.trim(),
-        otp: otp.trim(),
+        otp: otpValue,
         purpose: mode === 'login' ? 'LOGIN' : 'REGISTER',
       });
 
@@ -127,9 +181,6 @@ export function ReferralRegisterPage() {
       }
 
       if (res.verificationId && res.otpProof) {
-        setVerificationId(res.verificationId);
-        setOtpProof(res.otpProof);
-
         const reg = await registerReferralParticipant({
           fullName: fullName.trim(),
           phone: phone.trim(),
@@ -144,8 +195,8 @@ export function ReferralRegisterPage() {
         clearStoredAttribution();
         setStep('complete');
         setToastTone('success');
-        setToast('Registration complete! Welcome to the referral campaign.');
-        window.setTimeout(() => navigate('/referral/dashboard', { replace: true }), 500);
+        setToast('Mobile verified! Welcome to the referral campaign.');
+        window.setTimeout(() => navigate('/referral/dashboard', { replace: true }), 550);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Verification failed.');
@@ -154,41 +205,41 @@ export function ReferralRegisterPage() {
     }
   };
 
-  const entranceProps = shouldReduceMotion
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
-    : { initial: { opacity: 0, y: 16, scale: 0.985 }, animate: { opacity: 1, y: 0, scale: 1 } };
+  const slideMotion = shouldReduceMotion
+    ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } }
+    : {
+        initial: { opacity: 0, y: 12 },
+        animate: { opacity: 1, y: 0 },
+        exit: { opacity: 0, y: -10 },
+      };
 
   return (
     <ReferralPublicShell>
-      <div className="rf-stage max-w-lg mx-auto w-full py-2 sm:py-6 flex flex-col gap-5">
-        {/* Subtle floating ambient glow orbs & ring */}
-        <div className="rf-ambient-bg" aria-hidden="true">
-          <div className="rf-orb-1" />
-          <div className="rf-orb-2" />
-          <div className="rf-ring" />
-        </div>
-
+      <div className="rf-stage max-w-lg mx-auto w-full flex flex-col gap-5 pb-6">
         <motion.header
-          {...entranceProps}
-          transition={{ duration: 0.32, ease: [0.2, 0.8, 0.2, 1] }}
-          className="relative z-10 flex flex-col items-center text-center gap-2.5"
+          {...slideMotion}
+          transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+          className="flex flex-col items-center text-center gap-3"
         >
-          <span className="sv-chip rf-shimmer-badge font-semibold inline-flex items-center gap-1.5 px-3.5 py-1.5">
-            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Mobile OTP verification via SMS</span>
+          <span className="sv-chip rf-shimmer-badge font-semibold inline-flex items-center gap-1.5 px-4 py-1.5">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Instant Mobile OTP via SMS</span>
           </span>
           <h1 className="sv-h1 rf-shimmer-text m-0">
-            {mode === 'register' ? 'Join Referral Campaign' : 'Participant Sign In'}
+            {mode === 'register' ? 'Join Referral Campaign' : 'Welcome Back'}
           </h1>
-          <p className="sv-label text-ink-secondary m-0 max-w-md">
+          <p className="sv-label text-ink-secondary m-0 max-w-sm leading-relaxed">
             {mode === 'register'
-              ? 'Secure 10-digit mobile OTP. Get your unique referral link in seconds.'
-              : 'Sign in with your registered 10-digit mobile number.'}
+              ? 'Enter your name and 10-digit mobile number to unlock your personal referral link.'
+              : 'Sign in using your registered 10-digit mobile number.'}
           </p>
         </motion.header>
 
-        {/* Prominent New Member CTA vs muted Returning Sign In */}
-        <div className="relative z-10 flex flex-wrap items-center justify-center gap-2.5">
+        {/* 4-Step Progress Chips */}
+        <ReferralStepChips activeStep={1} completedSteps={step === 'complete' ? [1] : []} />
+
+        {/* Prominent New Member vs Subtle Returning Sign In */}
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -204,7 +255,7 @@ export function ReferralRegisterPage() {
             }`}
           >
             <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>New Member — Join Campaign</span>
+            <span>New Member — Start Now</span>
           </button>
           <button
             type="button"
@@ -224,7 +275,7 @@ export function ReferralRegisterPage() {
 
         {mode === 'register' && attribution.code && (
           <div
-            className="relative z-10 p-3 rounded-[var(--r-md)] border border-line flex items-center justify-center gap-2"
+            className="p-3 rounded-[var(--r-md)] border border-line flex items-center justify-center gap-2"
             style={{ backgroundColor: 'var(--success-soft)' }}
           >
             <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
@@ -234,164 +285,187 @@ export function ReferralRegisterPage() {
           </div>
         )}
 
-        {/* Luminous Glass Card with Animated Glow Border */}
-        <motion.div
-          {...entranceProps}
-          transition={{ duration: 0.36, delay: shouldReduceMotion ? 0 : 0.05, ease: [0.2, 0.8, 0.2, 1] }}
-          className="relative z-10"
-        >
+        {/* Luminous Glass Card with Animated Conic Border */}
+        <div className="relative">
           <div className="rf-glow-aura" aria-hidden="true" />
           <div className="rf-glow-card-wrap">
-            <div className="rf-glow-card rf-glow-inputs p-5 sm:p-7 flex flex-col gap-4">
-              {step === 'complete' ? (
-                <div className="py-6 flex flex-col items-center gap-3 text-center">
-                  <CheckCircle2 className="w-12 h-12 text-success" aria-hidden="true" />
-                  <h2 className="sv-h2 text-ink m-0">Mobile Verified ✓</h2>
-                  <p className="sv-label text-ink-secondary m-0">
-                    Redirecting to your Referral Dashboard…
-                  </p>
-                </div>
-              ) : step === 'details' ? (
-                <form onSubmit={handleSendOtp} className="flex flex-col gap-4">
-                  {mode === 'register' && (
+            <div className="rf-glow-card rf-glow-inputs p-5 sm:p-7 flex flex-col gap-5">
+              <AnimatePresence mode="wait">
+                {step === 'complete' ? (
+                  <motion.div
+                    key="step-complete"
+                    {...slideMotion}
+                    transition={{ duration: 0.25 }}
+                    className="py-6 flex flex-col items-center gap-3 text-center"
+                  >
+                    <CheckCircle2 className="w-12 h-12 text-success" aria-hidden="true" />
+                    <h2 className="sv-h2 text-ink m-0">Mobile Verified</h2>
+                    <p className="sv-label text-ink-secondary m-0">
+                      Opening your Referral Dashboard…
+                    </p>
+                  </motion.div>
+                ) : step === 'details' ? (
+                  <motion.form
+                    key={`step-details-${mode}`}
+                    {...slideMotion}
+                    transition={{ duration: 0.24 }}
+                    onSubmit={handleSendOtp}
+                    className="flex flex-col gap-4"
+                  >
+                    {mode === 'register' && (
+                      <Input
+                        label="Full Name"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Your full name"
+                        autoComplete="name"
+                        leftIcon={<User className="w-4 h-4" aria-hidden="true" />}
+                        required
+                      />
+                    )}
                     <Input
-                      label="Full Name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Your full name"
-                      leftIcon={<User className="w-4 h-4" aria-hidden="true" />}
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel"
+                      label="Mobile Number (10-digit Indian)"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="9876543210"
+                      leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
                       required
                     />
-                  )}
-                  <Input
-                    type="tel"
-                    inputMode="numeric"
-                    label="Mobile Number (10-digit Indian)"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="9876543210"
-                    leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
-                    required
-                  />
 
-                  {mode === 'register' && (
-                    <label className="flex items-start gap-2.5 cursor-pointer min-h-11 pt-1">
-                      <input
-                        type="checkbox"
-                        checked={consentAccepted}
-                        onChange={(e) => setConsentAccepted(e.target.checked)}
-                        className="mt-1 w-4 h-4 shrink-0"
-                      />
-                      <span className="sv-micro text-ink-secondary leading-relaxed">
-                        I agree to the{' '}
-                        <Link to="/referral/terms" className="text-accent underline">
-                          campaign rules and privacy notice
-                        </Link>
-                        , including anti-fraud review, retention waiting period, and manual reward approval.
+                    {mode === 'register' && (
+                      <label className="flex items-start gap-3 cursor-pointer min-h-11 pt-1">
+                        <input
+                          type="checkbox"
+                          checked={consentAccepted}
+                          onChange={(e) => setConsentAccepted(e.target.checked)}
+                          className="mt-0.5 w-5 h-5 shrink-0 accent-accent"
+                        />
+                        <span className="sv-micro text-ink-secondary leading-relaxed">
+                          I agree to the{' '}
+                          <Link to="/referral/terms" className="text-accent underline">
+                            campaign rules and privacy notice
+                          </Link>
+                          , including anti-fraud review, retention period, and manual reward approval.
+                        </span>
+                      </label>
+                    )}
+
+                    {errorMsg && (
+                      <p role="alert" className="sv-label text-danger m-0">
+                        {errorMsg}
+                      </p>
+                    )}
+
+                    <motion.button
+                      type="submit"
+                      disabled={busy}
+                      whileHover={shouldReduceMotion || busy ? undefined : { scale: 1.015 }}
+                      whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.985 }}
+                      className="rf-glow-btn w-full min-h-13 px-6 rounded-[var(--r-md)] sv-body font-semibold inline-flex items-center justify-center gap-2 cursor-pointer rf-sticky-mobile-cta"
+                    >
+                      <span>{busy ? 'Sending SMS OTP…' : 'Send Verification Code'}</span>
+                      {!busy && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
+                    </motion.button>
+                  </motion.form>
+                ) : (
+                  <motion.form
+                    key="step-otp"
+                    {...slideMotion}
+                    transition={{ duration: 0.24 }}
+                    onSubmit={handleVerifyOtp}
+                    className="flex flex-col gap-5"
+                  >
+                    <div className="flex flex-col items-center text-center gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 sv-label font-semibold text-ink">
+                        <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                        <span>Enter 6-digit SMS OTP</span>
                       </span>
-                    </label>
-                  )}
-
-                  {errorMsg && (
-                    <p role="alert" className="sv-label text-danger m-0">
-                      {errorMsg}
-                    </p>
-                  )}
-
-                  <motion.button
-                    type="submit"
-                    disabled={busy}
-                    whileHover={shouldReduceMotion || busy ? undefined : { scale: 1.015 }}
-                    whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.98 }}
-                    className="rf-glow-btn w-full min-h-13 px-6 rounded-[var(--r-md)] sv-body font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <span>{busy ? 'Sending SMS OTP…' : 'Send Verification Code'}</span>
-                    {!busy && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
-                  </motion.button>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyOtp} className="flex flex-col gap-4">
-                  <div className="flex items-center justify-center gap-2 text-ink-secondary sv-label">
-                    <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                    <span>Enter the 6-digit code sent via SMS.</span>
-                  </div>
-
-                  {devOtpHint && (
-                    <div
-                      className="p-2.5 rounded-[var(--r-sm)] border border-line sv-micro text-ink"
-                      style={{ backgroundColor: 'var(--warning-soft)' }}
-                    >
-                      Dev-only test code: <strong>{devOtpHint}</strong>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Sent to {phone.trim()}
+                      </span>
                     </div>
-                  )}
 
-                  <Input
-                    type="text"
-                    inputMode="numeric"
-                    label="6-digit SMS OTP"
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    leftIcon={<Lock className="w-4 h-4" aria-hidden="true" />}
-                    autoFocus
-                    required
-                  />
+                    {devOtpHint && (
+                      <div
+                        className="p-2.5 rounded-[var(--r-sm)] border border-line sv-micro text-ink text-center"
+                        style={{ backgroundColor: 'var(--warning-soft)' }}
+                      >
+                        Dev-only test code: <strong>{devOtpHint}</strong>
+                      </div>
+                    )}
 
-                  {errorMsg && (
-                    <p role="alert" className="sv-label text-danger m-0">
-                      {errorMsg}
-                    </p>
-                  )}
+                    <div className="rf-otp-grid" role="group" aria-label="6-digit SMS OTP">
+                      {otpDigits.map((digit, idx) => (
+                        <input
+                          key={idx}
+                          ref={(el) => {
+                            otpRefs.current[idx] = el;
+                          }}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                          aria-label={`OTP digit ${idx + 1}`}
+                          value={digit}
+                          onChange={(e) => handleOtpBoxChange(idx, e.target.value)}
+                          onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                          className={`rf-otp-box ${digit ? 'rf-otp-box--filled' : ''}`.trim()}
+                        />
+                      ))}
+                    </div>
 
-                  <motion.button
-                    type="submit"
-                    disabled={busy}
-                    whileHover={shouldReduceMotion || busy ? undefined : { scale: 1.015 }}
-                    whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.98 }}
-                    className="rf-glow-btn w-full min-h-13 px-6 rounded-[var(--r-md)] sv-body font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <span>
-                      {busy
-                        ? 'Verifying…'
-                        : mode === 'login'
-                          ? 'Verify & Sign In'
-                          : 'Verify & Complete Registration'}
-                    </span>
-                  </motion.button>
+                    {errorMsg && (
+                      <p role="alert" className="sv-label text-danger m-0 text-center">
+                        {errorMsg}
+                      </p>
+                    )}
 
-                  <div className="flex items-center justify-between gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setStep('details');
-                        setOtp('');
-                        setErrorMsg(null);
-                      }}
-                      className="min-h-11"
+                    <motion.button
+                      type="submit"
+                      disabled={busy || otpValue.length < 6}
+                      whileHover={shouldReduceMotion || busy ? undefined : { scale: 1.015 }}
+                      whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.985 }}
+                      className="rf-glow-btn w-full min-h-13 px-6 rounded-[var(--r-md)] sv-body font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      Edit details
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={cooldownSec > 0 || busy}
-                      onClick={() => void handleSendOtp()}
-                      className="min-h-11"
-                    >
-                      {cooldownSec > 0 ? `Resend in ${cooldownSec}s` : 'Resend SMS OTP'}
-                    </Button>
-                  </div>
-                  {verificationId && otpProof && (
-                    <span className="sv-micro text-success text-center">OTP verified. Finalizing…</span>
-                  )}
-                </form>
-              )}
+                      <span>{busy ? 'Verifying…' : 'Verify & Continue'}</span>
+                      {!busy && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
+                    </motion.button>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setStep('details');
+                          setOtpDigits(Array(OTP_LENGTH).fill(''));
+                          setErrorMsg(null);
+                        }}
+                        className="min-h-11"
+                      >
+                        Edit number
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={cooldownSec > 0 || busy}
+                        onClick={() => void handleSendOtp()}
+                        className="min-h-11"
+                      >
+                        {cooldownSec > 0 ? `Resend in ${cooldownSec}s` : 'Resend SMS OTP'}
+                      </Button>
+                    </div>
+                  </motion.form>
+                )}
+              </AnimatePresence>
             </div>
           </div>
-        </motion.div>
+        </div>
       </div>
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />

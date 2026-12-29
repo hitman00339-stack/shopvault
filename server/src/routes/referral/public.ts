@@ -205,7 +205,11 @@ router.post('/send-otp', otpSendLimiter, async (req: Request, res: Response): Pr
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const normalizedPhone = normalizePhone(
-      typeof body.phone === 'string' ? body.phone : null,
+      typeof body.phone === 'string'
+        ? body.phone
+        : typeof body.mobile === 'string'
+          ? body.mobile
+          : null,
     );
     if (!normalizedPhone) {
       res.status(400).json({ error: 'Enter a valid mobile number (e.g. 10-digit Indian mobile).' });
@@ -293,7 +297,11 @@ router.post('/verify-otp', authLimiter, async (req: Request, res: Response): Pro
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const normalizedPhone = normalizePhone(
-      typeof body.phone === 'string' ? body.phone : null,
+      typeof body.phone === 'string'
+        ? body.phone
+        : typeof body.mobile === 'string'
+          ? body.mobile
+          : null,
     );
     const otp = getOptionalString(body.otp, 10);
     if (!normalizedPhone || !otp) {
@@ -392,7 +400,11 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
     const body = (req.body ?? {}) as Record<string, unknown>;
     const fullName = getOptionalString(body.fullName, 120);
     const normalizedPhone = normalizePhone(
-      typeof body.phone === 'string' ? body.phone : null,
+      typeof body.phone === 'string'
+        ? body.phone
+        : typeof body.mobile === 'string'
+          ? body.mobile
+          : null,
     );
     const consentAccepted =
       body.consentAccepted === true || body.termsAccepted === true;
