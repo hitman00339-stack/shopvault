@@ -102,6 +102,31 @@ const ReferralCapturePage = lazy(() =>
     default: m.ReferralCapturePage,
   })),
 );
+const ReferralAdminOverviewPage = lazy(() =>
+  import('./modules/referral/admin/ReferralAdminOverviewPage').then((m) => ({
+    default: m.ReferralAdminOverviewPage,
+  })),
+);
+const ReferralAdminCampaignsPage = lazy(() =>
+  import('./modules/referral/admin/ReferralAdminCampaignsPage').then((m) => ({
+    default: m.ReferralAdminCampaignsPage,
+  })),
+);
+const ReferralAdminParticipantsPage = lazy(() =>
+  import('./modules/referral/admin/ReferralAdminParticipantsPage').then((m) => ({
+    default: m.ReferralAdminParticipantsPage,
+  })),
+);
+const ReferralAdminFraudPage = lazy(() =>
+  import('./modules/referral/admin/ReferralAdminFraudPage').then((m) => ({
+    default: m.ReferralAdminFraudPage,
+  })),
+);
+const ReferralAdminRewardsPage = lazy(() =>
+  import('./modules/referral/admin/ReferralAdminRewardsPage').then((m) => ({
+    default: m.ReferralAdminRewardsPage,
+  })),
+);
 import { DashboardPage as UserDashboardPage } from './pages/user/DashboardPage';
 import { DiscoverPage } from './pages/user/DiscoverPage';
 import { DealDetailPage } from './pages/user/DealDetailPage';
@@ -558,6 +583,66 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <AdminSupportPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/referrals"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <ReferralAdminOverviewPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/referrals/campaigns"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <ReferralAdminCampaignsPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/referrals/participants"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <ReferralAdminParticipantsPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/referrals/fraud"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <ReferralAdminFraudPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/referrals/rewards"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <ReferralAdminRewardsPage />
+                  </Suspense>
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />

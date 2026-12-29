@@ -215,6 +215,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       icon: <Truck className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
+      to: '/admin/referrals',
+      label: 'Referrals',
+      shortLabel: 'Referrals',
+      icon: <Users className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
       to: '/admin/commissions',
       label: 'Commissions',
       shortLabel: 'Commissions',
