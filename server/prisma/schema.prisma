@@ -433,3 +433,416 @@ model VineReceivedLog {
   @@index([isUnknown, receivedAt])
   @@map("vine_received_logs")
 }
+
+// =====================================================================
+// ISOLATED WHATSAPP REFERRAL & REWARD MODULE (additive referral_* tables)
+// Zero FKs or modifications to existing ShopVault models.
+// =====================================================================
+
+model ReferralCampaign {
+  id                   String    @id @default(cuid())
+  slug                 String    @unique
+  title                String
+  heroHeadline         String    @default("INVITE 20. WIN REWARDS.")
+  heroSubtitle         String    @default("Invite 20 genuine friends, complete WhatsApp code verification, and qualify after the retention period.")
+  description          String    @default("")
+  rulesText            String    @default("")
+  faqJson              Json?
+  privacyText          String    @default("")
+  supportContact       String?
+  status               String    @default("ACTIVE") // DRAFT | ACTIVE | PAUSED | CLOSED
+  targetReferrals      Int       @default(20)
+  retentionDays        Int       @default(7)
+  maxWinners           Int?
+  whatsappChannelUrl   String?
+  whatsappVerifyNumber String?
+  fraudConfigJson      Json?
+  startsAt             DateTime?
+  endsAt               DateTime?
+  createdByAdminId     String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  products          ReferralCampaignProduct[]
+  participants      ReferralParticipant[]
+  codes             ReferralCode[]
+  visits            ReferralVisit[]
+  records           ReferralRecord[]
+  otpVerifications  ReferralOtpVerification[]
+  fraudFlags        ReferralFraudFlag[]
+  rewards           ReferralReward[]
+  rewardClaims      ReferralRewardClaim[]
+  statusHistories   ReferralStatusHistory[]
+  auditLogs         ReferralAdminAuditLog[]
+
+  @@index([status])
+  @@index([slug, status])
+  @@map("referral_campaigns")
+}
+
+model ReferralCampaignProduct {
+  id          String   @id @default(cuid())
+  campaignId  String
+  campaign    ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  imageUrl    String?
+  stock       Int      @default(0)
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  rewards ReferralReward[]
+
+  @@index([campaignId, isActive])
+  @@map("referral_campaign_products")
+}
+
+model ReferralParticipant {
+  id                         String    @id @default(cuid())
+  campaignId                 String
+  campaign                   ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  fullName                   String
+  normalizedPhone            String
+  phoneLast4                 String
+  email                      String?
+  status                     String    @default("REGISTERED") // REGISTERED | OTP_VERIFIED | CONTACT_VERIFIED | SUSPENDED
+  otpVerifiedAt              DateTime?
+  joinClaimedAt              DateTime?
+  whatsappVerifyCode         String?   @unique
+  whatsappVerifyCodeExpiresAt DateTime?
+  whatsappVerifyCodeUsedAt   DateTime?
+  contactVerifiedAt          DateTime?
+  contactVerifiedMethod      String?   // WHATSAPP_WEBHOOK | ADMIN_MANUAL
+  whatsappWebhookMessageId   String?
+  whatsappSenderHash         String?
+  deviceRiskHash             String?
+  signupIpHash               String?
+  consentAcceptedAt          DateTime?
+  consentVersion             String?
+  isSuspended                Boolean   @default(false)
+  suspendReason              String?
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+
+  sessions            ReferralSession[]
+  referralCodes       ReferralCode[]
+  referralsGiven      ReferralRecord[] @relation("ReferrerParticipant")
+  referralReceived    ReferralRecord[] @relation("ReferredParticipant")
+  otpVerifications    ReferralOtpVerification[]
+  deviceRiskSignals   ReferralDeviceRiskSignal[]
+  ipRiskEvents        ReferralIpRiskEvent[]
+  fraudFlags          ReferralFraudFlag[]
+  rewardClaims        ReferralRewardClaim[]
+  statusHistories     ReferralStatusHistory[]
+
+  @@unique([campaignId, normalizedPhone])
+  @@index([campaignId, status])
+  @@index([campaignId, createdAt])
+  @@index([deviceRiskHash])
+  @@index([signupIpHash])
+  @@map("referral_participants")
+}
+
+model ReferralSession {
+  id            String    @id @default(cuid())
+  participantId String
+  participant   ReferralParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  tokenHash     String    @unique
+  ipHash        String?
+  userAgentHash String?
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  lastUsedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([participantId])
+  @@index([expiresAt])
+  @@map("referral_sessions")
+}
+
+model ReferralCode {
+  id            String    @id @default(cuid())
+  campaignId    String
+  campaign      ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  participantId String
+  participant   ReferralParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  code          String    @unique
+  isActive      Boolean   @default(true)
+  shareCount    Int       @default(0)
+  createdAt     DateTime  @default(now())
+
+  visits  ReferralVisit[]
+  records ReferralRecord[]
+
+  @@index([campaignId, participantId])
+  @@map("referral_codes")
+}
+
+model ReferralVisit {
+  id                 String    @id @default(cuid())
+  campaignId         String
+  campaign           ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  referralCodeId     String
+  referralCode       ReferralCode @relation(fields: [referralCodeId], references: [id], onDelete: Cascade)
+  attributionTokenId String    @unique
+  ipHash             String?
+  deviceRiskHash     String?
+  userAgentHash      String?
+  referrerHeader     String?
+  consumedAt         DateTime?
+  expiresAt          DateTime
+  createdAt          DateTime  @default(now())
+
+  @@index([campaignId, referralCodeId])
+  @@index([ipHash, createdAt])
+  @@index([deviceRiskHash, createdAt])
+  @@map("referral_visits")
+}
+
+model ReferralRecord {
+  id                         String    @id @default(cuid())
+  campaignId                 String
+  campaign                   ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  referralCodeId             String
+  referralCode               ReferralCode @relation(fields: [referralCodeId], references: [id], onDelete: Restrict)
+  referrerParticipantId      String
+  referrer                   ReferralParticipant @relation("ReferrerParticipant", fields: [referrerParticipantId], references: [id], onDelete: Cascade)
+  referredParticipantId      String
+  referred                   ReferralParticipant @relation("ReferredParticipant", fields: [referredParticipantId], references: [id], onDelete: Cascade)
+  state                      String    @default("REGISTRATION_STARTED")
+  fraudScore                 Int       @default(0)
+  fraudCategory              String    @default("NORMAL") // NORMAL | REVIEW | HOLD | INVESTIGATION
+  rejectionReason            String?
+  otpVerifiedAt              DateTime?
+  joinClaimedAt              DateTime?
+  contactVerifiedAt          DateTime?
+  contactVerifiedMethod      String?   // WHATSAPP_WEBHOOK | ADMIN_MANUAL
+  whatsappWebhookMessageId   String?
+  whatsappSenderHash         String?
+  fraudCheckedAt             DateTime?
+  membershipVerifiedAt       DateTime? // ONLY independent/manual evidence, never faked
+  retentionEndsAt            DateTime?
+  retentionVerifiedAt        DateTime?
+  eligibleAt                 DateTime?
+  rewardApprovedAt           DateTime?
+  rewardDispatchedAt         DateTime?
+  rewardDeliveredAt          DateTime?
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
+
+  fraudFlags      ReferralFraudFlag[]
+  fraudReviews    ReferralFraudReview[]
+  statusHistories ReferralStatusHistory[]
+
+  @@unique([campaignId, referredParticipantId])
+  @@index([campaignId, referrerParticipantId, state])
+  @@index([campaignId, state])
+  @@index([fraudCategory])
+  @@index([retentionEndsAt])
+  @@map("referral_records")
+}
+
+model ReferralOtpVerification {
+  id             String    @id @default(cuid())
+  campaignId     String
+  campaign       ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  participantId  String?
+  participant    ReferralParticipant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+  normalizedPhone String
+  targetChannel  String    // EMAIL_RESEND | SMS_FAST2SMS | SMS_MSG91 | SMS_TWILIO | SMS_AWS_SNS | DEV_MOCK
+  destinationHash String
+  codeHash       String
+  purpose        String    @default("REGISTER") // REGISTER | LOGIN
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  ipHash         String?
+  expiresAt      DateTime
+  verifiedAt     DateTime?
+  consumedAt     DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([campaignId, normalizedPhone, createdAt])
+  @@index([destinationHash, createdAt])
+  @@index([ipHash, createdAt])
+  @@map("referral_otp_verifications")
+}
+
+model ReferralDeviceRiskSignal {
+  id             String   @id @default(cuid())
+  participantId  String
+  participant    ReferralParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  deviceRiskHash String
+  platformHint   String?
+  localeHint     String?
+  tzOffsetMin    Int?
+  screenBucket   String?
+  seenCount      Int      @default(1)
+  firstSeenAt    DateTime @default(now())
+  lastSeenAt     DateTime @default(now())
+
+  @@unique([participantId, deviceRiskHash])
+  @@index([deviceRiskHash])
+  @@map("referral_device_risk_signals")
+}
+
+model ReferralIpRiskEvent {
+  id            String   @id @default(cuid())
+  participantId String?
+  participant   ReferralParticipant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+  ipHash        String
+  eventType     String   // VISIT | OTP_SEND | REGISTER | LOGIN | WHATSAPP_VERIFY
+  proxySuspect  Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  @@index([ipHash, eventType, createdAt])
+  @@index([participantId])
+  @@map("referral_ip_risk_events")
+}
+
+model ReferralFraudFlag {
+  id            String   @id @default(cuid())
+  campaignId    String
+  campaign      ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  participantId String
+  participant   ReferralParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  referralId    String?
+  referral      ReferralRecord? @relation(fields: [referralId], references: [id], onDelete: Cascade)
+  signalCode    String   // DEVICE_CLUSTER | VELOCITY_SPIKE | IP_REPEAT | PROXY_HEADER | SELF_REFERRAL | DUPLICATE_PHONE
+  weight        Int
+  summary       String
+  metaJson      Json?
+  isResolved    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  @@index([campaignId, isResolved])
+  @@index([participantId])
+  @@index([referralId])
+  @@map("referral_fraud_flags")
+}
+
+model ReferralFraudReview {
+  id              String   @id @default(cuid())
+  referralId      String
+  referral        ReferralRecord @relation(fields: [referralId], references: [id], onDelete: Cascade)
+  adminUserId     String
+  adminEmail      String?
+  decision        String   // APPROVE | REJECT | REQUEST_VERIFICATION | CONTACT_VERIFY_MANUAL | MEMBERSHIP_VERIFY_MANUAL
+  previousScore   Int
+  newScore        Int
+  previousState   String
+  newState        String
+  note            String
+  createdAt       DateTime @default(now())
+
+  @@index([referralId, createdAt])
+  @@index([adminUserId])
+  @@map("referral_fraud_reviews")
+}
+
+model ReferralStatusHistory {
+  id            String   @id @default(cuid())
+  campaignId    String
+  campaign      ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  participantId String?
+  participant   ReferralParticipant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+  referralId    String?
+  referral      ReferralRecord? @relation(fields: [referralId], references: [id], onDelete: Cascade)
+  fromState     String?
+  toState       String
+  actorType     String   // SYSTEM | PARTICIPANT | ADMIN | WHATSAPP_WEBHOOK
+  actorId       String?
+  note          String?
+  metaJson      Json?
+  createdAt     DateTime @default(now())
+
+  @@index([campaignId, createdAt])
+  @@index([referralId, createdAt])
+  @@index([participantId, createdAt])
+  @@map("referral_status_history")
+}
+
+model ReferralReward {
+  id                String   @id @default(cuid())
+  campaignId        String
+  campaign          ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  campaignProductId String?
+  campaignProduct   ReferralCampaignProduct? @relation(fields: [campaignProductId], references: [id], onDelete: SetNull)
+  title             String
+  description       String?
+  imageUrl          String?
+  requiredEligible  Int      @default(20)
+  stock             Int      @default(0)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  claims ReferralRewardClaim[]
+
+  @@index([campaignId, isActive])
+  @@map("referral_rewards")
+}
+
+model ReferralRewardClaim {
+  id                String    @id @default(cuid())
+  campaignId        String
+  campaign          ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  rewardId          String
+  reward            ReferralReward @relation(fields: [rewardId], references: [id], onDelete: Restrict)
+  participantId     String
+  participant       ReferralParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  eligibleCountSnap Int
+  status            String    @default("PENDING_APPROVAL") // PENDING_APPROVAL | APPROVED | REJECTED | DISPATCHED | DELIVERED
+  approvedByAdminId String?
+  approvedAt        DateTime?
+  rejectedReason    String?
+  adminNote         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  delivery ReferralRewardDelivery?
+
+  @@unique([campaignId, participantId, rewardId])
+  @@index([campaignId, status])
+  @@map("referral_reward_claims")
+}
+
+model ReferralRewardDelivery {
+  id             String    @id @default(cuid())
+  claimId        String    @unique
+  claim          ReferralRewardClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  recipientName  String?
+  shippingAddr   String?
+  courierName    String?
+  trackingNumber String?
+  trackingUrl    String?
+  status         String    @default("PENDING") // PENDING | DISPATCHED | DELIVERED
+  dispatchedAt   DateTime?
+  deliveredAt    DateTime?
+  notes          String?
+  updatedByAdminId String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@map("referral_reward_deliveries")
+}
+
+model ReferralAdminAuditLog {
+  id          String   @id @default(cuid())
+  campaignId  String?
+  campaign    ReferralCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  adminUserId String
+  adminEmail  String?
+  action      String
+  entityType  String
+  entityId    String
+  summary     String
+  metaJson    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([campaignId, createdAt])
+  @@index([entityType, entityId])
+  @@index([adminUserId])
+  @@map("referral_admin_audit_logs")
+}
