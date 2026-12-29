@@ -1,7 +1,8 @@
 import { prisma } from '../prisma';
+import { sendWhatsAppText } from '../services/referral/whatsappSender';
 import {
   sendAdminExchangeOrderEmail,
-  sendMediatorReviewReminderEmail,
+  sendOverdueReviewReminderEmail,
 } from '../utils/mailer';
 import { cleanupOldSupabaseUploads } from '../utils/supabaseStorage';
 import {
@@ -14,8 +15,18 @@ import {
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
-const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
+const REMINDER_BATCH_CAP = 25;
+
+function getOverdueThresholdHours(): number {
+  const raw = Number(process.env.OVERDUE_REVIEW_THRESHOLD_HOURS ?? 240);
+  return Number.isFinite(raw) && raw > 0 ? raw : 240;
+}
+
+function getReminderCooldownHours(): number {
+  const raw = Number(process.env.MEDIATOR_REMINDER_COOLDOWN_HOURS ?? 24);
+  return Number.isFinite(raw) && raw > 0 ? raw : 24;
+}
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
   const istHourStr = new Intl.DateTimeFormat('en-US', {
@@ -133,20 +144,34 @@ export async function processMediatorTenDayReminders(): Promise<{
   remindedCount: number;
   orderIds: string[];
 }> {
+  const thresholdMs = getOverdueThresholdHours() * ONE_HOUR_MS;
+  const cooldownMs = getReminderCooldownHours() * ONE_HOUR_MS;
+  const now = Date.now();
+  const cooldownCutoff = new Date(now - cooldownMs);
+
   const candidates = await prisma.order.findMany({
     where: {
       adminVerificationStatus: 'VERIFIED',
+      reviewSubmittedAt: null,
       OR: [
         { finalReviewScreenshotUrl: null },
         { finalReviewScreenshotUrl: '' },
       ],
-      mediatorReminderSentAt: null,
-      reviewApprovalStatus: 'NONE',
+      reviewApprovalStatus: { in: ['NONE', ''] },
+      AND: [
+        {
+          OR: [
+            { mediatorReminderSentAt: null },
+            { mediatorReminderSentAt: { lte: cooldownCutoff } },
+          ],
+        },
+      ],
     },
     include: {
       product: { select: { name: true } },
     },
-    take: 50,
+    orderBy: { createdAt: 'asc' },
+    take: REMINDER_BATCH_CAP,
   });
 
   const adminUsers = await prisma.user.findMany({
@@ -154,17 +179,25 @@ export async function processMediatorTenDayReminders(): Promise<{
     select: { id: true },
   });
 
-  const now = Date.now();
   const remindedIds: string[] = [];
 
   for (const order of candidates) {
     const baseline = (order.createdAt ?? order.submittedAt).getTime();
-    if (!Number.isFinite(baseline) || baseline + TEN_DAYS_MS > now) continue;
+    if (!Number.isFinite(baseline) || baseline + thresholdMs > now) continue;
+
+    // Extra defensive cooldown guard in case caller tests with mocked records
+    if (
+      order.mediatorReminderSentAt &&
+      now - order.mediatorReminderSentAt.getTime() < cooldownMs
+    ) {
+      continue;
+    }
 
     const daysOverdue = Math.max(
       1,
-      Math.floor((now - (baseline + TEN_DAYS_MS)) / (24 * 60 * 60 * 1000)),
+      Math.floor((now - (baseline + thresholdMs)) / (24 * ONE_HOUR_MS)),
     );
+    const nextReminderCount = (order.mediatorReminderCount ?? 0) + 1;
     const cleanMedName = order.mediatorName.trim();
 
     const mediatorUser = cleanMedName
@@ -177,16 +210,67 @@ export async function processMediatorTenDayReminders(): Promise<{
         })
       : null;
 
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { mediatorReminderSentAt: new Date() },
-    });
-
     const orderRef = order.orderId || order.id.slice(-6);
     const productName = order.product?.name || 'ShopVault Deal';
     const shortProductName = getShortProductName(productName);
     const mediatorDisplayName = mediatorUser?.name || cleanMedName;
-    const targetPhone = mediatorUser?.phone || order.whatsappNumber || '';
+    const mediatorPhone = mediatorUser?.phone?.trim() || '';
+    const targetVoicePhone = mediatorPhone || order.whatsappNumber || '';
+
+    // 1. Send reminder to responsible mediator: WhatsApp first -> Email fallback
+    let reminderChannel: 'WHATSAPP' | 'EMAIL' | 'NONE' = 'NONE';
+    let reminderStatus: 'SENT' | 'FAILED' = 'FAILED';
+
+    if (mediatorPhone) {
+      const waMsg = [
+        `⏰ ShopVault Overdue Review Reminder (${daysOverdue}d overdue)`,
+        `Order #${orderRef} — ${productName}`,
+        `Reviewer: ${order.reviewerProfileName}`,
+        `Review/rating proof is still pending past the deadline. Please submit or follow up in Pending Reviews.`,
+      ].join('\n');
+      const waRes = await sendWhatsAppText(mediatorPhone, waMsg);
+      if (waRes.ok) {
+        reminderChannel = 'WHATSAPP';
+        reminderStatus = 'SENT';
+      }
+    }
+
+    if (reminderStatus !== 'SENT' && mediatorUser?.email) {
+      try {
+        await sendOverdueReviewReminderEmail(mediatorUser.email, {
+          orderRef,
+          productName,
+          orderDate: order.orderDate,
+          reviewerProfileName: order.reviewerProfileName,
+          daysOverdue,
+          recipientRole: 'MEDIATOR',
+        });
+        reminderChannel = 'EMAIL';
+        reminderStatus = 'SENT';
+      } catch (err) {
+        console.warn('Mediator overdue email fallback warning:', err);
+        reminderChannel = 'EMAIL';
+        reminderStatus = 'FAILED';
+      }
+    }
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        mediatorReminderSentAt: new Date(now),
+        mediatorReminderChannel: reminderChannel,
+        mediatorReminderStatus: reminderStatus,
+        mediatorReminderCount: nextReminderCount,
+      },
+    });
+
+    console.info('[mediator-reminder]', {
+      orderId: order.id,
+      daysOverdue,
+      channel: reminderChannel,
+      status: reminderStatus,
+      count: nextReminderCount,
+    });
 
     const notificationRows: Array<{
       userId: string;
@@ -195,11 +279,15 @@ export async function processMediatorTenDayReminders(): Promise<{
       type: string;
     }> = [];
 
+    // Notify Admins on first overdue and escalate clearly on repeat overdue (count >= 2)
     for (const admin of adminUsers) {
       notificationRows.push({
         userId: admin.id,
-        title: `Overdue Review (${daysOverdue}d)`,
-        message: `Order #${orderRef} (${productName}${mediatorDisplayName ? ` · Mediator: ${mediatorDisplayName}` : ''}) passed 10 days without a review/rating upload.`,
+        title:
+          nextReminderCount >= 2
+            ? `Repeat Overdue Escalation (#${nextReminderCount} · ${daysOverdue}d)`
+            : `Overdue Review (${daysOverdue}d)`,
+        message: `Order #${orderRef} (${productName}${mediatorDisplayName ? ` · Mediator: ${mediatorDisplayName}` : ''}) passed deadline without review/rating upload. Reminder: ${reminderChannel}/${reminderStatus}.`,
         type: 'WARNING',
       });
     }
@@ -208,12 +296,13 @@ export async function processMediatorTenDayReminders(): Promise<{
       notificationRows.push({
         userId: mediatorUser.id,
         title: `Pending Review Overdue (${daysOverdue}d)`,
-        message: `Order #${orderRef} (${productName}) passed its 10-day window. Please submit or request the review/rating proof.`,
+        message: `Order #${orderRef} (${productName}) is ${daysOverdue} day(s) overdue. Please submit or request the review/rating proof.`,
         type: 'WARNING',
       });
     }
 
     if (
+      nextReminderCount === 1 &&
       order.userId &&
       order.userId !== mediatorUser?.id &&
       !adminUsers.some((a) => a.id === order.userId)
@@ -237,10 +326,11 @@ export async function processMediatorTenDayReminders(): Promise<{
       );
     }
 
-    if (targetPhone && cleanMedName) {
+    // Keep existing voice call only on the first reminder to avoid daily call spam
+    if (nextReminderCount === 1 && targetVoicePhone && cleanMedName) {
       tasks.push(
         triggerHindiVoiceCall(
-          targetPhone,
+          targetVoicePhone,
           buildMediatorReminderHindiMessage(shortProductName),
           {
             type: 'MEDIATOR_REMINDER',
@@ -251,19 +341,6 @@ export async function processMediatorTenDayReminders(): Promise<{
             productName: shortProductName,
           },
         ),
-      );
-    }
-
-    if (mediatorUser?.email) {
-      tasks.push(
-        sendMediatorReviewReminderEmail(mediatorUser.email, {
-          orderRef,
-          productName,
-          orderDate: order.orderDate,
-          reviewerProfileName: order.reviewerProfileName,
-        }).catch((err) => {
-          console.warn('Mediator review email reminder warning:', err);
-        }),
       );
     }
 

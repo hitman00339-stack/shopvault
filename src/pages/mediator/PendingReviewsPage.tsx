@@ -191,7 +191,20 @@ export function PendingReviewsPage() {
     {
       key: 'status',
       header: 'Status',
-      render: () => <Chip tone="warning">Review/Rating Not Submitted</Chip>,
+      render: (row) => (
+        <div className="flex flex-col gap-1 items-start">
+          <Chip tone="warning">Review/Rating Not Submitted</Chip>
+          {row.mediatorReminderSentAt && (
+            <span className="sv-micro text-ink-tertiary tabular-nums">
+              Reminded {row.mediatorReminderSentAt.slice(0, 10)}
+              {row.mediatorReminderChannel ? ` · ${row.mediatorReminderChannel}` : ''}
+              {row.mediatorReminderCount && row.mediatorReminderCount > 1
+                ? ` (${row.mediatorReminderCount}x)`
+                : ''}
+            </span>
+          )}
+        </div>
+      ),
     },
     {
       key: 'commission',
@@ -471,8 +484,21 @@ export function PendingReviewsPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <Chip tone="warning">Review/Rating Not Submitted</Chip>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-col gap-1 items-start">
+                        <Chip tone="warning">Review/Rating Not Submitted</Chip>
+                        {row.mediatorReminderSentAt && (
+                          <span className="sv-micro text-ink-tertiary tabular-nums">
+                            Reminded {row.mediatorReminderSentAt.slice(0, 10)}
+                            {row.mediatorReminderChannel
+                              ? ` · ${row.mediatorReminderChannel}`
+                              : ''}
+                            {row.mediatorReminderCount && row.mediatorReminderCount > 1
+                              ? ` (${row.mediatorReminderCount}x)`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
                       <Button
                         type="button"
                         variant="ghost"

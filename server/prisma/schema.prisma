@@ -134,6 +134,9 @@ model Order {
   pendingAdminCall         Boolean   @default(false)
   adminNotifiedAt          DateTime?
   mediatorReminderSentAt   DateTime?
+  mediatorReminderChannel  String?
+  mediatorReminderStatus   String?
+  mediatorReminderCount    Int       @default(0)
   priceRequestId           String?
   priceRequest             PriceRequest? @relation(fields: [priceRequestId], references: [id], onDelete: SetNull)
   quotedMrp                Float?

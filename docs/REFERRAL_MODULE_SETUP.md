@@ -34,8 +34,13 @@ This module lives in complete isolation on top of ShopVault:
   - `WHATSAPP_APP_SECRET` — App secret for `x-hub-signature-256` HMAC verification.
 - **OpenWA (`WHATSAPP_PROVIDER=openwa`):**
   - `OPENWA_BASE_URL` — Base URL of your OpenWA REST service (e.g. `https://openwa.example.com`).
-  - `OPENWA_API_KEY` — API key sent as `Authorization: Bearer` / `x-api-key` on outbound calls and validated on inbound webhooks.
+  - `OPENWA_API_KEY` — API key sent as `x-api-key` / `Authorization: Bearer` on outbound calls and verified on inbound webhooks (`x-api-key` checked first, `Authorization: Bearer` fallback).
   - `OPENWA_SESSION_ID` — Active OpenWA session ID (default endpoints: `POST /api/<sessionId>/sendText` and `POST /api/<sessionId>/sendImage`).
+  - `OPENWA_WEBHOOK_SECRET` *(optional)* — Raw-body HMAC-SHA256 signing secret validated against `x-hub-signature-256` or `x-webhook-signature` on inbound OpenWA webhooks.
+- **Core ShopVault Registration & Mediator Reminders (shared sender):**
+  - Core `/api/auth/send-otp` (signup) sends **WhatsApp OTP first** (`5 min` expiry, HMAC-SHA256 hashed in `User.otpCode`) and auto-falls back to Email via Resend if WhatsApp is unavailable. Referral `/referral/register` stays Bulk Blaster SMS-only.
+  - `OVERDUE_REVIEW_THRESHOLD_HOURS` — Overdue review threshold for mediator reminders (default: `240` = 10 days).
+  - `MEDIATOR_REMINDER_COOLDOWN_HOURS` — Minimum cooldown between repeat mediator reminders (default: `24`). Reminders send WhatsApp first → Email fallback and track `mediatorReminderChannel`, `mediatorReminderStatus`, and `mediatorReminderCount` on `Order`.
 - **Byte-exact Meta HMAC verification:** `server/src/index.ts` mounts `express.raw({ type: '*/*', limit: '1mb' })` specifically on `/api/referral/v1/whatsapp/webhook` before `express.json(...)` so `x-hub-signature-256` verifies against the exact raw request bytes without affecting any other route.
 - **Supported inbound commands:**
   - `JOIN <CODE>` — Case-insensitive; validates code exists, is unused/unexpired, and sender matches registered mobile (last 10 digits). Atomically marks **Contact Verified** and sends 2 replies once (Approval + Welcome with referral link, channel link, and dashboard link). Duplicate webhook retries never re-send welcome/approval replies. Invalid/expired/wrong-phone sends 1 failure reply (cooled down per phone/reason).

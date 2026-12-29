@@ -15,11 +15,9 @@ const router = Router();
 
 function extractOpenWaAuthToken(req: Request): string {
   const apiKeyHeader =
-    typeof req.headers['x-openwa-api-key'] === 'string'
-      ? req.headers['x-openwa-api-key'].trim()
-      : typeof req.headers['x-api-key'] === 'string'
-        ? req.headers['x-api-key'].trim()
-        : '';
+    typeof req.headers['x-api-key'] === 'string'
+      ? req.headers['x-api-key'].trim()
+      : '';
   if (apiKeyHeader) return apiKeyHeader;
   const auth =
     typeof req.headers.authorization === 'string'
@@ -29,6 +27,16 @@ function extractOpenWaAuthToken(req: Request): string {
     return auth.replace(/^Bearer\s+/i, '').trim();
   }
   return '';
+}
+
+function extractOpenWaSignatureHeader(req: Request): string | undefined {
+  if (typeof req.headers['x-hub-signature-256'] === 'string') {
+    return req.headers['x-hub-signature-256'];
+  }
+  if (typeof req.headers['x-webhook-signature'] === 'string') {
+    return req.headers['x-webhook-signature'];
+  }
+  return undefined;
 }
 
 // GET /api/referral/v1/whatsapp/webhook (Meta Cloud API verification handshake)
@@ -72,22 +80,38 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
       .toLowerCase();
 
     if (provider === 'openwa') {
+      const openwaWebhookSecret = process.env.OPENWA_WEBHOOK_SECRET?.trim();
       const expectedToken =
         process.env.OPENWA_API_KEY?.trim() ||
         process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim();
-      if (!expectedToken) {
+
+      if (!openwaWebhookSecret && !expectedToken) {
         res.status(503).json({
           error: 'OpenWA webhook auth is not configured on this server.',
         });
         return;
       }
-      const providedToken = extractOpenWaAuthToken(req);
-      if (
-        !providedToken ||
-        !timingSafeEqualHex(sha256Hex(providedToken), sha256Hex(expectedToken))
-      ) {
-        res.status(401).json({ error: 'Invalid OpenWA webhook authorization.' });
-        return;
+
+      if (openwaWebhookSecret) {
+        const signature = extractOpenWaSignatureHeader(req);
+        if (!verifyMetaWebhookSignature(rawBuffer, signature, openwaWebhookSecret)) {
+          res.status(401).json({ error: 'Invalid OpenWA webhook signature.' });
+          return;
+        }
+      }
+
+      if (expectedToken) {
+        const providedToken = extractOpenWaAuthToken(req);
+        if (
+          !providedToken ||
+          !timingSafeEqualHex(sha256Hex(providedToken), sha256Hex(expectedToken))
+        ) {
+          // Allow signature-only callers when OPENWA_WEBHOOK_SECRET already passed and no token header was sent
+          if (!openwaWebhookSecret || providedToken) {
+            res.status(401).json({ error: 'Invalid OpenWA webhook authorization.' });
+            return;
+          }
+        }
       }
     } else {
       const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();

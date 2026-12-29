@@ -83,6 +83,9 @@ type OrderRecordWithUser = {
   sentToSeller?: boolean;
   adminNotifiedAt?: Date | null;
   mediatorReminderSentAt?: Date | null;
+  mediatorReminderChannel?: string | null;
+  mediatorReminderStatus?: string | null;
+  mediatorReminderCount?: number;
   priceRequestId?: string | null;
   quotedMrp?: number | null;
   quotedOfferPrice?: number | null;
@@ -143,6 +146,10 @@ const ORDER_LIST_SELECT = {
   finalReviewScreenshotUrl: true,
   reviewSubmittedAt: true,
   reviewApprovalStatus: true,
+  mediatorReminderSentAt: true,
+  mediatorReminderChannel: true,
+  mediatorReminderStatus: true,
+  mediatorReminderCount: true,
   priceRequestId: true,
   quotedMrp: true,
   quotedOfferPrice: true,
@@ -430,6 +437,12 @@ function serializeOrder(
       | 'PENDING'
       | 'APPROVED'
       | 'REJECTED',
+    mediatorReminderSentAt: o.mediatorReminderSentAt
+      ? o.mediatorReminderSentAt.toISOString()
+      : undefined,
+    mediatorReminderChannel: o.mediatorReminderChannel ?? null,
+    mediatorReminderStatus: o.mediatorReminderStatus ?? null,
+    mediatorReminderCount: o.mediatorReminderCount ?? 0,
     userBank: o.user
       ? {
           name: o.user.name,

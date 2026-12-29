@@ -201,6 +201,9 @@ export interface OrderSubmission {
   sentToSeller?: boolean;
   adminNotifiedAt?: string;
   mediatorReminderSentAt?: string;
+  mediatorReminderChannel?: string | null;
+  mediatorReminderStatus?: string | null;
+  mediatorReminderCount?: number;
   userBank?: OrderUserBank;
   productName?: string | null;
   productImage?: string | null;

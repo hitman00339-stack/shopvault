@@ -332,25 +332,36 @@ export async function verifySignupOtp(input: {
 export async function sendOtp(input: {
   email: string;
   phone?: string;
-  method: 'email' | 'voice';
+  method: 'whatsapp' | 'email' | 'voice';
   name?: string;
   role?: 'user' | 'mediator';
   type: 'signup' | 'login' | 'reset';
-}): Promise<{ ok: boolean; method: 'email' | 'voice'; message: string }> {
-  return apiClient<{ ok: boolean; method: 'email' | 'voice'; message: string }>(
-    '/api/auth/send-otp',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        email: input.email.trim(),
-        phone: input.phone?.trim(),
-        method: input.method,
-        name: input.name?.trim(),
-        role: input.role,
-        type: input.type,
-      }),
-    },
-  );
+}): Promise<{
+  ok: boolean;
+  method: 'whatsapp' | 'email' | 'voice';
+  channelUsed?: 'whatsapp' | 'email' | 'voice';
+  fallbackFrom?: 'whatsapp';
+  cooldownSec?: number;
+  message: string;
+}> {
+  return apiClient<{
+    ok: boolean;
+    method: 'whatsapp' | 'email' | 'voice';
+    channelUsed?: 'whatsapp' | 'email' | 'voice';
+    fallbackFrom?: 'whatsapp';
+    cooldownSec?: number;
+    message: string;
+  }>('/api/auth/send-otp', {
+    method: 'POST',
+    body: JSON.stringify({
+      email: input.email.trim(),
+      phone: input.phone?.trim(),
+      method: input.method,
+      name: input.name?.trim(),
+      role: input.role,
+      type: input.type,
+    }),
+  });
 }
 
 export async function verifyOtp(input: {
