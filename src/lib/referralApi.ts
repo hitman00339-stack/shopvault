@@ -486,6 +486,23 @@ export function saveAdminReferralCampaign(payload: Record<string, unknown>) {
   });
 }
 
+export function deleteReferralCampaign(
+  id: string,
+  options?: { force?: boolean },
+) {
+  const qs = options?.force ? '?force=true' : '';
+  return referralRequest<{
+    ok: boolean;
+    deleted: boolean;
+    id: string;
+    forced?: boolean;
+    message: string;
+  }>(`/admin/campaigns/${encodeURIComponent(id)}${qs}`, {
+    method: 'DELETE',
+    authMode: 'admin',
+  });
+}
+
 export function addAdminCampaignProduct(campaignId: string, payload: Record<string, unknown>) {
   return referralRequest<{ product: Record<string, unknown> }>(
     `/admin/campaigns/${encodeURIComponent(campaignId)}/products`,

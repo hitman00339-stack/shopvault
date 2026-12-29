@@ -1,22 +1,10 @@
 import type { ReactNode } from 'react';
-import { Link, NavLink } from 'react-router-dom';
-import { Check } from 'lucide-react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Check, Sparkles } from 'lucide-react';
 import { Logo } from '../../../components/ui';
+import { ReferralI18nProvider, useReferralI18n } from '../i18n';
 import '../referral.css';
-
-const PUBLIC_NAV = [
-  { to: '/referral', label: 'Campaign', end: true },
-  { to: '/referral/rewards', label: 'Rewards', end: false },
-  { to: '/referral/dashboard', label: 'Dashboard', end: false },
-  { to: '/referral/terms', label: 'Rules', end: false },
-];
-
-const JOURNEY_STEPS = [
-  { num: 1, label: 'Verify Mobile' },
-  { num: 2, label: 'Join Channel' },
-  { num: 3, label: 'Send JOIN Code' },
-  { num: 4, label: 'Earn Reward' },
-];
 
 export function ReferralStepChips({
   activeStep = 1,
@@ -25,12 +13,20 @@ export function ReferralStepChips({
   activeStep?: number;
   completedSteps?: number[];
 }) {
+  const { t } = useReferralI18n();
+  const journeySteps = [
+    { num: 1, label: t.chrome.step1 },
+    { num: 2, label: t.chrome.step2 },
+    { num: 3, label: t.chrome.step3 },
+    { num: 4, label: t.chrome.step4 },
+  ];
+
   return (
     <ol
-      aria-label="Referral journey steps"
+      aria-label={t.chrome.stepsAriaLabel}
       className="rf-steps-row list-none p-0 m-0"
     >
-      {JOURNEY_STEPS.map((step) => {
+      {journeySteps.map((step) => {
         const isDone = completedSteps.includes(step.num);
         const isActive = !isDone && activeStep === step.num;
         return (
@@ -57,10 +53,39 @@ export function ReferralStepChips({
   );
 }
 
-export function ReferralPublicShell({ children }: { children: ReactNode }) {
+export function ReferralSparkleBurst({ triggerKey }: { triggerKey: number }) {
+  const shouldReduceMotion = useReducedMotion();
+  if (!triggerKey || shouldReduceMotion) return null;
   return (
-    <div className="rf-shell flex flex-col">
-      {/* Lightweight GPU-friendly atmospheric background */}
+    <span key={triggerKey} aria-hidden="true">
+      <span className="rf-burst-dot rf-burst-dot--a" />
+      <span className="rf-burst-dot rf-burst-dot--b" />
+      <span className="rf-burst-dot rf-burst-dot--c" />
+      <span className="rf-burst-dot rf-burst-dot--d" />
+      <span className="rf-burst-dot rf-burst-dot--e" />
+      <span className="rf-burst-dot rf-burst-dot--f" />
+    </span>
+  );
+}
+
+function ReferralShellInner({ children }: { children: ReactNode }) {
+  const { lang, setLang, t } = useReferralI18n();
+  const location = useLocation();
+  const shouldReduceMotion = useReducedMotion();
+
+  const navItems = [
+    { to: '/referral', label: t.chrome.navCampaign, end: true },
+    { to: '/referral/rewards', label: t.chrome.navRewards, end: false },
+    { to: '/referral/dashboard', label: t.chrome.navDashboard, end: false },
+    { to: '/referral/terms', label: t.chrome.navRules, end: false },
+  ];
+
+  const isNavActive = (to: string, end: boolean) =>
+    end ? location.pathname === to : location.pathname.startsWith(to);
+
+  return (
+    <div className="rf-shell flex flex-col" lang={lang}>
+      {/* Lightweight GPU-friendly FamPay atmospheric backdrop */}
       <div className="rf-ambient-global" aria-hidden="true">
         <div className="rf-orb-1" />
         <div className="rf-orb-2" />
@@ -73,46 +98,86 @@ export function ReferralPublicShell({ children }: { children: ReactNode }) {
       </div>
 
       <header className="rf-topbar">
-        <div className="rf-container py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="rf-container py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <Link
               to="/referral"
               className="inline-flex items-center gap-2 text-ink no-underline min-h-11 shrink-0"
               aria-label="ShopVault Referral Home"
             >
-              <Logo size="sm" />
-              <span className="sv-label font-semibold text-ink whitespace-nowrap">
-                Referrals
+              <span className="hidden sm:inline-flex rf-sticker w-9 h-9 rounded-[var(--r-md)]">
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+              </span>
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <Logo size="sm" />
+                <span className="sv-label font-bold text-ink whitespace-nowrap">
+                  {t.chrome.brandLabel}
+                </span>
               </span>
             </Link>
+
             <Link
               to="/referral/register"
-              className="sm:hidden rf-glow-btn inline-flex items-center justify-center px-4 rounded-full sv-label font-semibold no-underline whitespace-nowrap shrink-0"
+              className="sm:hidden rf-glow-btn inline-flex items-center justify-center px-3.5 rounded-full sv-label font-bold no-underline whitespace-nowrap shrink-0"
             >
-              Join Now
+              {t.chrome.joinNow}
             </Link>
           </div>
 
           <nav aria-label="Referral navigation" className="rf-nav-strip">
-            {PUBLIC_NAV.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `sv-chip shrink-0 min-h-11 px-3.5 no-underline font-medium whitespace-nowrap ${
-                    isActive ? 'sv-chip--success' : 'sv-chip--neutral'
-                  }`
-                }
+            {navItems.map((item) => {
+              const active = isNavActive(item.to, item.end);
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={`rf-nav-pill ${active ? 'rf-nav-pill--active' : ''}`.trim()}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="rf-active-nav-pill"
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0 }
+                          : { type: 'spring', stiffness: 420, damping: 32 }
+                      }
+                      className="rf-nav-pill-bg"
+                    />
+                  )}
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+
+            <div
+              className="inline-flex rf-lang-toggle ml-1"
+              role="group"
+              aria-label={t.chrome.langSwitchLabel}
+            >
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                aria-pressed={lang === 'en'}
+                className={`rf-lang-btn ${lang === 'en' ? 'rf-lang-btn--active' : ''}`.trim()}
               >
-                {item.label}
-              </NavLink>
-            ))}
+                {t.chrome.langEnglish}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('hi')}
+                aria-pressed={lang === 'hi'}
+                className={`rf-lang-btn ${lang === 'hi' ? 'rf-lang-btn--active' : ''}`.trim()}
+              >
+                {t.chrome.langHindi}
+              </button>
+            </div>
+
             <Link
               to="/referral/register"
-              className="hidden sm:inline-flex rf-glow-btn items-center justify-center px-5 rounded-full sv-label font-semibold no-underline whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex rf-glow-btn items-center justify-center px-5 rounded-full sv-label font-semibold no-underline whitespace-nowrap shrink-0 ml-1"
             >
-              Participate Now
+              {t.chrome.participateNow}
             </Link>
           </nav>
         </div>
@@ -125,27 +190,32 @@ export function ReferralPublicShell({ children }: { children: ReactNode }) {
       <footer className="rf-footer mt-auto">
         <div className="rf-container pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="sv-micro text-ink-secondary m-0 leading-relaxed max-w-2xl">
-            Disclosure: Verification uses SMS OTP only. WhatsApp Channels do not provide a public
-            API for automated membership checks — Contact Verified confirms your unique code
-            message from your registered WhatsApp number; rewards require retention review and
-            manual admin approval.
+            {t.chrome.footerDisclosure}
           </p>
           <div className="flex items-center gap-4 shrink-0">
             <Link
               to="/referral/terms"
-              className="sv-label text-accent no-underline min-h-11 inline-flex items-center"
+              className="sv-label text-accent no-underline min-h-11 inline-flex items-center font-semibold"
             >
-              Terms &amp; Privacy
+              {t.chrome.termsPrivacy}
             </Link>
             <Link
               to="/"
               className="sv-label text-ink-secondary no-underline min-h-11 inline-flex items-center"
             >
-              ShopVault Home
+              {t.chrome.shopvaultHome}
             </Link>
           </div>
         </div>
       </footer>
     </div>
+  );
+}
+
+export function ReferralPublicShell({ children }: { children: ReactNode }) {
+  return (
+    <ReferralI18nProvider>
+      <ReferralShellInner>{children}</ReferralShellInner>
+    </ReferralI18nProvider>
   );
 }

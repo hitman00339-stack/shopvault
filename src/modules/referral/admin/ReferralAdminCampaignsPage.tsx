@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, EmptyState, Input, Toast } from '../../../components/ui';
+import { AlertTriangle, Trash2 } from 'lucide-react';
+import { BottomSheet, Button, Card, EmptyState, Input, Toast } from '../../../components/ui';
 import {
   addAdminCampaignProduct,
   addAdminCampaignReward,
+  deleteReferralCampaign,
   fetchAdminReferralCampaigns,
+  ReferralApiError,
   saveAdminReferralCampaign,
 } from '../../../lib/referralApi';
 import { ReferralAdminShell } from './ReferralAdminShell';
@@ -38,6 +41,11 @@ export function ReferralAdminCampaignsPage() {
   const [itemImageUrl, setItemImageUrl] = useState('');
   const [itemStock, setItemStock] = useState('10');
   const [itemReqEligible, setItemReqEligible] = useState('20');
+
+  const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteConflictMsg, setDeleteConflictMsg] = useState<string | null>(null);
+  const [confirmForceDelete, setConfirmForceDelete] = useState(false);
 
   const query = useQuery({
     queryKey: ['referral', 'admin', 'campaigns'],
@@ -95,6 +103,48 @@ export function ReferralAdminCampaignsPage() {
     setDescription(String(c.description ?? ''));
     setRulesText(String(c.rulesText ?? ''));
     setItemCampaignId(String(c.id ?? ''));
+  };
+
+  const openDeleteModal = (c: Record<string, unknown>) => {
+    setDeleteTarget(c);
+    setDeleteConflictMsg(null);
+    setConfirmForceDelete(false);
+  };
+
+  const closeDeleteModal = () => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setDeleteConflictMsg(null);
+    setConfirmForceDelete(false);
+  };
+
+  const handleConfirmDelete = async (force: boolean) => {
+    if (!deleteTarget) return;
+    const id = String(deleteTarget.id ?? '');
+    if (!id) return;
+    setDeleting(true);
+    try {
+      const res = await deleteReferralCampaign(id, { force });
+      if (editingId === id) setEditingId(null);
+      if (itemCampaignId === id) setItemCampaignId('');
+      await queryClient.invalidateQueries({ queryKey: ['referral'] });
+      setDeleteTarget(null);
+      setDeleteConflictMsg(null);
+      setConfirmForceDelete(false);
+      showToast(res.message || 'Campaign deleted.');
+    } catch (err) {
+      if (err instanceof ReferralApiError && err.status === 409) {
+        setDeleteConflictMsg(err.message);
+        setConfirmForceDelete(true);
+      } else {
+        showToast(
+          err instanceof Error ? err.message : 'Failed to delete campaign.',
+          'danger',
+        );
+      }
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleAddProductAndReward = async (kind: 'product' | 'reward') => {
@@ -249,13 +299,125 @@ export function ReferralAdminCampaignsPage() {
                   Referrals: {String((c._count as { records?: number })?.records ?? 0)}
                 </span>
               </div>
-              <Button type="button" variant="secondary" size="sm" onClick={() => loadIntoForm(c)} className="shrink-0 min-h-11">
-                Edit
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => loadIntoForm(c)}
+                  className="min-h-11"
+                >
+                  Edit
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={<Trash2 className="w-4 h-4 text-danger" aria-hidden="true" />}
+                  aria-label={`Delete campaign ${String(c.title)}`}
+                  onClick={() => openDeleteModal(c)}
+                  className="min-h-11 border border-line text-danger"
+                >
+                  Delete
+                </Button>
+              </div>
             </Card>
           ))}
         </div>
       )}
+
+      <BottomSheet
+        open={Boolean(deleteTarget)}
+        onClose={closeDeleteModal}
+        title="Delete Referral Campaign"
+      >
+        {deleteTarget && (() => {
+          const counts = (deleteTarget._count as {
+            participants?: number;
+            records?: number;
+            rewardClaims?: number;
+          }) ?? {};
+          const participantsCount = counts.participants ?? 0;
+          const recordsCount = counts.records ?? 0;
+          const claimsCount = counts.rewardClaims ?? 0;
+          const hasData = participantsCount > 0 || recordsCount > 0 || claimsCount > 0;
+
+          return (
+            <div className="flex flex-col gap-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-danger shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="flex flex-col gap-1 min-w-0">
+                  <span className="sv-body font-semibold text-ink break-words">
+                    {String(deleteTarget.title)}
+                  </span>
+                  <span className="sv-micro text-ink-secondary break-all">
+                    Slug: {String(deleteTarget.slug)}
+                  </span>
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Participants: {participantsCount} · Referrals: {recordsCount} · Reward Claims: {claimsCount}
+                  </span>
+                </div>
+              </div>
+
+              {hasData && (
+                <div
+                  className="p-3 rounded-[var(--r-md)] border border-line sv-label text-ink"
+                  style={{ backgroundColor: 'var(--warning-soft)' }}
+                >
+                  This campaign contains live referral data. Prefer editing its status to{' '}
+                  <strong>PAUSED</strong> or <strong>CLOSED</strong> to keep history safe.
+                </div>
+              )}
+
+              {deleteConflictMsg && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-[var(--r-md)] border border-line sv-label text-danger"
+                  style={{ backgroundColor: 'var(--danger-soft)' }}
+                >
+                  {deleteConflictMsg}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  fullWidth
+                  disabled={deleting}
+                  onClick={closeDeleteModal}
+                  className="min-h-11"
+                >
+                  Cancel
+                </Button>
+                {confirmForceDelete ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    fullWidth
+                    loading={deleting}
+                    onClick={() => void handleConfirmDelete(true)}
+                    className="min-h-11"
+                  >
+                    Force Delete Everything
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    fullWidth
+                    loading={deleting}
+                    onClick={() => void handleConfirmDelete(false)}
+                    className="min-h-11"
+                  >
+                    Delete Campaign
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </BottomSheet>
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
     </ReferralAdminShell>

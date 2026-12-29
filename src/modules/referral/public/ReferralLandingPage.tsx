@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   CheckCircle2,
@@ -16,10 +16,12 @@ import {
 } from 'lucide-react';
 import { Card, EmptyState, Skeleton } from '../../../components/ui';
 import { fetchPublicCampaign } from '../../../lib/referralApi';
+import { interpolate, useReferralI18n } from '../i18n';
 import { ReferralPublicShell, ReferralStepChips } from './ReferralSharedChrome';
 
-export function ReferralLandingPage() {
+function ReferralLandingBody() {
   const navigate = useNavigate();
+  const { t } = useReferralI18n();
   const shouldReduceMotion = useReducedMotion();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const { data, isLoading, isError, refetch } = useQuery({
@@ -31,252 +33,316 @@ export function ReferralLandingPage() {
   const campaign = data?.campaign ?? null;
   const enterAnim = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
-    : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
+    : { initial: { opacity: 0, y: 14, scale: 0.98 }, animate: { opacity: 1, y: 0, scale: 1 } };
+
+  if (isLoading) {
+    return (
+      <div className="flex flex-col gap-6" aria-busy="true">
+        <Skeleton variant="heading" className="w-2/3 h-12" />
+        <Skeleton variant="text" className="w-1/2" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {[0, 1, 2].map((idx) => (
+            <Card key={idx} className="p-4 flex flex-col gap-3">
+              <Skeleton variant="card" />
+              <Skeleton variant="heading" />
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="rf-glass-card p-6 sm:p-10">
+        <EmptyState
+          title={t.landing.loadErrorTitle}
+          description={t.landing.loadErrorDesc}
+          action={{ label: t.landing.retry, onClick: () => void refetch() }}
+        />
+      </div>
+    );
+  }
+
+  if (!campaign) {
+    return (
+      <div className="rf-glass-card p-6 sm:p-10">
+        <EmptyState
+          title={t.landing.emptyTitle}
+          description={t.landing.emptyDesc}
+          action={{ label: t.landing.goDashboard, onClick: () => navigate('/referral/dashboard') }}
+        />
+      </div>
+    );
+  }
+
+  const steps = [
+    { step: '01', title: t.landing.how1Title, desc: t.landing.how1Desc, Icon: Sparkles },
+    { step: '02', title: t.landing.how2Title, desc: t.landing.how2Desc, Icon: MessageCircle },
+    {
+      step: '03',
+      title: t.landing.how3Title,
+      desc: interpolate(t.landing.how3Desc, { count: campaign.targetReferrals }),
+      Icon: Users,
+    },
+    {
+      step: '04',
+      title: interpolate(t.landing.how4Title, { days: campaign.retentionDays }),
+      desc: t.landing.how4Desc,
+      Icon: Gift,
+    },
+  ];
 
   return (
-    <ReferralPublicShell>
-      {isLoading ? (
-        <div className="flex flex-col gap-6" aria-busy="true">
-          <Skeleton variant="heading" className="w-2/3 h-12" />
-          <Skeleton variant="text" className="w-1/2" />
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[0, 1, 2].map((idx) => (
-              <Card key={idx} className="p-4 flex flex-col gap-3">
-                <Skeleton variant="card" />
-                <Skeleton variant="heading" />
-              </Card>
-            ))}
+    <>
+      {/* FamPay Vibrant Hero */}
+      <motion.section
+        {...enterAnim}
+        transition={{ type: 'spring', stiffness: 280, damping: 24 }}
+        className="rf-stage relative"
+      >
+        <div className="rf-glow-aura" aria-hidden="true" />
+        <div className="rf-glow-card-wrap">
+          <div className="rf-glow-card p-5 sm:p-10 flex flex-col gap-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="sv-chip rf-shimmer-badge font-bold inline-flex items-center gap-1.5 px-4 py-1.5 tabular-nums">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{interpolate(t.landing.targetBadge, { count: campaign.targetReferrals })}</span>
+              </span>
+              <span className="rf-sticker rf-sticker--amber" aria-hidden="true">
+                <Gift className="w-5 h-5" />
+              </span>
+            </div>
+
+            <h1 className="sv-display rf-shimmer-text m-0">{campaign.heroHeadline}</h1>
+            <p className="sv-body text-ink-secondary m-0 max-w-2xl leading-relaxed">
+              {campaign.heroSubtitle}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <motion.div
+                whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+                className="w-full sm:w-auto"
+              >
+                <Link
+                  to="/referral/register"
+                  className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-bold no-underline"
+                >
+                  <span>{t.landing.participateCta}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </Link>
+              </motion.div>
+
+              {campaign.whatsappChannelUrl && (
+                <a
+                  href={campaign.whatsappChannelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+                >
+                  <MessageCircle className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                  <span>{t.landing.openChannel}</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 border-t border-line">
+              <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
+                <Users className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                {interpolate(t.landing.reqReferrals, { count: campaign.targetReferrals })}
+              </span>
+              <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
+                <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                {interpolate(t.landing.retentionReview, { days: campaign.retentionDays })}
+              </span>
+              <span className="sv-label text-ink-secondary inline-flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                {t.landing.manualApproval}
+              </span>
+            </div>
           </div>
         </div>
-      ) : isError ? (
-        <EmptyState
-          title="Could not load referral campaign"
-          description="Check your connection and try again."
-          action={{ label: 'Retry', onClick: () => void refetch() }}
-        />
-      ) : !campaign ? (
-        <EmptyState
-          title="No active referral campaign right now"
-          description="Check back soon once the administrator launches the next WhatsApp referral campaign."
-          action={{ label: 'Go to Dashboard', onClick: () => navigate('/referral/dashboard') }}
-        />
-      ) : (
-        <>
-          {/* Luminous Hero */}
-          <motion.section
-            {...enterAnim}
-            transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
-            className="rf-stage relative"
-          >
-            <div className="rf-glow-aura" aria-hidden="true" />
-            <div className="rf-glow-card-wrap">
-              <div className="rf-glow-card p-5 sm:p-10 flex flex-col gap-5">
-                <span className="sv-chip rf-shimmer-badge self-start font-semibold inline-flex items-center gap-1.5 px-4 py-1.5 tabular-nums">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>TARGET: {campaign.targetReferrals} ELIGIBLE REFERRALS</span>
+      </motion.section>
+
+      {/* 4-Step Progress Chips */}
+      <ReferralStepChips activeStep={1} />
+
+      {/* How It Works */}
+      <section className="flex flex-col gap-4">
+        <h2 className="sv-h1 text-ink m-0">{t.landing.howItWorks}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {steps.map((item, idx) => (
+            <motion.div
+              key={item.step}
+              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: shouldReduceMotion ? 0 : idx * 0.05, type: 'spring', stiffness: 300, damping: 24 }}
+              whileTap={shouldReduceMotion ? undefined : { scale: 0.98 }}
+              className="rf-glass-card rf-card-glow-hover p-5 flex flex-col gap-3 min-w-0"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={idx % 2 === 1 ? 'rf-sticker rf-sticker--amber' : 'rf-sticker'}>
+                  <item.Icon className="w-4 h-4" aria-hidden="true" />
                 </span>
-                <h1 className="sv-display rf-shimmer-text m-0">{campaign.heroHeadline}</h1>
-                <p className="sv-body text-ink-secondary m-0 max-w-2xl leading-relaxed">
-                  {campaign.heroSubtitle}
-                </p>
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <Link
-                    to="/referral/register"
-                    className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-semibold no-underline"
-                  >
-                    <span>Participate Now</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  </Link>
-                  {campaign.whatsappChannelUrl && (
-                    <a
-                      href={campaign.whatsappChannelUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
-                    >
-                      <MessageCircle className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                      <span>Open WhatsApp Channel</span>
-                      <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
-                    </a>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 border-t border-line">
-                  <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
-                    <Users className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                    {campaign.targetReferrals} eligible referrals required
-                  </span>
-                  <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
-                    <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                    {campaign.retentionDays}-day retention review
-                  </span>
-                  <span className="sv-label text-ink-secondary inline-flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                    Manual admin approval before dispatch
-                  </span>
-                </div>
+                <span className="sv-chip sv-chip--neutral font-bold tabular-nums">{item.step}</span>
               </div>
-            </div>
-          </motion.section>
+              <h3 className="sv-h2 text-ink m-0">{item.title}</h3>
+              <p className="sv-label text-ink-secondary m-0 leading-relaxed">{item.desc}</p>
+            </motion.div>
+          ))}
+        </div>
+      </section>
 
-          {/* 4-Step Progress Chips */}
-          <ReferralStepChips activeStep={1} />
-
-          {/* How It Works */}
-          <section className="flex flex-col gap-4">
-            <h2 className="sv-h1 text-ink m-0">How it works</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {[
-                {
-                  step: '01',
-                  title: 'Register & Verify OTP',
-                  desc: 'Sign up with your name and secure 10-digit SMS OTP to get your unique link.',
-                },
-                {
-                  step: '02',
-                  title: 'Join Channel & Send Code',
-                  desc: 'Follow the WhatsApp Channel and send your unique code (e.g. JOIN QTR-82941) so we mark your contact verified.',
-                },
-                {
-                  step: '03',
-                  title: 'Invite Genuine Friends',
-                  desc: `Share your personal link. Only first-time valid registrations count toward your ${campaign.targetReferrals} goal.`,
-                },
-                {
-                  step: '04',
-                  title: `${campaign.retentionDays}-Day Review & Reward`,
-                  desc: 'Eligible referrals pass fraud checks, the retention period, and manual admin approval before reward dispatch.',
-                },
-              ].map((item) => (
-                <div
-                  key={item.step}
-                  className="rf-glass-card rf-card-glow-hover p-5 flex flex-col gap-2 min-w-0"
-                >
-                  <span className="sv-micro font-bold text-accent">{item.step}</span>
-                  <h3 className="sv-h2 text-ink m-0">{item.title}</h3>
-                  <p className="sv-label text-ink-secondary m-0 leading-relaxed">{item.desc}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* Reward Products */}
-          {campaign.products.length > 0 && (
-            <section className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="sv-h1 text-ink m-0">Reward Showcase</h2>
-                <Link
-                  to="/referral/rewards"
-                  className="sv-label text-accent font-semibold no-underline min-h-11 inline-flex items-center"
-                >
-                  View all rewards
-                </Link>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {campaign.products.map((prod) => (
-                  <div
-                    key={prod.id}
-                    className="rf-glass-card rf-card-glow-hover overflow-hidden flex flex-col min-w-0"
-                  >
-                    {prod.imageUrl ? (
-                      <img
-                        src={prod.imageUrl}
-                        alt={prod.title}
-                        className="w-full aspect-[4/3] object-cover bg-canvas border-b border-line"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div className="w-full aspect-[4/3] bg-canvas border-b border-line flex items-center justify-center">
-                        <Gift className="w-10 h-10 text-ink-tertiary" aria-hidden="true" />
-                      </div>
-                    )}
-                    <div className="p-4 flex flex-col gap-1.5 flex-1">
-                      <h3 className="sv-h2 text-ink m-0">{prod.title}</h3>
-                      {prod.description && (
-                        <p className="sv-label text-ink-secondary m-0 leading-relaxed">
-                          {prod.description}
-                        </p>
-                      )}
-                      <span className="sv-chip sv-chip--neutral self-start mt-auto tabular-nums">
-                        Stock: {prod.stock}
-                      </span>
-                    </div>
+      {/* Reward Showcase */}
+      {campaign.products.length > 0 && (
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="sv-h1 text-ink m-0">{t.landing.rewardShowcase}</h2>
+            <Link
+              to="/referral/rewards"
+              className="sv-label text-accent font-bold no-underline min-h-11 inline-flex items-center"
+            >
+              {t.landing.viewAllRewards}
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {campaign.products.map((prod) => (
+              <div
+                key={prod.id}
+                className="rf-glass-card rf-card-glow-hover overflow-hidden flex flex-col min-w-0"
+              >
+                {prod.imageUrl ? (
+                  <img
+                    src={prod.imageUrl}
+                    alt={prod.title}
+                    className="w-full aspect-[4/3] object-cover bg-canvas border-b border-line"
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="w-full aspect-[4/3] bg-canvas border-b border-line flex items-center justify-center">
+                    <Gift className="w-10 h-10 text-ink-tertiary" aria-hidden="true" />
                   </div>
-                ))}
+                )}
+                <div className="p-4 flex flex-col gap-2 flex-1">
+                  <h3 className="sv-h2 text-ink m-0">{prod.title}</h3>
+                  {prod.description && (
+                    <p className="sv-label text-ink-secondary m-0 leading-relaxed">
+                      {prod.description}
+                    </p>
+                  )}
+                  <span className="sv-chip rf-shimmer-badge self-start mt-auto font-semibold tabular-nums">
+                    {interpolate(t.landing.stockLabel, { stock: prod.stock })}
+                  </span>
+                </div>
               </div>
-            </section>
-          )}
+            ))}
+          </div>
+        </section>
+      )}
 
-          {/* Campaign Description */}
-          {campaign.description && (
-            <section className="rf-glass-card p-5 sm:p-6 flex flex-col gap-2">
-              <h2 className="sv-h2 text-ink m-0">About {campaign.title}</h2>
-              <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
-                {campaign.description}
-              </p>
-            </section>
-          )}
+      {/* Campaign Description */}
+      {campaign.description && (
+        <section className="rf-glass-card p-5 sm:p-6 flex flex-col gap-2">
+          <h2 className="sv-h2 text-ink m-0">
+            {t.landing.aboutPrefix} {campaign.title}
+          </h2>
+          <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
+            {campaign.description}
+          </p>
+        </section>
+      )}
 
-          {/* FAQ */}
-          {campaign.faq.length > 0 && (
-            <section className="flex flex-col gap-3">
-              <h2 className="sv-h1 text-ink m-0">Frequently Asked Questions</h2>
-              <div className="rf-glass-card px-5">
-                {campaign.faq.map((faq, idx) => {
-                  const isOpen = openFaq === idx;
-                  return (
-                    <div key={idx} className="rf-faq-item">
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() => setOpenFaq(isOpen ? null : idx)}
-                        className="w-full py-4 min-h-12 flex items-center justify-between gap-3 text-left bg-transparent border-0 cursor-pointer text-ink"
+      {/* FAQ */}
+      {campaign.faq.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <h2 className="sv-h1 text-ink m-0">{t.landing.faqTitle}</h2>
+          <div className="rf-glass-card px-5">
+            {campaign.faq.map((faq, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={idx} className="rf-faq-item">
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="w-full py-4 min-h-12 flex items-center justify-between gap-3 text-left bg-transparent border-0 cursor-pointer text-ink"
+                  >
+                    <span className="sv-body font-semibold min-w-0">{faq.question}</span>
+                    {isOpen ? (
+                      <ChevronUp className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                  <AnimatePresence initial={false}>
+                    {isOpen && (
+                      <motion.div
+                        initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                        transition={{ duration: 0.22 }}
+                        className="overflow-hidden"
                       >
-                        <span className="sv-body font-semibold min-w-0">{faq.question}</span>
-                        {isOpen ? (
-                          <ChevronUp className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
-                        )}
-                      </button>
-                      {isOpen && (
                         <p className="sv-label text-ink-secondary pb-4 m-0 leading-relaxed">
                           {faq.answer}
                         </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* Rules / Privacy / Bottom CTA */}
-          <section className="rf-glass-card p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex flex-col gap-1 max-w-xl min-w-0">
-              <h2 className="sv-h2 text-ink m-0">Ready to start inviting?</h2>
-              <p className="sv-label text-ink-secondary m-0 leading-relaxed">
-                Duplicate phone numbers and self-referrals are blocked automatically.
-                {campaign.supportContact ? ` Support: ${campaign.supportContact}` : ''}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <Link
-                to="/referral/terms"
-                className="inline-flex items-center justify-center min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
-              >
-                Read Rules
-              </Link>
-              <Link
-                to="/referral/register"
-                className="rf-glow-btn inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-semibold no-underline whitespace-nowrap"
-              >
-                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>New Member — Start Now</span>
-              </Link>
-            </div>
-          </section>
-        </>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
+
+      {/* Bottom CTA Card */}
+      <section className="rf-glass-card p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col gap-1 max-w-xl min-w-0">
+          <h2 className="sv-h2 text-ink m-0">{t.landing.readyTitle}</h2>
+          <p className="sv-label text-ink-secondary m-0 leading-relaxed">
+            {t.landing.readyDesc}
+            {campaign.supportContact ? ` ${t.landing.supportPrefix} ${campaign.supportContact}` : ''}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Link
+            to="/referral/terms"
+            className="inline-flex items-center justify-center min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+          >
+            {t.landing.readRules}
+          </Link>
+          <Link
+            to="/referral/register"
+            className="rf-glow-btn inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold no-underline whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{t.landing.newMemberCta}</span>
+          </Link>
+        </div>
+      </section>
+
+      {/* Mobile Sticky Bottom CTA */}
+      <div className="sm:hidden rf-sticky-spacer" aria-hidden="true" />
+      <div className="sm:hidden rf-sticky-bar">
+        <Link
+          to="/referral/register"
+          className="rf-glow-btn w-full inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-body font-bold no-underline"
+        >
+          <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{t.landing.participateCta}</span>
+          <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+        </Link>
+      </div>
+    </>
+  );
+}
+
+export function ReferralLandingPage() {
+  return (
+    <ReferralPublicShell>
+      <ReferralLandingBody />
     </ReferralPublicShell>
   );
 }

@@ -181,6 +181,117 @@ router.post('/admin/campaigns', async (req: AuthenticatedRequest, res: Response)
   }
 });
 
+// DELETE /api/referral/v1/admin/campaigns/:id
+// Safely handles onDelete: Restrict relations (ReferralRecord.referralCode, ReferralRewardClaim.reward)
+// inside prisma.$transaction. Blocks deletion with 409 when participant/referral data exists unless ?force=true.
+router.delete('/admin/campaigns/:id', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const campaignId = String(req.params.id ?? '').trim();
+    if (!campaignId) {
+      res.status(400).json({ error: 'Campaign ID is required.' });
+      return;
+    }
+
+    const force = String(req.query.force ?? '').trim().toLowerCase() === 'true';
+
+    const campaign = await prisma.referralCampaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        _count: {
+          select: {
+            participants: true,
+            records: true,
+            rewardClaims: true,
+            rewards: true,
+            products: true,
+          },
+        },
+      },
+    });
+
+    if (!campaign) {
+      res.status(404).json({ ok: false, deleted: false, error: 'Campaign not found.' });
+      return;
+    }
+
+    const counts = campaign._count;
+    const hasParticipantData =
+      counts.participants > 0 || counts.records > 0 || counts.rewardClaims > 0;
+
+    if (hasParticipantData && !force) {
+      res.status(409).json({
+        ok: false,
+        deleted: false,
+        code: 'CAMPAIGN_HAS_DATA',
+        error:
+          'This campaign has existing participants, referrals, or reward claims. Pause or Close it instead, or confirm force delete to remove all campaign referral records.',
+        counts,
+      });
+      return;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      // Clear reward deliveries & claims first (ReferralRewardClaim.reward is onDelete: Restrict)
+      await tx.referralRewardDelivery.deleteMany({
+        where: { claim: { campaignId } },
+      });
+      await tx.referralRewardClaim.deleteMany({ where: { campaignId } });
+      await tx.referralReward.deleteMany({ where: { campaignId } });
+      await tx.referralCampaignProduct.deleteMany({ where: { campaignId } });
+
+      // Clear fraud reviews, flags, history, and referral records (ReferralRecord.referralCode is onDelete: Restrict)
+      await tx.referralFraudReview.deleteMany({
+        where: { referral: { campaignId } },
+      });
+      await tx.referralFraudFlag.deleteMany({ where: { campaignId } });
+      await tx.referralStatusHistory.deleteMany({ where: { campaignId } });
+      await tx.referralRecord.deleteMany({ where: { campaignId } });
+
+      // Clear visits, codes, OTPs, participant telemetry, sessions, and participants
+      await tx.referralVisit.deleteMany({ where: { campaignId } });
+      await tx.referralCode.deleteMany({ where: { campaignId } });
+      await tx.referralOtpVerification.deleteMany({ where: { campaignId } });
+      await tx.referralDeviceRiskSignal.deleteMany({
+        where: { participant: { campaignId } },
+      });
+      await tx.referralIpRiskEvent.deleteMany({
+        where: { participant: { campaignId } },
+      });
+      await tx.referralSession.deleteMany({
+        where: { participant: { campaignId } },
+      });
+      await tx.referralParticipant.deleteMany({ where: { campaignId } });
+
+      // Preserve immutable audit record with campaignId: null (ReferralAdminAuditLog is onDelete: SetNull)
+      await logReferralAdminAudit(tx, {
+        campaignId: null,
+        adminUserId: req.user!.userId,
+        adminEmail: req.user!.email,
+        action: hasParticipantData ? 'CAMPAIGN_FORCE_DELETED' : 'CAMPAIGN_DELETED',
+        entityType: 'ReferralCampaign',
+        entityId: campaignId,
+        summary: `Deleted campaign "${campaign.title}" (slug: ${campaign.slug}, forced: ${hasParticipantData && force}, participants: ${counts.participants}, referrals: ${counts.records}, claims: ${counts.rewardClaims}).`,
+      });
+
+      await tx.referralCampaign.delete({ where: { id: campaignId } });
+    });
+
+    res.status(200).json({
+      ok: true,
+      deleted: true,
+      id: campaignId,
+      forced: Boolean(hasParticipantData && force),
+      message:
+        hasParticipantData && force
+          ? `Campaign "${campaign.title}" and all its referral records were permanently deleted.`
+          : `Campaign "${campaign.title}" deleted successfully.`,
+    });
+  } catch (err) {
+    console.error('Referral admin DELETE campaign error:', err);
+    res.status(500).json({ error: 'Failed to delete campaign.' });
+  }
+});
+
 // POST /api/referral/v1/admin/campaigns/:id/products
 router.post('/admin/campaigns/:id/products', async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
