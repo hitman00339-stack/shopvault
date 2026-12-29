@@ -1,28 +1,298 @@
 import { prisma } from '../../prisma';
 import {
+  buildCanonicalAmazonProductUrl,
+  extractAmazonAsinFromUrl,
+  normalizeAmazonAsin,
+  type AmazonMarketplace,
+} from '../../utils/amazonLinkResolver';
+import {
+  resolveAbsoluteAssetUrl,
+  resolveProductImageUrl,
+} from '../../utils/productImage';
+import {
   buildWhatsappClickToChatUrl,
   extractJoinCodeFromMessage,
   generateWhatsappVerifyCode,
 } from '../../utils/referral/codes';
 import { hmacSha256 } from '../../utils/referral/crypto';
-import { phonesMatchByLast10 } from '../../utils/referral/phone';
+import {
+  getLast10Digits,
+  phonesMatchByLast10,
+} from '../../utils/referral/phone';
 import { logReferralAdminAudit, logReferralStatusHistory } from './auditService';
 import { transitionReferralRecord } from './stateMachine';
+import {
+  getWhatsappSenderStatus,
+  sendWhatsAppImage,
+  sendWhatsAppText,
+  type WhatsappProviderName,
+} from './whatsappSender';
 
 const VERIFY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEDUPE_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const INVALID_JOIN_COOLDOWN_MS = 10 * 60 * 1000;
+const PHONE_REPLY_WINDOW_MS = 60 * 1000;
+const PHONE_REPLY_MAX_PER_WINDOW = 6;
+const MAX_TRACKED_KEYS = 10_000;
+const DEFAULT_PUBLIC_APP_URL = 'https://shopvault-two.vercel.app';
+const INVALID_JOIN_REPLY =
+  '❌ Invalid or expired JOIN code, or this WhatsApp number does not match your registered mobile. Please check your dashboard.';
+
+export interface NormalizedIncomingMessage {
+  provider: WhatsappProviderName;
+  messageId: string;
+  fromPhone: string;
+  textBody: string;
+}
+
+export interface ProcessIncomingResult {
+  matched: boolean;
+  kind: 'join' | 'product' | 'ignored';
+  reason?: string;
+  participantId?: string;
+  repliesSent: number;
+  rateLimited?: boolean;
+}
+
+interface ReplyBucket {
+  count: number;
+  resetAt: number;
+}
+
+const processedMessageIds = new Map<string, number>();
+const invalidJoinCooldowns = new Map<string, number>();
+const phoneReplyBuckets = new Map<string, ReplyBucket>();
+
+const pruneTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, expiresAt] of processedMessageIds.entries()) {
+    if (expiresAt <= now) processedMessageIds.delete(key);
+  }
+  for (const [key, expiresAt] of invalidJoinCooldowns.entries()) {
+    if (expiresAt <= now) invalidJoinCooldowns.delete(key);
+  }
+  for (const [key, bucket] of phoneReplyBuckets.entries()) {
+    if (bucket.resetAt <= now) phoneReplyBuckets.delete(key);
+  }
+}, 5 * 60 * 1000);
+pruneTimer.unref?.();
+
+export function __resetWhatsappRuntimeStateForTests(): void {
+  processedMessageIds.clear();
+  invalidJoinCooldowns.clear();
+  phoneReplyBuckets.clear();
+}
+
+function getPublicAppUrl(): string {
+  const raw = String(process.env.PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
+  return /^https?:\/\//i.test(raw) ? raw : DEFAULT_PUBLIC_APP_URL;
+}
+
+function recordBoundedMap(
+  map: Map<string, number>,
+  key: string,
+  expiresAt: number,
+): void {
+  if (map.size >= MAX_TRACKED_KEYS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, expiresAt);
+}
+
+function isDuplicateMessageId(messageId: string): boolean {
+  const cleanId = messageId.trim();
+  if (!cleanId) return false;
+  const existing = processedMessageIds.get(cleanId);
+  if (existing && existing > Date.now()) {
+    return true;
+  }
+  return false;
+}
+
+function markMessageProcessed(messageId: string): void {
+  const cleanId = messageId.trim();
+  if (!cleanId) return;
+  recordBoundedMap(processedMessageIds, cleanId, Date.now() + DEDUPE_MESSAGE_TTL_MS);
+}
+
+function shouldSendInvalidJoinReply(fromPhone: string, reason: string): boolean {
+  const key = `${getLast10Digits(fromPhone)}:${reason}`;
+  const expiresAt = invalidJoinCooldowns.get(key);
+  if (expiresAt && expiresAt > Date.now()) {
+    return false;
+  }
+  recordBoundedMap(invalidJoinCooldowns, key, Date.now() + INVALID_JOIN_COOLDOWN_MS);
+  return true;
+}
+
+function consumePhoneReplyQuota(fromPhone: string): boolean {
+  const key = getLast10Digits(fromPhone) || fromPhone.trim();
+  if (!key) return false;
+  const now = Date.now();
+  const existing = phoneReplyBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    if (phoneReplyBuckets.size >= MAX_TRACKED_KEYS) {
+      const oldest = phoneReplyBuckets.keys().next().value;
+      if (oldest !== undefined) phoneReplyBuckets.delete(oldest);
+    }
+    phoneReplyBuckets.set(key, { count: 1, resetAt: now + PHONE_REPLY_WINDOW_MS });
+    return true;
+  }
+  if (existing.count >= PHONE_REPLY_MAX_PER_WINDOW) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
+
+function stripWaJidSuffix(raw: string): string {
+  return raw.replace(/@(c\.us|s\.whatsapp\.net|lid)$/i, '').trim();
+}
+
+function extractOpenWaMessageId(rawId: unknown): string {
+  if (typeof rawId === 'string') return rawId.trim();
+  if (rawId && typeof rawId === 'object') {
+    const obj = rawId as { _serialized?: unknown; id?: unknown };
+    if (typeof obj._serialized === 'string' && obj._serialized.trim()) {
+      return obj._serialized.trim();
+    }
+    if (typeof obj.id === 'string' && obj.id.trim()) {
+      return obj.id.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Normalizes inbound WhatsApp webhook payloads from both Meta Cloud API and OpenWA
+ * into a uniform array of incoming text messages.
+ */
+export function normalizeIncomingWebhookPayload(
+  rawPayload: unknown,
+): NormalizedIncomingMessage[] {
+  const results: NormalizedIncomingMessage[] = [];
+  if (!rawPayload || typeof rawPayload !== 'object') return results;
+
+  const payload = rawPayload as Record<string, unknown>;
+
+  // Meta Cloud API shape
+  if (Array.isArray(payload.entry)) {
+    for (const entryItem of payload.entry) {
+      if (!entryItem || typeof entryItem !== 'object') continue;
+      const changes = (entryItem as { changes?: unknown }).changes;
+      if (!Array.isArray(changes)) continue;
+      for (const change of changes) {
+        if (!change || typeof change !== 'object') continue;
+        const value = (change as { value?: unknown }).value;
+        if (!value || typeof value !== 'object') continue;
+        const messages = (value as { messages?: unknown }).messages;
+        if (!Array.isArray(messages)) continue;
+        for (const msg of messages) {
+          if (!msg || typeof msg !== 'object') continue;
+          const m = msg as {
+            id?: unknown;
+            from?: unknown;
+            type?: unknown;
+            text?: { body?: unknown };
+          };
+          const messageId = typeof m.id === 'string' ? m.id.trim() : '';
+          const fromPhone = typeof m.from === 'string' ? m.from.trim() : '';
+          const textBody =
+            m.type === 'text' && typeof m.text?.body === 'string'
+              ? m.text.body.trim()
+              : '';
+          if (!messageId || !fromPhone || !textBody) continue;
+          results.push({
+            provider: 'meta',
+            messageId,
+            fromPhone,
+            textBody,
+          });
+        }
+      }
+    }
+    return results;
+  }
+
+  // OpenWA common webhook shapes ({ data }, { payload }, or flat object)
+  const candidate =
+    payload.data && typeof payload.data === 'object'
+      ? (payload.data as Record<string, unknown>)
+      : payload.payload && typeof payload.payload === 'object'
+        ? (payload.payload as Record<string, unknown>)
+        : payload;
+
+  if (candidate.fromMe === true || candidate.isGroupMsg === true) {
+    return results;
+  }
+
+  const rawFrom =
+    typeof candidate.from === 'string'
+      ? candidate.from.trim()
+      : typeof candidate.sender === 'string'
+        ? candidate.sender.trim()
+        : '';
+  if (!rawFrom || /@g\.us$/i.test(rawFrom)) {
+    return results;
+  }
+
+  const msgType =
+    typeof candidate.type === 'string' ? candidate.type.trim().toLowerCase() : 'chat';
+  if (msgType && msgType !== 'chat' && msgType !== 'text') {
+    return results;
+  }
+
+  const textBody =
+    typeof candidate.body === 'string'
+      ? candidate.body.trim()
+      : typeof candidate.text === 'string'
+        ? candidate.text.trim()
+        : candidate.text &&
+            typeof candidate.text === 'object' &&
+            typeof (candidate.text as { body?: unknown }).body === 'string'
+          ? (candidate.text as { body: string }).body.trim()
+          : '';
+  const messageId =
+    extractOpenWaMessageId(candidate.id) ||
+    extractOpenWaMessageId(candidate.messageId);
+  const fromPhone = stripWaJidSuffix(rawFrom);
+
+  if (messageId && fromPhone && textBody) {
+    results.push({
+      provider: 'openwa',
+      messageId,
+      fromPhone,
+      textBody,
+    });
+  }
+
+  return results;
+}
 
 export function getWhatsappWebhookStatus() {
   const verifyTokenConfigured = Boolean(
     process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim(),
   );
   const appSecretConfigured = Boolean(process.env.WHATSAPP_APP_SECRET?.trim());
+  const openwaConfigured = Boolean(
+    process.env.OPENWA_BASE_URL?.trim() &&
+      process.env.OPENWA_API_KEY?.trim() &&
+      process.env.OPENWA_SESSION_ID?.trim(),
+  );
+  const sender = getWhatsappSenderStatus();
+
   return {
-    configured: verifyTokenConfigured,
+    configured: verifyTokenConfigured || openwaConfigured,
     verifyTokenConfigured,
     appSecretConfigured,
-    label: verifyTokenConfigured
-      ? 'WhatsApp webhook configured'
-      : 'WhatsApp webhook not configured — manual admin contact verification available',
+    openwaConfigured,
+    provider: sender.provider,
+    senderConfigured: sender.configured,
+    label:
+      verifyTokenConfigured || openwaConfigured
+        ? 'WhatsApp webhook configured (Contact Verified only — not channel membership verification)'
+        : 'WhatsApp webhook not configured — manual admin contact verification available',
   };
 }
 
@@ -95,117 +365,471 @@ export async function ensureParticipantWhatsappCode(participantId: string) {
   };
 }
 
+interface ParsedProductInquiry {
+  kind: 'asin' | 'query';
+  value: string;
+  marketplace: AmazonMarketplace;
+}
+
+function parseProductInquiry(text: string): ParsedProductInquiry | null {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return null;
+
+  const cmdMatch = trimmed.match(/^(?:BUY|PRODUCT)\s+(.+)$/i);
+  if (cmdMatch?.[1]) {
+    const query = cmdMatch[1].trim();
+    if (!query) return null;
+    const urlHit = extractAmazonAsinFromUrl(query);
+    if (urlHit) {
+      return { kind: 'asin', value: urlHit.asin, marketplace: urlHit.marketplace };
+    }
+    const asinHit = normalizeAmazonAsin(query);
+    if (asinHit) {
+      return { kind: 'asin', value: asinHit, marketplace: 'amazon.in' };
+    }
+    return { kind: 'query', value: query, marketplace: 'amazon.in' };
+  }
+
+  // Amazon URL embedded in text
+  const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+  if (urlMatch?.[0]) {
+    const urlHit = extractAmazonAsinFromUrl(urlMatch[0]);
+    if (urlHit) {
+      return { kind: 'asin', value: urlHit.asin, marketplace: urlHit.marketplace };
+    }
+  }
+
+  // Raw standalone 10-char ASIN (requires at least one digit so normal 10-letter words stay silent)
+  const asinOnly = normalizeAmazonAsin(trimmed);
+  if (asinOnly && /\d/.test(asinOnly)) {
+    return { kind: 'asin', value: asinOnly, marketplace: 'amazon.in' };
+  }
+
+  return null;
+}
+
+function cleanShortDescription(raw: string | null | undefined, maxLen = 140): string {
+  const clean = String(raw ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1).trim()}…` : clean;
+}
+
+interface PublicProductCandidate {
+  id: string;
+  name: string;
+  imageUrl: string;
+  description: string | null;
+  sourceUrl: string;
+  amazonAsin: string | null;
+  actualPrice: number;
+  offerPrice: number;
+  pricingMode: string;
+  catalogType: string;
+  available: number;
+  status: string;
+  isVisible: boolean;
+  updatedAt: Date;
+}
+
+function buildProductOrderLink(
+  product: PublicProductCandidate,
+  publicAppUrl: string,
+): string {
+  const isFixed = (product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
+  if (isFixed) {
+    return `${publicAppUrl}/fixed-product/${product.id}`;
+  }
+
+  const storedAsin = normalizeAmazonAsin(product.amazonAsin);
+  if (storedAsin) {
+    const marketplace: AmazonMarketplace =
+      typeof product.sourceUrl === 'string' && /amazon\.com/i.test(product.sourceUrl)
+        ? 'amazon.com'
+        : 'amazon.in';
+    return buildCanonicalAmazonProductUrl(storedAsin, marketplace);
+  }
+
+  const extracted = extractAmazonAsinFromUrl(product.sourceUrl);
+  if (extracted) {
+    return buildCanonicalAmazonProductUrl(extracted.asin, extracted.marketplace);
+  }
+
+  return `${publicAppUrl}/user/deal/${product.id}`;
+}
+
+function formatProductPriceLine(product: PublicProductCandidate): string {
+  const isRequest = (product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
+  if (isRequest) return 'Price: Price on Request';
+  const parts: string[] = [];
+  if (Number.isFinite(product.offerPrice) && product.offerPrice > 0) {
+    parts.push(`Offer: ₹${product.offerPrice}`);
+  }
+  if (Number.isFinite(product.actualPrice) && product.actualPrice > 0) {
+    parts.push(`MRP: ₹${product.actualPrice}`);
+  }
+  return parts.length > 0 ? parts.join(' | ') : 'Price: Check link';
+}
+
+function resolveSendableProductImageUrl(
+  product: PublicProductCandidate,
+  reqBaseUrl?: string,
+): string | null {
+  const raw = typeof product.imageUrl === 'string' ? product.imageUrl.trim() : '';
+  if (!raw || raw.toLowerCase().startsWith('data:')) return null;
+  const resolved = resolveProductImageUrl(product.id, raw, product.updatedAt);
+  if (!resolved || resolved.toLowerCase().startsWith('data:')) return null;
+  const cleanBase = reqBaseUrl ? reqBaseUrl.replace(/\/+$/, '') : '';
+  const abs = resolved.startsWith('http')
+    ? resolved
+    : resolved.startsWith('/') && cleanBase
+      ? `${cleanBase}${resolved}`
+      : resolveAbsoluteAssetUrl(resolved);
+  return /^https?:\/\//i.test(abs) ? abs : null;
+}
+
 /**
- * Processes an incoming WhatsApp Cloud API message.
- * Matches:
- * 1) code exists, unused, unexpired
- * 2) sender phone matches participant's registered normalized phone (last 10 digits)
- * 3) marks CONTACT_VERIFIED (NOT Channel Membership Verified) + writes audit history.
+ * Looks up ONLY public, visible, active ShopVault products (never exposes hidden/draft
+ * products, adminProfit, sellerCommission, brand, or mediator commissions).
+ */
+export async function handleProductInquiry(params: {
+  fromPhone: string;
+  textBody: string;
+  reqBaseUrl?: string;
+}): Promise<{ handled: boolean; matchCount: number; repliesSent: number }> {
+  const parsed = parseProductInquiry(params.textBody);
+  if (!parsed) {
+    return { handled: false, matchCount: 0, repliesSent: 0 };
+  }
+
+  const publicAppUrl = getPublicAppUrl();
+  const baseWhere = {
+    isVisible: true,
+    status: { in: ['active', 'ACTIVE'] },
+  };
+
+  const where =
+    parsed.kind === 'asin'
+      ? {
+          ...baseWhere,
+          OR: [
+            { amazonAsin: { equals: parsed.value, mode: 'insensitive' as const } },
+            { id: parsed.value },
+          ],
+        }
+      : {
+          ...baseWhere,
+          OR: [
+            { id: parsed.value },
+            { amazonAsin: { equals: parsed.value.toUpperCase(), mode: 'insensitive' as const } },
+            { name: { contains: parsed.value, mode: 'insensitive' as const } },
+          ],
+        };
+
+  const products = (await prisma.product.findMany({
+    where,
+    take: 3,
+    orderBy: { updatedAt: 'desc' },
+    select: {
+      id: true,
+      name: true,
+      imageUrl: true,
+      description: true,
+      sourceUrl: true,
+      amazonAsin: true,
+      actualPrice: true,
+      offerPrice: true,
+      pricingMode: true,
+      catalogType: true,
+      available: true,
+      status: true,
+      isVisible: true,
+      updatedAt: true,
+    },
+  })) as PublicProductCandidate[];
+
+  if (products.length === 0) {
+    await sendWhatsAppText(
+      params.fromPhone,
+      `Sorry, we could not find a matching public product for "${parsed.value}". Browse live deals on ShopVault: ${publicAppUrl}`,
+    );
+    return { handled: true, matchCount: 0, repliesSent: 1 };
+  }
+
+  if (products.length === 1) {
+    const p = products[0];
+    const orderLink = buildProductOrderLink(p, publicAppUrl);
+    const shortDesc = cleanShortDescription(p.description, 140);
+    const lines = [
+      p.name,
+      formatProductPriceLine(p),
+      ...(shortDesc ? [shortDesc] : []),
+      `Order here: ${orderLink}`,
+    ];
+    const caption = lines.join('\n');
+    const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
+
+    if (imageUrl) {
+      const imgRes = await sendWhatsAppImage(params.fromPhone, imageUrl, caption);
+      if (imgRes.ok) {
+        return { handled: true, matchCount: 1, repliesSent: 1 };
+      }
+    }
+    await sendWhatsAppText(params.fromPhone, caption);
+    return { handled: true, matchCount: 1, repliesSent: 1 };
+  }
+
+  const listLines = products.map((p, idx) => {
+    const orderLink = buildProductOrderLink(p, publicAppUrl);
+    return `${idx + 1}. ${p.name}\n${formatProductPriceLine(p)}\n${orderLink}`;
+  });
+  await sendWhatsAppText(
+    params.fromPhone,
+    `Found ${products.length} matching products on ShopVault:\n\n${listLines.join('\n\n')}`,
+  );
+  return { handled: true, matchCount: products.length, repliesSent: 1 };
+}
+
+function isExplicitJoinAttempt(text: string): boolean {
+  const raw = String(text ?? '').trim();
+  if (!raw) return false;
+  return /^JOIN\b/i.test(raw) || extractJoinCodeFromMessage(raw) !== null;
+}
+
+/**
+ * Processes an incoming WhatsApp webhook message (Meta Cloud API or OpenWA).
+ * - JOIN <CODE>: marks CONTACT_VERIFIED (NOT Channel Membership Verified) atomically,
+ *   sends Approval + Welcome once (retry-safe), or sends a single failure reply on invalid/wrong phone.
+ * - BUY / PRODUCT / raw ASIN / Amazon link: replies with public visible product details only.
  */
 export async function processIncomingWhatsappMessage(params: {
   fromPhone: string;
   textBody: string;
   messageId: string;
-}) {
-  const code = extractJoinCodeFromMessage(params.textBody);
-  if (!code) {
-    return { matched: false, reason: 'no-code' as const };
+  reqBaseUrl?: string;
+}): Promise<ProcessIncomingResult> {
+  const messageId = params.messageId.trim();
+  const fromPhone = params.fromPhone.trim();
+  const textBody = params.textBody.trim();
+
+  if (!messageId || !fromPhone || !textBody) {
+    return { matched: false, kind: 'ignored', reason: 'empty', repliesSent: 0 };
   }
 
-  const participant = await prisma.referralParticipant.findUnique({
-    where: { whatsappVerifyCode: code },
-    include: {
-      campaign: { select: { id: true, retentionDays: true } },
-    },
-  });
-
-  if (!participant) {
-    return { matched: false, reason: 'code-not-found' as const };
+  if (isDuplicateMessageId(messageId)) {
+    return { matched: false, kind: 'ignored', reason: 'duplicate-message', repliesSent: 0 };
   }
 
-  if (participant.whatsappVerifyCodeUsedAt || participant.contactVerifiedAt) {
-    return { matched: false, reason: 'code-already-used' as const };
-  }
+  // Feature 2: JOIN verification flow
+  if (isExplicitJoinAttempt(textBody)) {
+    const code = extractJoinCodeFromMessage(textBody);
+    const sendInvalidOnce = async (
+      reason: 'no-code' | 'code-not-found' | 'code-expired' | 'phone-mismatch',
+    ): Promise<ProcessIncomingResult> => {
+      markMessageProcessed(messageId);
+      if (!shouldSendInvalidJoinReply(fromPhone, reason)) {
+        return { matched: false, kind: 'join', reason, repliesSent: 0 };
+      }
+      if (!consumePhoneReplyQuota(fromPhone)) {
+        return { matched: false, kind: 'join', reason, repliesSent: 0, rateLimited: true };
+      }
+      await sendWhatsAppText(fromPhone, INVALID_JOIN_REPLY);
+      return { matched: false, kind: 'join', reason, repliesSent: 1 };
+    };
 
-  if (
-    participant.whatsappVerifyCodeExpiresAt &&
-    participant.whatsappVerifyCodeExpiresAt.getTime() <= Date.now()
-  ) {
-    return { matched: false, reason: 'code-expired' as const };
-  }
+    if (!code) {
+      return sendInvalidOnce('no-code');
+    }
 
-  if (!phonesMatchByLast10(params.fromPhone, participant.normalizedPhone)) {
-    return { matched: false, reason: 'phone-mismatch' as const };
-  }
-
-  const senderHash = hmacSha256(
-    params.fromPhone.replace(/\D/g, '').slice(-10),
-    'wa-sender',
-  );
-  const now = new Date();
-
-  await prisma.$transaction(async (tx) => {
-    const claimed = await tx.referralParticipant.updateMany({
-      where: {
-        id: participant.id,
-        whatsappVerifyCodeUsedAt: null,
-        contactVerifiedAt: null,
-      },
-      data: {
-        status: 'CONTACT_VERIFIED',
-        whatsappVerifyCodeUsedAt: now,
-        contactVerifiedAt: now,
-        contactVerifiedMethod: 'WHATSAPP_WEBHOOK',
-        whatsappWebhookMessageId: params.messageId.slice(0, 128),
-        whatsappSenderHash: senderHash,
-      },
-    });
-    if (claimed.count !== 1) return;
-
-    await logReferralStatusHistory(tx, {
-      campaignId: participant.campaignId,
-      participantId: participant.id,
-      fromState: participant.status,
-      toState: 'CONTACT_VERIFIED',
-      actorType: 'WHATSAPP_WEBHOOK',
-      actorId: params.messageId.slice(0, 128),
-      note: 'Contact Verified via WhatsApp unique code webhook (not channel membership verification).',
-    });
-
-    const referral = await tx.referralRecord.findUnique({
-      where: {
-        campaignId_referredParticipantId: {
-          campaignId: participant.campaignId,
-          referredParticipantId: participant.id,
+    const participant = await prisma.referralParticipant.findUnique({
+      where: { whatsappVerifyCode: code },
+      include: {
+        campaign: {
+          select: {
+            id: true,
+            retentionDays: true,
+            targetReferrals: true,
+            whatsappChannelUrl: true,
+          },
+        },
+        referralCodes: {
+          where: { isActive: true },
+          select: { code: true },
+          take: 1,
         },
       },
     });
+
+    if (!participant) {
+      return sendInvalidOnce('code-not-found');
+    }
+
+    if (participant.whatsappVerifyCodeUsedAt || participant.contactVerifiedAt) {
+      markMessageProcessed(messageId);
+      return {
+        matched: false,
+        kind: 'join',
+        reason: 'code-already-used',
+        participantId: participant.id,
+        repliesSent: 0,
+      };
+    }
+
     if (
-      referral &&
-      !['FRAUD_REJECTED', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
-        referral.state,
-      )
+      participant.whatsappVerifyCodeExpiresAt &&
+      participant.whatsappVerifyCodeExpiresAt.getTime() <= Date.now()
     ) {
-      const retentionEndsAt = new Date(
-        now.getTime() + participant.campaign.retentionDays * 24 * 60 * 60 * 1000,
-      );
-      await transitionReferralRecord(tx, {
-        referralId: referral.id,
-        toState: 'CONTACT_VERIFIED',
-        actorType: 'WHATSAPP_WEBHOOK',
-        actorId: params.messageId.slice(0, 128),
-        note: 'Contact Verified via WhatsApp unique code webhook.',
-        extraData: {
+      return sendInvalidOnce('code-expired');
+    }
+
+    if (!phonesMatchByLast10(fromPhone, participant.normalizedPhone)) {
+      return sendInvalidOnce('phone-mismatch');
+    }
+
+    const senderHash = hmacSha256(
+      getLast10Digits(fromPhone),
+      'wa-sender',
+    );
+    const now = new Date();
+    let didClaim = false;
+
+    await prisma.$transaction(async (tx) => {
+      const claimed = await tx.referralParticipant.updateMany({
+        where: {
+          id: participant.id,
+          whatsappVerifyCodeUsedAt: null,
+          contactVerifiedAt: null,
+        },
+        data: {
+          status: 'CONTACT_VERIFIED',
+          whatsappVerifyCodeUsedAt: now,
+          contactVerifiedAt: now,
           contactVerifiedMethod: 'WHATSAPP_WEBHOOK',
-          whatsappWebhookMessageId: params.messageId.slice(0, 128),
+          whatsappWebhookMessageId: messageId.slice(0, 128),
           whatsappSenderHash: senderHash,
-          retentionEndsAt: referral.retentionEndsAt ?? retentionEndsAt,
         },
       });
-    }
-  });
+      if (claimed.count !== 1) return;
+      didClaim = true;
 
-  return { matched: true, participantId: participant.id };
+      await logReferralStatusHistory(tx, {
+        campaignId: participant.campaignId,
+        participantId: participant.id,
+        fromState: participant.status,
+        toState: 'CONTACT_VERIFIED',
+        actorType: 'WHATSAPP_WEBHOOK',
+        actorId: messageId.slice(0, 128),
+        note: 'Contact Verified via WhatsApp unique code webhook (not channel membership verification).',
+      });
+
+      const referral = await tx.referralRecord.findUnique({
+        where: {
+          campaignId_referredParticipantId: {
+            campaignId: participant.campaignId,
+            referredParticipantId: participant.id,
+          },
+        },
+      });
+      if (
+        referral &&
+        !['FRAUD_REJECTED', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
+          referral.state,
+        )
+      ) {
+        const retentionEndsAt = new Date(
+          now.getTime() + participant.campaign.retentionDays * 24 * 60 * 60 * 1000,
+        );
+        await transitionReferralRecord(tx, {
+          referralId: referral.id,
+          toState: 'CONTACT_VERIFIED',
+          actorType: 'WHATSAPP_WEBHOOK',
+          actorId: messageId.slice(0, 128),
+          note: 'Contact Verified via WhatsApp unique code webhook.',
+          extraData: {
+            contactVerifiedMethod: 'WHATSAPP_WEBHOOK',
+            whatsappWebhookMessageId: messageId.slice(0, 128),
+            whatsappSenderHash: senderHash,
+            retentionEndsAt: referral.retentionEndsAt ?? retentionEndsAt,
+          },
+        });
+      }
+    });
+
+    markMessageProcessed(messageId);
+
+    if (!didClaim) {
+      return {
+        matched: false,
+        kind: 'join',
+        reason: 'code-already-used',
+        participantId: participant.id,
+        repliesSent: 0,
+      };
+    }
+
+    if (!consumePhoneReplyQuota(fromPhone)) {
+      return {
+        matched: true,
+        kind: 'join',
+        participantId: participant.id,
+        repliesSent: 0,
+        rateLimited: true,
+      };
+    }
+
+    const publicAppUrl = getPublicAppUrl();
+    const refCode = participant.referralCodes[0]?.code ?? '';
+    const referralLink = refCode
+      ? `${publicAppUrl}/r/${refCode}`
+      : `${publicAppUrl}/referral/dashboard`;
+    const targetCount = participant.campaign.targetReferrals || 20;
+    const channelSegment = participant.campaign.whatsappChannelUrl
+      ? ` | Join our WhatsApp Channel: ${participant.campaign.whatsappChannelUrl}`
+      : '';
+
+    const approvalMsg = `✅ Contact Verified! Your referral code ${code} is matched and verified.`;
+    const welcomeMsg = `👋 Welcome to ShopVault Referral Campaign! Invite ${targetCount} genuine friends to win rewards. Your referral link: ${referralLink}${channelSegment} | Track dashboard: ${publicAppUrl}/referral/dashboard`;
+
+    await sendWhatsAppText(fromPhone, approvalMsg);
+    await sendWhatsAppText(fromPhone, welcomeMsg);
+
+    return {
+      matched: true,
+      kind: 'join',
+      participantId: participant.id,
+      repliesSent: 2,
+    };
+  }
+
+  // Feature 3: BUY / PRODUCT / raw ASIN / Amazon product link lookup
+  if (parseProductInquiry(textBody)) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(fromPhone)) {
+      return {
+        matched: false,
+        kind: 'product',
+        reason: 'rate-limited',
+        repliesSent: 0,
+        rateLimited: true,
+      };
+    }
+    const productRes = await handleProductInquiry({
+      fromPhone,
+      textBody,
+      reqBaseUrl: params.reqBaseUrl,
+    });
+    return {
+      matched: productRes.matchCount > 0,
+      kind: 'product',
+      reason: productRes.matchCount === 0 ? 'product-not-found' : undefined,
+      repliesSent: productRes.repliesSent,
+    };
+  }
+
+  markMessageProcessed(messageId);
+  return { matched: false, kind: 'ignored', reason: 'no-command', repliesSent: 0 };
 }
 
 /**
