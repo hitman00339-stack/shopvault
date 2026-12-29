@@ -12,13 +12,14 @@ This module lives in complete isolation on top of ShopVault:
 - `REFERRAL_HASH_SALT` — Dedicated salt for hashing OTP codes, historical IPs, destinations, and WhatsApp sender hashes.
 - `REFERRAL_TRUST_PROXY_HOPS` — Number of trusted reverse-proxy hops (default `1` in production on Render, `0` locally).
 
-### OTP Delivery (Option c — Provider Adapter + Bulk Blaster India SMS)
-- **Active email OTP:** Resend via existing `RESEND_API_KEY` + `RESEND_FROM_EMAIL` (used as fallback when SMS fails and email is provided, or primary if SMS is unconfigured).
-- **Bulk Blaster India SMS (set `BULKBLASTER_SMS_API_KEY` on Render only — never commit real keys):**
+### OTP Delivery (SMS-Only Referral Registration — Bulk Blaster BioOTP API)
+- **Strictly SMS-only for `/referral/register`:** No Email OTP fallback is used on the referral flow even if `RESEND_API_KEY` is configured.
+- **Bulk Blaster BioOTP API (set `BULKBLASTER_SMS_API_KEY` on Render only — never commit real keys):**
   - `REFERRAL_SMS_PROVIDER=bulkblaster`
   - `BULKBLASTER_SMS_API_KEY=<set-on-render-only>`
-  - `BULKBLASTER_SMS_BASE_URL=https://bulkblaster-india-sms-lc-290441563653.asia-south1.run.app` (default if omitted)
-  - `REFERRAL_OTP_CHANNELS=sms,email`
+  - `BULKBLASTER_SMS_BASE_URL=https://bulkblaster-biotp-api-290441563653.asia-south1.run.app` (default if omitted)
+  - `BULKBLASTER_SENDER_TYPE=DPCORN` (default if omitted)
+  - Sends `POST ${BULKBLASTER_SMS_BASE_URL}/send-otp` with `Content-Type: application/json` and body fields `{ apiKey, phone, otp, senderType }` (no `message` field). Requires HTTP 2xx AND `success === true`.
 - **Dev/test mock only:** `REFERRAL_ALLOW_DEV_OTP="true"` (strictly ignored when `NODE_ENV === 'production'`).
 - **Other optional SMS Gateway Slots (unwired placeholders until SDK/HTTP calls are enabled):**
   - `FAST2SMS_API_KEY`, `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `AWS_SNS_REGION`

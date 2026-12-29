@@ -33,7 +33,8 @@ export interface ReferralOtpProvider {
 }
 
 const DEFAULT_BULKBLASTER_BASE_URL =
-  'https://bulkblaster-india-sms-lc-290441563653.asia-south1.run.app';
+  'https://bulkblaster-biotp-api-290441563653.asia-south1.run.app';
+const DEFAULT_BULKBLASTER_SENDER_TYPE = 'DPCORN';
 const SMS_TIMEOUT_MS = 7000;
 const FRIENDLY_SMS_ERROR = 'Unable to send SMS OTP right now. Please try again.';
 
@@ -50,6 +51,32 @@ function getBulkBlasterBaseUrl(): string {
     process.env.BULKBLASTER_SMS_BASE_URL?.trim() ||
     DEFAULT_BULKBLASTER_BASE_URL;
   return raw.replace(/\/+$/, '');
+}
+
+function getBulkBlasterSenderType(): string {
+  return (
+    process.env.BULKBLASTER_SENDER_TYPE?.trim() ||
+    DEFAULT_BULKBLASTER_SENDER_TYPE
+  );
+}
+
+function sanitizeProviderError(
+  payload: { error?: unknown; message?: unknown } | null,
+  apiKey: string,
+  otp: string,
+): string {
+  const raw =
+    typeof payload?.error === 'string' && payload.error.trim()
+      ? payload.error.trim()
+      : typeof payload?.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : '';
+  if (!raw) return FRIENDLY_SMS_ERROR;
+  let cleaned = raw;
+  if (apiKey) cleaned = cleaned.split(apiKey).join('[REDACTED]');
+  if (otp) cleaned = cleaned.split(otp).join('[REDACTED]');
+  cleaned = cleaned.replace(/\s+/g, ' ').trim().slice(0, 160);
+  return cleaned || FRIENDLY_SMS_ERROR;
 }
 
 export function normalizeIndianPhone10(raw: string): string {
@@ -84,8 +111,14 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
     }
 
     const phone10 = normalizeIndianPhone10(normalizedPhone);
-    const message = `Your ShopVault verification code is ${otp}. Valid for 10 minutes. Do not share this code with anyone.`;
-    const url = `${getBulkBlasterBaseUrl()}/send-sms`;
+    const cleanOtp = String(otp ?? '').trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      const err = new Error('OTP must be a 6-digit number.');
+      (err as Error & { status?: number }).status = 400;
+      throw err;
+    }
+    const senderType = getBulkBlasterSenderType();
+    const url = `${getBulkBlasterBaseUrl()}/send-otp`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SMS_TIMEOUT_MS);
@@ -95,28 +128,33 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
         },
-        // Never log apiKey or otp
+        // Never log apiKey or otp; BioOTP API expects otp + senderType (no message field)
         body: JSON.stringify({
           apiKey,
           phone: phone10,
-          message,
+          otp: cleanOtp,
+          senderType,
         }),
       });
 
       const text = await res.text();
-      let payload: { success?: unknown } | null = null;
+      let payload: { success?: unknown; error?: unknown; message?: unknown } | null =
+        null;
       if (text) {
         try {
-          payload = JSON.parse(text) as { success?: unknown };
+          payload = JSON.parse(text) as {
+            success?: unknown;
+            error?: unknown;
+            message?: unknown;
+          };
         } catch {
           payload = null;
         }
       }
 
       if (!res.ok || !payload || payload.success !== true) {
-        const err = new Error(FRIENDLY_SMS_ERROR);
+        const err = new Error(sanitizeProviderError(payload, apiKey, cleanOtp));
         (err as Error & { status?: number }).status = 502;
         throw err;
       }
@@ -141,56 +179,18 @@ export const bulkBlasterSmsProvider: ReferralOtpProvider = {
 };
 
 /**
- * Admin-only helper to inspect Bulk Blaster SMS wallet balance.
- * Never returns or logs BULKBLASTER_SMS_API_KEY.
+ * Legacy /account-balance endpoint belongs to the old bulkblaster-india-sms-lc host
+ * and is disabled for the Bulk Blaster BioOTP API.
  */
 export async function getBulkBlasterBalance(): Promise<{
   ok: boolean;
   data?: unknown;
   error?: string;
 }> {
-  const apiKey = process.env.BULKBLASTER_SMS_API_KEY?.trim();
-  if (!apiKey) {
-    return {
-      ok: false,
-      error: 'BULKBLASTER_SMS_API_KEY is not configured.',
-    };
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SMS_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${getBulkBlasterBaseUrl()}/account-balance`, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
-    });
-    const text = await res.text();
-    let payload: unknown = null;
-    if (text) {
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        payload = null;
-      }
-    }
-    if (!res.ok) {
-      return { ok: false, error: `Balance check failed (HTTP ${res.status}).` };
-    }
-    return { ok: true, data: payload };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Balance check timed out.'
-          : 'Unable to reach SMS gateway.',
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    ok: false,
+    error: 'Wallet balance check is not supported on the Bulk Blaster BioOTP API.',
+  };
 }
 
 function getConfiguredSmsProviderName():
