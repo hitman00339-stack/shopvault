@@ -18,8 +18,11 @@ export interface WhatsAppSenderStatus {
 
 const DEFAULT_GRAPH_VERSION = 'v20.0';
 const SEND_TIMEOUT_MS = 7000;
+const CONTACT_LOOKUP_TIMEOUT_MS = 3000;
 const MAX_TEXT_LEN = 4096;
 const MAX_CAPTION_LEN = 1024;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let warnedTruncatedSessionId = false;
 
 function getSelectedProvider(): WhatsappProviderName | null {
   const raw = String(process.env.WHATSAPP_PROVIDER ?? '')
@@ -68,6 +71,34 @@ function normalizeOutboundPhone(rawPhone: string): string | null {
   return normalizePhone(rawPhone);
 }
 
+function formatOpenWaChatId(rawRecipient: string): string | null {
+  const trimmed = String(rawRecipient ?? '').trim();
+  if (!trimmed) return null;
+  const jidMatch = trimmed.match(/^([0-9]+)@(lid|c\.us|s\.whatsapp\.net)$/i);
+  if (jidMatch?.[1] && jidMatch?.[2]) {
+    return `${jidMatch[1]}@${jidMatch[2].toLowerCase()}`;
+  }
+  const normalized = normalizeOutboundPhone(trimmed);
+  if (!normalized) return null;
+  return `${normalized.replace(/\D/g, '')}@c.us`;
+}
+
+function sanitizeDiagnosticReason(
+  payload: Record<string, unknown> | null,
+  fallback: string,
+  secretToRedact?: string,
+): string {
+  const raw =
+    typeof payload?.error === 'string' && payload.error.trim()
+      ? payload.error.trim()
+      : typeof payload?.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : fallback;
+  let clean = raw;
+  if (secretToRedact) clean = clean.split(secretToRedact).join('[REDACTED]');
+  return clean.replace(/\s+/g, ' ').trim().slice(0, 140) || fallback;
+}
+
 function safeJsonParse(text: string): Record<string, unknown> | null {
   if (!text) return null;
   try {
@@ -99,6 +130,7 @@ async function postJsonWithTimeout(
   headers: Record<string, string>,
   body: Record<string, unknown>,
   provider: WhatsappProviderName,
+  secretToRedact?: string,
 ): Promise<WhatsAppSendResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
@@ -113,11 +145,40 @@ async function postJsonWithTimeout(
     const payload = safeJsonParse(text);
 
     if (!res.ok) {
+      const reason = sanitizeDiagnosticReason(
+        payload,
+        `HTTP ${res.status}`,
+        secretToRedact,
+      );
+      console.warn('[whatsapp-send-failed]', {
+        provider,
+        status: res.status,
+        reason,
+      });
       return {
         ok: false,
         provider,
         status: res.status,
-        error: `WhatsApp ${provider} send failed (HTTP ${res.status}).`,
+        error: `WhatsApp ${provider} send failed (${reason}).`,
+      };
+    }
+
+    if (provider === 'openwa' && payload && payload.success === false) {
+      const reason = sanitizeDiagnosticReason(
+        payload,
+        'success=false',
+        secretToRedact,
+      );
+      console.warn('[whatsapp-send-failed]', {
+        provider,
+        status: res.status,
+        reason,
+      });
+      return {
+        ok: false,
+        provider,
+        status: res.status,
+        error: `WhatsApp openwa send failed (${reason}).`,
       };
     }
 
@@ -129,6 +190,11 @@ async function postJsonWithTimeout(
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
+      console.warn('[whatsapp-send-failed]', {
+        provider,
+        status: 504,
+        reason: 'timeout',
+      });
       return {
         ok: false,
         provider,
@@ -136,6 +202,10 @@ async function postJsonWithTimeout(
         error: `WhatsApp ${provider} request timed out.`,
       };
     }
+    console.warn('[whatsapp-send-failed]', {
+      provider,
+      reason: 'transport-error',
+    });
     return {
       ok: false,
       provider,
@@ -177,31 +247,102 @@ async function sendMetaPayload(
 }
 
 async function sendOpenWaPayload(
-  endpoint: 'sendText' | 'sendImage',
+  endpoint: 'send-text' | 'send-image',
   body: Record<string, unknown>,
 ): Promise<WhatsAppSendResult> {
   const baseUrl = process.env.OPENWA_BASE_URL?.trim().replace(/\/+$/, '');
   const apiKey = process.env.OPENWA_API_KEY?.trim();
   const sessionId = process.env.OPENWA_SESSION_ID?.trim();
   if (!baseUrl || !apiKey || !sessionId) {
+    console.warn('[whatsapp-send-failed]', {
+      provider: 'openwa',
+      reason: 'unconfigured',
+    });
     return {
       ok: false,
       provider: 'openwa',
       error: 'OpenWA sender is not configured.',
     };
   }
-  const url = `${baseUrl}/api/${encodeURIComponent(sessionId)}/${endpoint}`;
+  if (!warnedTruncatedSessionId && !UUID_REGEX.test(sessionId)) {
+    warnedTruncatedSessionId = true;
+    console.warn('[whatsapp-openwa-config]', {
+      reason: 'session-id-not-full-uuid',
+      length: sessionId.length,
+    });
+  }
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages/${endpoint}`;
   // Never log apiKey or OTP/sensitive bodies
   return postJsonWithTimeout(
     url,
     {
       'Content-Type': 'application/json',
+      'X-API-Key': apiKey,
       Authorization: `Bearer ${apiKey}`,
-      'x-api-key': apiKey,
     },
     body,
     'openwa',
+    apiKey,
   );
+}
+
+/**
+ * Best-effort OpenWA v0.37.0 contact lookup to resolve a privacy @lid identifier
+ * to a real phone number for JOIN mobile-match verification.
+ */
+export async function resolveOpenWaContactPhone(
+  rawChatId: string,
+): Promise<string | null> {
+  if (getSelectedProvider() !== 'openwa') return null;
+  if (!/@lid$/i.test(String(rawChatId ?? '').trim())) return null;
+  const baseUrl = process.env.OPENWA_BASE_URL?.trim().replace(/\/+$/, '');
+  const apiKey = process.env.OPENWA_API_KEY?.trim();
+  const sessionId = process.env.OPENWA_SESSION_ID?.trim();
+  if (!baseUrl || !apiKey || !sessionId) return null;
+
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/contacts/${encodeURIComponent(rawChatId.trim())}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONTACT_LOOKUP_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        'X-API-Key': apiKey,
+        Authorization: `Bearer ${apiKey}`,
+      },
+    });
+    if (!res.ok) return null;
+    const payload = safeJsonParse(await res.text());
+    if (!payload) return null;
+    const nested =
+      payload.contact && typeof payload.contact === 'object'
+        ? (payload.contact as Record<string, unknown>)
+        : payload.data && typeof payload.data === 'object'
+          ? (payload.data as Record<string, unknown>)
+          : payload;
+    const candidates = [
+      nested.phone,
+      nested.phoneNumber,
+      nested.number,
+      nested.pn,
+      nested.wid,
+      nested.jid,
+    ];
+    for (const c of candidates) {
+      if (typeof c !== 'string') continue;
+      const trimmed = c.trim();
+      if (!trimmed || /@lid$/i.test(trimmed)) continue;
+      const stripped = trimmed.replace(/@(c\.us|s\.whatsapp\.net)$/i, '');
+      const normalized = normalizePhone(stripped);
+      if (normalized) return normalized;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function sendWhatsAppText(
@@ -217,27 +358,45 @@ export async function sendWhatsAppText(
     };
   }
 
-  const normalizedTo = normalizeOutboundPhone(phone);
   const bodyText = String(text ?? '').trim().slice(0, MAX_TEXT_LEN);
-  if (!normalizedTo || !bodyText) {
+  if (!bodyText) {
     return {
       ok: false,
       provider,
-      error: 'Valid recipient phone and non-empty message text are required.',
+      error: 'Non-empty message text is required.',
     };
   }
 
   if (provider === 'meta') {
+    const normalizedTo = normalizeOutboundPhone(phone);
+    if (!normalizedTo) {
+      return {
+        ok: false,
+        provider,
+        error: 'Valid recipient phone is required.',
+      };
+    }
     return sendMetaPayload(normalizedTo, {
       type: 'text',
       text: { body: bodyText },
     });
   }
 
-  const digits = normalizedTo.replace(/\D/g, '');
-  return sendOpenWaPayload('sendText', {
-    chatId: `${digits}@c.us`,
-    to: normalizedTo,
+  const chatId = formatOpenWaChatId(phone);
+  if (!chatId) {
+    console.warn('[whatsapp-send-failed]', {
+      provider: 'openwa',
+      reason: 'invalid-chat-id',
+    });
+    return {
+      ok: false,
+      provider,
+      error: 'Valid recipient chatId or phone is required.',
+    };
+  }
+
+  return sendOpenWaPayload('send-text', {
+    chatId,
     text: bodyText,
   });
 }
@@ -256,18 +415,25 @@ export async function sendWhatsAppImage(
     };
   }
 
-  const normalizedTo = normalizeOutboundPhone(phone);
   const cleanLink = String(imageUrl ?? '').trim();
   const cleanCaption = String(caption ?? '').trim().slice(0, MAX_CAPTION_LEN);
-  if (!normalizedTo || !/^https?:\/\//i.test(cleanLink)) {
+  if (!/^https?:\/\//i.test(cleanLink)) {
     return {
       ok: false,
       provider,
-      error: 'Valid recipient phone and absolute http(s) imageUrl are required.',
+      error: 'Absolute http(s) imageUrl is required.',
     };
   }
 
   if (provider === 'meta') {
+    const normalizedTo = normalizeOutboundPhone(phone);
+    if (!normalizedTo) {
+      return {
+        ok: false,
+        provider,
+        error: 'Valid recipient phone is required.',
+      };
+    }
     return sendMetaPayload(normalizedTo, {
       type: 'image',
       image: {
@@ -277,10 +443,21 @@ export async function sendWhatsAppImage(
     });
   }
 
-  const digits = normalizedTo.replace(/\D/g, '');
-  return sendOpenWaPayload('sendImage', {
-    chatId: `${digits}@c.us`,
-    to: normalizedTo,
+  const chatId = formatOpenWaChatId(phone);
+  if (!chatId) {
+    console.warn('[whatsapp-send-failed]', {
+      provider: 'openwa',
+      reason: 'invalid-chat-id',
+    });
+    return {
+      ok: false,
+      provider,
+      error: 'Valid recipient chatId or phone is required.',
+    };
+  }
+
+  return sendOpenWaPayload('send-image', {
+    chatId,
     url: cleanLink,
     caption: cleanCaption,
   });

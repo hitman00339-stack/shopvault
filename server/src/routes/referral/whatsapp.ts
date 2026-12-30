@@ -185,6 +185,7 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
     for (const msg of messages) {
       const outcome = await processIncomingWhatsappMessage({
         fromPhone: msg.fromPhone,
+        replyTo: msg.replyTo,
         textBody: msg.textBody,
         messageId: msg.messageId,
         reqBaseUrl,
