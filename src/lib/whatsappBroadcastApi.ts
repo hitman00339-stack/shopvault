@@ -118,6 +118,7 @@ export function previewWhatsappBroadcast(payload: {
     items: BroadcastPreviewItem[];
     total: number;
     publicAppUrl: string;
+    orderWhatsappNumber?: string | null;
     senderStatus: WhatsappSenderStatus;
   }>('/preview', {
     method: 'POST',
@@ -136,6 +137,7 @@ export function createWhatsappBroadcast(payload: {
     ok: boolean;
     broadcast: BroadcastRecord;
     items: BroadcastPreviewItem[];
+    orderWhatsappNumber?: string | null;
   }>('/create', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -157,6 +159,7 @@ export function getWhatsappBroadcastDetail(id: string) {
     ok: boolean;
     broadcast: BroadcastRecord;
     items: BroadcastDetailItem[];
+    orderWhatsappNumber?: string | null;
     copyReadyText: string;
   }>(`/${encodeURIComponent(id)}`);
 }

@@ -35,6 +35,7 @@ ShopVault includes an Admin-only **WhatsApp Product Broadcast** module (`/admin/
 ## 4. Environment Variables (Render)
 All domains use `getPublicAppUrl()` (`PUBLIC_APP_URL` → `VITE_APP_URL` → `https://shopvault.earnpk.in`). No secrets are stored in the repository.
 - `PUBLIC_APP_URL` — e.g. `https://shopvault.earnpk.in`
+- `WHATSAPP_ORDER_NUMBER` — ShopVault WhatsApp number used in broadcast captions / post cards for ordering (falls back to `SUPPORT_WHATSAPP_CONTACT`, then omitted gracefully if unset)
 - `WHATSAPP_PROVIDER` — `meta` or `openwa`
 - Meta: `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_GRAPH_VERSION`
 - OpenWA: `OPENWA_BASE_URL`, `OPENWA_API_KEY`, `OPENWA_SESSION_ID`

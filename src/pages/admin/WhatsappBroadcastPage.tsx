@@ -192,8 +192,28 @@ async function loadImageForCanvas(url: string | null): Promise<HTMLImageElement 
   }
 }
 
+function drawCenteredRichSegments(
+  ctx: CanvasRenderingContext2D,
+  segments: Array<{ text: string; font: string }>,
+  centerX: number,
+  y: number,
+): void {
+  const totalW = segments.reduce((sum, seg) => {
+    ctx.font = seg.font;
+    return sum + ctx.measureText(seg.text).width;
+  }, 0);
+  let cursorX = centerX - totalW / 2;
+  ctx.textAlign = 'left';
+  for (const seg of segments) {
+    ctx.font = seg.font;
+    ctx.fillText(seg.text, cursorX, y);
+    cursorX += ctx.measureText(seg.text).width;
+  }
+}
+
 async function generateBroadcastPostCardBlob(
   item: BroadcastPreviewItem,
+  orderWhatsappNumber?: string | null,
 ): Promise<Blob> {
   const width = 1080;
   const height = 1350;
@@ -230,9 +250,9 @@ async function generateBroadcastPostCardBlob(
   ctx.fillStyle = 'rgb(255, 255, 255)';
   ctx.fillText(categoryLabel, width - 64 - catW + 22, 69);
 
-  // Main surface card
+  // Main surface card (leaves room for rich multi-line WhatsApp order footer)
   ctx.fillStyle = surface;
-  drawRoundedCanvasRect(ctx, 48, 152, width - 96, 1080, 28);
+  drawRoundedCanvasRect(ctx, 48, 146, width - 96, 1024, 28);
   ctx.fill();
   ctx.strokeStyle = line;
   ctx.lineWidth = 2;
@@ -240,9 +260,9 @@ async function generateBroadcastPostCardBlob(
 
   // Thumbnail frame
   const thumbX = 88;
-  const thumbY = 192;
+  const thumbY = 182;
   const thumbW = width - 176;
-  const thumbH = 560;
+  const thumbH = 520;
   ctx.fillStyle = canvasBg;
   drawRoundedCanvasRect(ctx, thumbX, thumbY, thumbW, thumbH, 20);
   ctx.fill();
@@ -279,11 +299,11 @@ async function generateBroadcastPostCardBlob(
   ctx.font = '600 40px Inter, system-ui, sans-serif';
   const titleLines = wrapCanvasText(ctx, item.name, width - 176, 2);
   titleLines.forEach((ln, idx) => {
-    ctx.fillText(ln, 88, 822 + idx * 52);
+    ctx.fillText(ln, 88, 768 + idx * 52);
   });
 
   // Price row
-  const priceY = 960;
+  const priceY = 900;
   ctx.fillStyle = accent;
   ctx.font = '700 56px Inter, system-ui, sans-serif';
   const priceText = formatPriceLabel(item);
@@ -309,16 +329,16 @@ async function generateBroadcastPostCardBlob(
   ctx.font = '600 28px Inter, system-ui, sans-serif';
   const codeW = ctx.measureText(codeText).width + 48;
   ctx.fillStyle = accentSoft;
-  drawRoundedCanvasRect(ctx, 88, 1004, codeW, 56, 28);
+  drawRoundedCanvasRect(ctx, 88, 944, codeW, 56, 28);
   ctx.fill();
   ctx.fillStyle = accent;
-  ctx.fillText(codeText, 112, 1042);
+  ctx.fillText(codeText, 112, 982);
 
   // Order URL line
   ctx.fillStyle = inkSecondary;
   ctx.font = '500 24px Inter, system-ui, sans-serif';
   const linkLines = wrapCanvasText(ctx, item.orderLink || item.publicUrl, width - 176, 1);
-  ctx.fillText(linkLines[0] ?? '', 88, 1114);
+  ctx.fillText(linkLines[0] ?? '', 88, 1054);
 
   // Subtle stock caption
   const stockLabel =
@@ -327,15 +347,43 @@ async function generateBroadcastPostCardBlob(
       : 'Check link for live availability';
   ctx.fillStyle = inkSecondary;
   ctx.font = '500 24px Inter, system-ui, sans-serif';
-  ctx.fillText(stockLabel, 88, 1164);
+  ctx.fillText(stockLabel, 88, 1104);
 
-  // Bottom emerald footer bar
+  // Bottom emerald WhatsApp order footer band (English + Hindi)
+  const footerH = 148;
+  const footerY = height - footerH;
   ctx.fillStyle = accent;
-  ctx.fillRect(0, height - 88, width, 88);
+  ctx.fillRect(0, footerY, width, footerH);
   ctx.fillStyle = 'rgb(255, 255, 255)';
-  ctx.font = '600 28px Inter, system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`Reply BUY ${item.productCode} on WhatsApp for details`, width / 2, height - 34);
+  const cleanWaNumber = String(orderWhatsappNumber ?? '').trim();
+  if (cleanWaNumber) {
+    ctx.font = '700 32px Inter, system-ui, sans-serif';
+    ctx.fillText(`📲 WhatsApp Order: ${cleanWaNumber}`, width / 2, footerY + 46);
+  } else {
+    ctx.font = '700 30px Inter, system-ui, sans-serif';
+    ctx.fillText(`Send BUY ${item.productCode} on WhatsApp`, width / 2, footerY + 46);
+  }
+  drawCenteredRichSegments(
+    ctx,
+    [
+      { text: 'सिर्फ ', font: '500 24px Inter, system-ui, sans-serif' },
+      { text: `BUY ${item.productCode}`, font: '700 24px Inter, system-ui, sans-serif' },
+      { text: ' भेजें', font: '500 24px Inter, system-ui, sans-serif' },
+    ],
+    width / 2,
+    footerY + 86,
+  );
+  drawCenteredRichSegments(
+    ctx,
+    [
+      { text: 'Send ', font: '500 22px Inter, system-ui, sans-serif' },
+      { text: `BUY ${item.productCode}`, font: '700 22px Inter, system-ui, sans-serif' },
+      { text: ' to order', font: '500 22px Inter, system-ui, sans-serif' },
+    ],
+    width / 2,
+    footerY + 122,
+  );
   ctx.textAlign = 'left';
 
   return new Promise<Blob>((resolve, reject) => {
@@ -465,6 +513,7 @@ export function WhatsappBroadcastPage() {
   }, [items, selectedIds]);
 
   const activeSubscribersCount = subscribersQuery.data?.activeCount ?? 0;
+  const orderWhatsappNumber = previewQuery.data?.orderWhatsappNumber ?? null;
   const senderStatus =
     previewQuery.data?.senderStatus ?? historyQuery.data?.senderStatus;
 
@@ -587,10 +636,15 @@ export function WhatsappBroadcastPage() {
     }
   };
 
-  const handleGeneratePostCard = async (item: BroadcastPreviewItem) => {
+  const handleGeneratePostCard = async (
+    item: BroadcastPreviewItem,
+    overrideWaNumber?: string | null,
+  ) => {
     setActionBusyId(`card:${item.productId}`);
     try {
-      const pngBlob = await generateBroadcastPostCardBlob(item);
+      const resolvedWa =
+        overrideWaNumber !== undefined ? overrideWaNumber : orderWhatsappNumber;
+      const pngBlob = await generateBroadcastPostCardBlob(item, resolvedWa);
       const filename = `${safeFileSlug(item.productCode || item.name)}-postcard.png`;
       const cardFile = new File([pngBlob], filename, { type: 'image/png' });
       const canShareFiles =
@@ -1355,7 +1409,12 @@ export function WhatsappBroadcastPage() {
                           size="sm"
                           loading={actionBusyId === `card:${item.preview.productId}`}
                           leftIcon={<ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />}
-                          onClick={() => void handleGeneratePostCard(item.preview!)}
+                          onClick={() =>
+                            void handleGeneratePostCard(
+                              item.preview!,
+                              detailQuery.data?.orderWhatsappNumber ?? orderWhatsappNumber,
+                            )
+                          }
                           className="min-h-11"
                         >
                           Generate Post Card

@@ -96,8 +96,41 @@ const BROADCAST_PRODUCT_SELECT = {
 const BROADCAST_BATCH_SIZE = 20;
 const BROADCAST_BATCH_DELAY_MS = 350;
 const MAX_PRODUCTS_PER_BROADCAST = 100;
+const MAX_CAPTION_LEN = 900;
 const MAX_DELIVERY_IDEMPOTENCY_KEYS = 20_000;
 const ASYNC_QUEUE_THRESHOLD = 20;
+
+/**
+ * Resolves the ShopVault WhatsApp order number used in broadcast captions & Post Cards.
+ * Priority: WHATSAPP_ORDER_NUMBER -> SUPPORT_WHATSAPP_CONTACT -> null.
+ * Formats Indian/Philippine 12-digit numbers nicely for readability; never returns URLs.
+ */
+export function getOrderWhatsappNumber(): string | null {
+  const candidates = [
+    process.env.WHATSAPP_ORDER_NUMBER,
+    process.env.SUPPORT_WHATSAPP_CONTACT,
+  ];
+  for (const rawCandidate of candidates) {
+    const raw = String(rawCandidate ?? '').trim();
+    if (!raw) continue;
+    if (/^https?:\/\//i.test(raw)) continue;
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('63')) {
+      return `+63 ${digits.slice(2, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}`;
+    }
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+    }
+    if (digits.length === 10 && /^[6-9]/.test(digits)) {
+      return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    }
+    if (digits.length >= 11 && digits.length <= 15) {
+      return `+${digits}`;
+    }
+    return raw.slice(0, 32);
+  }
+  return null;
+}
 
 const sentDeliveryKeys = new Set<string>();
 
@@ -215,6 +248,7 @@ export function buildBroadcastCaption(
   product: BroadcastPublicProduct,
   publicAppUrl: string,
   messageTemplate?: string | null,
+  orderWhatsappNumber?: string | null,
 ): string {
   const uniqueCode = resolveBroadcastProductCode(product);
   const publicUrl = `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
@@ -228,6 +262,8 @@ export function buildBroadcastCaption(
   const offer = Number(product.offerPrice ?? 0);
   const fee = Number(product.dealFee ?? 0);
   const displayOffer = isCommission && fee > 0 ? fee : offer;
+  const resolvedWaNumber =
+    orderWhatsappNumber !== undefined ? orderWhatsappNumber : getOrderWhatsappNumber();
 
   const priceLines: string[] = [];
   if (isRequest) {
@@ -261,30 +297,52 @@ export function buildBroadcastCaption(
       ? `${product.available} left`
       : 'Out of stock';
 
-  const cleanCustomNote = messageTemplate
-    ? sanitizeCaptionLine(messageTemplate, 180)
-    : '';
-
-  const lines = [
-    ...(cleanCustomNote ? [cleanCustomNote, ''] : []),
-    `🛍️ *${safeName}*`,
+  const footerLines = [
+    '📲 *Order on WhatsApp:*',
+    ...(resolvedWaNumber ? [resolvedWaNumber] : []),
     '',
-    `• Code: ${uniqueCode}`,
-    ...priceLines,
-    `• Category: ${safeCategory}`,
-    `• Stock: ${stockText}`,
+    `सिर्फ इतना भेजें 👉 *BUY ${uniqueCode}*`,
+    'या ऑर्डर चेक करने के लिए 👉 *ORDER <order no>*',
     '',
-    '🛒 Order / View:',
-    targetUrl,
-    ...(targetUrl !== publicUrl ? ['', '🔗 Product Page:', publicUrl] : []),
-    '',
-    '💬 To order or check your order, reply:',
-    `• BUY ${uniqueCode} (product details)`,
-    '• ORDER <order number> (order status)',
+    `To order: send *BUY ${uniqueCode}*`,
+    'To check order: send *ORDER <order no>*',
   ];
+  const footerBlock = footerLines.join('\n');
 
-  const text = lines.join('\n').trim();
-  return text.length > 1000 ? `${text.slice(0, 997).trim()}…` : text;
+  const buildBody = (noteMaxLen: number, nameMaxLen: number): string => {
+    const note = messageTemplate ? sanitizeCaptionLine(messageTemplate, noteMaxLen) : '';
+    const title = sanitizeCaptionLine(product.name, nameMaxLen) || safeName;
+    return [
+      ...(note ? [note, ''] : []),
+      `🛍️ *${title}*`,
+      '',
+      `• Code: ${uniqueCode}`,
+      ...priceLines,
+      `• Category: ${safeCategory}`,
+      `• Stock: ${stockText}`,
+      '',
+      '🛒 Order / View:',
+      targetUrl,
+      ...(targetUrl !== publicUrl ? ['', '🔗 Product Page:', publicUrl] : []),
+    ].join('\n');
+  };
+
+  // Preserve the Order on WhatsApp footer intact by trimming optional note/title first.
+  const noteBudget = [180, 100, 60, 0];
+  const nameBudget = [90, 70, 50];
+  for (const nLen of noteBudget) {
+    for (const tLen of nameBudget) {
+      const candidate = `${buildBody(nLen, tLen)}\n\n${footerBlock}`.trim();
+      if (candidate.length <= MAX_CAPTION_LEN) {
+        return candidate;
+      }
+    }
+  }
+
+  const minimal = `${buildBody(0, 40)}\n\n${footerBlock}`.trim();
+  if (minimal.length <= MAX_CAPTION_LEN) return minimal;
+  const maxBodyLen = Math.max(80, MAX_CAPTION_LEN - footerBlock.length - 4);
+  return `${buildBody(0, 40).slice(0, maxBodyLen).trim()}…\n\n${footerBlock}`;
 }
 
 function toPreviewItem(
@@ -292,6 +350,7 @@ function toPreviewItem(
   publicAppUrl: string,
   messageTemplate?: string | null,
   reqBaseUrl?: string,
+  orderWhatsappNumber?: string | null,
 ): BroadcastPreviewItem {
   const productCode = resolveBroadcastProductCode(product);
   const publicUrl = `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
@@ -314,7 +373,12 @@ function toPreviewItem(
     productCode,
     publicUrl,
     orderLink,
-    caption: buildBroadcastCaption(product, publicAppUrl, messageTemplate),
+    caption: buildBroadcastCaption(
+      product,
+      publicAppUrl,
+      messageTemplate,
+      orderWhatsappNumber,
+    ),
   };
 }
 
@@ -378,16 +442,28 @@ export async function previewBroadcastProducts(params: {
   filter?: BroadcastProductFilter;
   messageTemplate?: string | null;
   reqBaseUrl?: string;
-}): Promise<{ items: BroadcastPreviewItem[]; total: number; publicAppUrl: string }> {
+}): Promise<{
+  items: BroadcastPreviewItem[];
+  total: number;
+  publicAppUrl: string;
+  orderWhatsappNumber: string | null;
+}> {
   const publicAppUrl = getPublicAppUrl();
+  const orderWhatsappNumber = getOrderWhatsappNumber();
   const products = await fetchBroadcastProducts({
     productIds: params.productIds,
     filter: params.filter,
   });
   const items = products.map((p) =>
-    toPreviewItem(p, publicAppUrl, params.messageTemplate, params.reqBaseUrl),
+    toPreviewItem(
+      p,
+      publicAppUrl,
+      params.messageTemplate,
+      params.reqBaseUrl,
+      orderWhatsappNumber,
+    ),
   );
-  return { items, total: items.length, publicAppUrl };
+  return { items, total: items.length, publicAppUrl, orderWhatsappNumber };
 }
 
 export async function createProductBroadcast(params: {
@@ -441,13 +517,21 @@ export async function createProductBroadcast(params: {
     return created;
   });
 
+  const orderWhatsappNumber = getOrderWhatsappNumber();
   const previews = products.map((p) =>
-    toPreviewItem(p, publicAppUrl, broadcast.messageTemplate, params.reqBaseUrl),
+    toPreviewItem(
+      p,
+      publicAppUrl,
+      broadcast.messageTemplate,
+      params.reqBaseUrl,
+      orderWhatsappNumber,
+    ),
   );
 
   return {
     broadcast,
     items: previews,
+    orderWhatsappNumber,
   };
 }
 
@@ -479,6 +563,7 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
   }
 
   const publicAppUrl = getPublicAppUrl();
+  const orderWhatsappNumber = getOrderWhatsappNumber();
   const ids = Array.from(new Set(broadcast.items.map((item) => item.productId)));
   const products = ids.length
     ? ((await prisma.product.findMany({
@@ -491,7 +576,13 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
   const detailedItems = broadcast.items.map((item) => {
     const product = productMap.get(item.productId);
     const preview = product
-      ? toPreviewItem(product, publicAppUrl, broadcast.messageTemplate, reqBaseUrl)
+      ? toPreviewItem(
+          product,
+          publicAppUrl,
+          broadcast.messageTemplate,
+          reqBaseUrl,
+          orderWhatsappNumber,
+        )
       : null;
     const deliveryMode =
       item.status === 'SENT'
@@ -515,6 +606,7 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
   return {
     broadcast,
     items: detailedItems,
+    orderWhatsappNumber,
     copyReadyText: detailedItems
       .map((i) => i.preview?.caption)
       .filter((c): c is string => Boolean(c))
