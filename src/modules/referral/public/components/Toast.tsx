@@ -2,19 +2,19 @@ import { useEffect } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 
-export interface ReferralToastProps {
+export interface ToastProps {
   message: string | null;
   tone?: 'success' | 'danger';
   onDismiss: () => void;
   durationMs?: number;
 }
 
-export function ReferralToast({
+export function Toast({
   message,
   tone = 'success',
   onDismiss,
-  durationMs = 2600,
-}: ReferralToastProps) {
+  durationMs = 2000,
+}: ToastProps) {
   const reduceMotion = Boolean(useReducedMotion());
 
   useEffect(() => {
@@ -30,12 +30,12 @@ export function ReferralToast({
       <AnimatePresence>
         {message && (
           <motion.div
-            key="rf-active-toast"
+            key={message}
             role={isDanger ? 'alert' : 'status'}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.96 }}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
             animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.16 }}
             className={`rf-toast ${isDanger ? 'rf-toast--danger' : ''}`.trim()}
           >
             {isDanger ? (
@@ -47,7 +47,7 @@ export function ReferralToast({
             <button
               type="button"
               onClick={onDismiss}
-              aria-label="Dismiss notification"
+              aria-label="Dismiss"
               className="rf-toast-close"
             >
               <X className="w-4 h-4" aria-hidden="true" />

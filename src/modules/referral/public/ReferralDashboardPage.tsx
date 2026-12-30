@@ -2,15 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
-import {
-  AlertCircle,
-  CheckCircle2,
-  Copy,
-  LogOut,
-  RefreshCw,
-  Users,
-} from 'lucide-react';
-import { EmptyState, Skeleton } from '../../../components/ui';
+import { CheckCircle2, Copy, LogOut, Users } from 'lucide-react';
+import { Skeleton } from '../../../components/ui';
 import {
   claimChannelJoin,
   clearReferralSessionToken,
@@ -21,12 +14,12 @@ import {
   ReferralApiError,
   trackReferralShare,
 } from '../../../lib/referralApi';
-import { interpolate, useReferralI18n } from '../i18n';
+import { ErrorBanner } from './components/ErrorBanner';
 import { ProgressRing } from './components/ProgressRing';
 import { ReferralLinkCard } from './components/ReferralLinkCard';
 import { ReferralRow } from './components/ReferralRow';
-import { ReferralToast } from './components/ReferralToast';
 import { RewardCard } from './components/RewardCard';
+import { Toast } from './components/Toast';
 import { VerifyWhatsappBlock } from './components/VerifyWhatsappBlock';
 import { buildFadeUpContainer } from './referralMotion';
 import { ReferralPublicShell } from './ReferralSharedChrome';
@@ -34,12 +27,10 @@ import { ReferralPublicShell } from './ReferralSharedChrome';
 function ReferralDashboardBody() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useReferralI18n();
   const reduceMotion = Boolean(useReducedMotion());
   const hasToken = Boolean(getReferralSessionToken());
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
-  const [claimingJoin, setClaimingJoin] = useState(false);
 
   const dashQuery = useQuery({
     queryKey: ['referral', 'dashboard'],
@@ -76,58 +67,47 @@ function ReferralDashboardBody() {
 
   if (!hasToken || isUnauthorized) {
     return (
-      <div className="rf-card p-6">
-        <EmptyState
-          title={t.dashboard.signInTitle}
-          description={t.dashboard.signInDesc}
-          secondarySlot={
-            <Link
-              to="/referral/register"
-              onClick={() => {
-                if (isUnauthorized) clearReferralSessionToken();
-              }}
-              className="rf-btn rf-btn--primary rf-btn--lg"
-            >
-              <span>{t.dashboard.signInCta}</span>
-            </Link>
-          }
-        />
+      <div className="rf-card flex flex-col items-center text-center gap-4 py-8">
+        <h1 className="rf-title-h2">Sign in to view dashboard</h1>
+        <Link
+          to="/referral/register"
+          onClick={() => {
+            if (isUnauthorized) clearReferralSessionToken();
+          }}
+          className="rf-btn rf-btn--primary rf-btn--block sm:w-auto"
+        >
+          <span>Start / Sign in</span>
+        </Link>
       </div>
     );
   }
-
-  const data = dashQuery.data;
 
   const handleCopy = async (text: string, msg: string) => {
     try {
       await navigator.clipboard.writeText(text);
       showToast(msg);
     } catch {
-      showToast(t.dashboard.copyFailed, 'danger');
+      showToast('Copy failed', 'danger');
     }
   };
 
   const handleClaimJoin = async () => {
-    setClaimingJoin(true);
     try {
       await claimChannelJoin();
       await queryClient.invalidateQueries({ queryKey: ['referral', 'dashboard'] });
-      showToast(t.dashboard.joinStepRecorded);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : t.dashboard.joinStepFailed, 'danger');
-    } finally {
-      setClaimingJoin(false);
+      showToast('Channel opened');
+    } catch {
+      // Keep non-blocking when channel opens in a new tab
     }
   };
 
-  const handleSendJoinOnWhatsapp = async (codeText: string) => {
-    if (!codeText) return;
+  const handleSendWhatsapp = async (codeText: string) => {
     try {
       await navigator.clipboard.writeText(codeText);
-      showToast(t.dashboard.sentOnWhatsappToast);
     } catch {
-      showToast(t.dashboard.sentOnWhatsappToast);
+      // Continue opening WhatsApp
     }
+    showToast('Copied — send on WhatsApp');
     window.open(
       `https://wa.me/?text=${encodeURIComponent(codeText)}`,
       '_blank',
@@ -139,69 +119,47 @@ function ReferralDashboardBody() {
     try {
       await logoutReferralSession();
     } catch {
-      // Ignore logout network error
+      // Ignore logout network errors
     }
     clearReferralSessionToken();
     queryClient.removeQueries({ queryKey: ['referral'] });
     navigate('/referral');
   };
 
+  const data = dashQuery.data;
   const referralUrl =
     data?.referralCode && typeof window !== 'undefined'
       ? `${window.location.origin}/r/${data.referralCode}`
       : '';
-  const shareText = data
-    ? `Join ${data.campaign.title} using my referral link: ${referralUrl}`
-    : '';
 
-  const handleShare = async (channel: 'native' | 'whatsapp') => {
-    if (!referralUrl) return;
+  const handleShareWhatsapp = () => {
+    if (!referralUrl || !data) return;
     void trackReferralShare().catch(() => {});
-    if (channel === 'whatsapp') {
-      window.open(
-        `https://wa.me/?text=${encodeURIComponent(shareText)}`,
-        '_blank',
-        'noopener,noreferrer',
-      );
-      return;
-    }
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: data?.campaign.title || 'Referral Invite',
-          text: shareText,
-          url: referralUrl,
-        });
-      } catch {
-        // User cancelled
-      }
-    } else {
-      await handleCopy(shareText, t.dashboard.copiedShareMsg);
-    }
+    const shareText = `Join ${data.campaign.title}: ${referralUrl}`;
+    showToast('Opening WhatsApp');
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(shareText)}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
   };
 
   if (dashQuery.isLoading) {
     return (
-      <div className="flex flex-col gap-5" aria-busy="true">
-        <Skeleton variant="heading" className="w-56" />
+      <div className="flex flex-col gap-4" aria-busy="true">
+        <Skeleton variant="heading" className="w-40" />
         <ProgressRing eligible={0} target={20} loading />
-        <div className="rf-card flex flex-col gap-3">
-          <Skeleton variant="heading" className="w-48" />
-          <Skeleton variant="card" className="h-24" />
-        </div>
+        <Skeleton variant="card" className="h-44" />
       </div>
     );
   }
 
   if (!data) {
     return (
-      <div className="rf-card p-6">
-        <EmptyState
-          title={t.dashboard.loadErrorTitle}
-          description={t.dashboard.loadErrorDesc}
-          action={{ label: t.dashboard.retry, onClick: () => void dashQuery.refetch() }}
-        />
-      </div>
+      <ErrorBanner
+        message="Could not load dashboard."
+        onRetry={() => void dashQuery.refetch()}
+      />
     );
   }
 
@@ -210,28 +168,21 @@ function ReferralDashboardBody() {
 
   return (
     <>
-      <div className="flex flex-col gap-5 sm:gap-6">
-        {/* Greeting + Status Header */}
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-1.5 min-w-0 flex-1">
-            <h1 className="rf-title-h1 truncate">
-              {interpolate(t.dashboard.greeting, { name: data.participant.fullName })}
+      <div className="flex flex-col gap-4 sm:gap-5">
+        {/* 1) Header Row */}
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+            <h1 className="rf-title-h1 truncate min-w-0">
+              Hi, {data.participant.fullName}
             </h1>
-            <div className="flex flex-wrap items-center gap-2">
-              {isVerified ? (
-                <span className="rf-chip rf-chip--accent">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t.dashboard.verifiedChip}</span>
-                </span>
-              ) : (
-                <span className="rf-chip rf-chip--warning">
-                  <span>{t.dashboard.pendingWaChip}</span>
-                </span>
-              )}
-              <span className="rf-micro text-ink-secondary tabular-nums">
-                {interpolate(t.dashboard.phoneLabel, { last4: data.participant.phoneLast4 })}
+            {isVerified ? (
+              <span className="rf-chip rf-chip--accent shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Verified ✅</span>
               </span>
-            </div>
+            ) : (
+              <span className="rf-chip rf-chip--warning shrink-0">Pending</span>
+            )}
           </div>
 
           <button
@@ -240,98 +191,73 @@ function ReferralDashboardBody() {
             className="rf-btn rf-btn--ghost shrink-0"
           >
             <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{t.dashboard.signOut}</span>
+            <span>Sign out</span>
           </button>
         </header>
 
-        {/* Transient network error banner with Retry (wake-retry aware) */}
         {(dashQuery.isError || referralsQuery.isError) && (
-          <div role="alert" className="rf-banner rf-banner--danger">
-            <span className="inline-flex items-center gap-2 rf-label">
-              <AlertCircle className="w-4 h-4 text-danger shrink-0" aria-hidden="true" />
-              <span>{t.dashboard.loadErrorDesc}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void dashQuery.refetch();
-                void referralsQuery.refetch();
-              }}
-              className="rf-btn rf-btn--secondary"
-            >
-              <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t.dashboard.retry}</span>
-            </button>
-          </div>
-        )}
-
-        {/* Progress Card */}
-        <ProgressRing eligible={data.stats.eligible} target={data.stats.target} />
-
-        {/* Verify on WhatsApp Block — most prominent for unverified users */}
-        {!isVerified && (
-          <VerifyWhatsappBlock
-            whatsapp={data.whatsapp}
-            joinClaimedAt={data.participant.joinClaimedAt}
-            claimingJoin={claimingJoin}
-            onClaimJoin={() => void handleClaimJoin()}
-            onCopyCode={(txt) => void handleCopy(txt, t.dashboard.copiedCode)}
-            onSendWhatsapp={(txt) => void handleSendJoinOnWhatsapp(txt)}
+          <ErrorBanner
+            onRetry={() => {
+              void dashQuery.refetch();
+              void referralsQuery.refetch();
+            }}
           />
         )}
 
-        {/* Referral Link Card */}
-        <ReferralLinkCard
-          referralCode={data.referralCode}
-          referralUrl={referralUrl}
-          onCopyLink={() => void handleCopy(referralUrl, t.dashboard.copiedLink)}
-          onShareWhatsapp={() => void handleShare('whatsapp')}
-          onShareNative={() => void handleShare('native')}
+        {/* 2) Progress Card */}
+        <ProgressRing eligible={data.stats.eligible} target={data.stats.target} />
+
+        {/* 3) Dominant Primary Card: Verify on WhatsApp */}
+        <VerifyWhatsappBlock
+          whatsapp={data.whatsapp}
+          onClaimJoin={() => void handleClaimJoin()}
+          onCopyCode={(txt) => void handleCopy(txt, 'Code copied')}
+          onSendWhatsapp={(txt) => void handleSendWhatsapp(txt)}
         />
 
-        {/* Referrals List */}
-        <section className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="rf-title-h2">{t.dashboard.myReferralsTitle}</h2>
-            <span className="rf-chip rf-chip--neutral tabular-nums">
-              {referralItems.length}
-            </span>
-          </div>
+        {/* 4) Referral Link Card */}
+        <ReferralLinkCard
+          referralUrl={referralUrl}
+          onCopyLink={() => void handleCopy(referralUrl, 'Link copied')}
+          onShareWhatsapp={handleShareWhatsapp}
+        />
+
+        {/* 5) Referrals List */}
+        <section className="flex flex-col gap-2.5">
+          <h2 className="rf-title-h2 tabular-nums">
+            Your referrals ({referralItems.length})
+          </h2>
 
           {referralsQuery.isLoading ? (
-            <div className="flex flex-col gap-2.5" aria-busy="true">
+            <div className="flex flex-col gap-2" aria-busy="true">
               {[0, 1, 2].map((i) => (
-                <div key={i} className="rf-card flex flex-col gap-2">
+                <div key={i} className="rf-ref-row">
                   <Skeleton variant="text" className="w-1/2" />
-                  <Skeleton variant="pill" className="w-1/3" />
                 </div>
               ))}
             </div>
           ) : referralItems.length === 0 ? (
-            <div className="rf-card flex flex-col items-center text-center gap-3 py-8">
-              <span className="rf-icon-tile">
-                <Users className="w-5 h-5" aria-hidden="true" />
+            <div className="rf-card flex flex-wrap items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-2 rf-label text-ink-secondary min-w-0">
+                <Users className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                <span>Share your link to start earning</span>
               </span>
-              <p className="rf-label text-ink-secondary m-0 max-w-sm">
-                No referrals yet — share your link to start earning
-              </p>
-              {referralUrl && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopy(referralUrl, t.dashboard.copiedLink)}
-                  className="rf-btn rf-btn--secondary"
-                >
-                  <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{t.dashboard.copyLink}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!referralUrl}
+                onClick={() => void handleCopy(referralUrl, 'Link copied')}
+                className="rf-btn rf-btn--secondary shrink-0"
+              >
+                <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Copy Link</span>
+              </button>
             </div>
           ) : (
             <motion.div
-              variants={buildFadeUpContainer(reduceMotion)}
+              variants={buildFadeUpContainer(reduceMotion, 0.04)}
               initial="hidden"
               animate="show"
-              className="flex flex-col gap-2.5"
+              className="flex flex-col gap-2"
             >
               {referralItems.map((row) => (
                 <ReferralRow key={row.id} item={row} />
@@ -340,27 +266,15 @@ function ReferralDashboardBody() {
           )}
         </section>
 
-        {/* Reward Card (locked progress vs 20/20 confetti unlocked) */}
+        {/* 6) Reward Card */}
         <RewardCard
           eligible={data.stats.eligible}
           target={data.stats.target}
           remaining={data.stats.remaining}
         />
-
-        {/* Verified status summary shown below once verified */}
-        {isVerified && (
-          <VerifyWhatsappBlock
-            whatsapp={data.whatsapp}
-            joinClaimedAt={data.participant.joinClaimedAt}
-            claimingJoin={claimingJoin}
-            onClaimJoin={() => void handleClaimJoin()}
-            onCopyCode={(txt) => void handleCopy(txt, t.dashboard.copiedCode)}
-            onSendWhatsapp={(txt) => void handleSendJoinOnWhatsapp(txt)}
-          />
-        )}
       </div>
 
-      <ReferralToast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
+      <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
     </>
   );
 }

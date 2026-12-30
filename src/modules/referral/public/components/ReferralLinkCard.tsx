@@ -1,77 +1,66 @@
 import { motion, useReducedMotion } from 'framer-motion';
-import { Copy, MessageCircle, Share2 } from 'lucide-react';
-import { interpolate, useReferralI18n } from '../../i18n';
+import { Copy, Link2, MessageCircle } from 'lucide-react';
 import { useIsDesktopHover } from '../referralMotion';
 
 export interface ReferralLinkCardProps {
-  referralCode: string | null;
   referralUrl: string;
   onCopyLink: () => void;
   onShareWhatsapp: () => void;
-  onShareNative: () => void;
 }
 
 export function ReferralLinkCard({
-  referralCode,
   referralUrl,
   onCopyLink,
   onShareWhatsapp,
-  onShareNative,
 }: ReferralLinkCardProps) {
-  const { t } = useReferralI18n();
   const reduceMotion = Boolean(useReducedMotion());
   const canHover = useIsDesktopHover();
 
   return (
     <section className="rf-card flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="rf-title-h2">{t.dashboard.linkTitle}</h2>
-        {referralCode && (
-          <span className="rf-chip rf-chip--neutral tabular-nums">
-            {interpolate(t.dashboard.codeLabel, { code: referralCode })}
-          </span>
-        )}
+      <div className="flex items-center gap-2">
+        <Link2 className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+        <h2 className="rf-title-h2">Your referral link</h2>
       </div>
 
-      <div className="rf-url-box" title={referralUrl || undefined}>
-        {referralUrl || t.dashboard.generatingLink}
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <motion.button
+      <div className="rf-url-row">
+        <span className="rf-url-text" title={referralUrl || undefined}>
+          {referralUrl || 'Generating link…'}
+        </span>
+        <button
           type="button"
-          whileTap={reduceMotion ? undefined : { scale: 0.97 }}
-          whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
-          onClick={onShareWhatsapp}
+          onClick={onCopyLink}
           disabled={!referralUrl}
-          className="rf-btn rf-btn--primary rf-btn--block"
+          aria-label="Copy referral link"
+          className="rf-icon-btn"
         >
-          <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{t.dashboard.shareWhatsapp}</span>
-        </motion.button>
+          <Copy className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
 
+      <div className="rf-verify-btn-grid">
         <motion.button
           type="button"
           whileTap={reduceMotion ? undefined : { scale: 0.97 }}
           whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
           onClick={onCopyLink}
           disabled={!referralUrl}
-          className="rf-btn rf-btn--secondary rf-btn--block"
+          className="rf-btn rf-btn--secondary"
         >
           <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{t.dashboard.copyLink}</span>
+          <span>Copy Link</span>
         </motion.button>
 
         <motion.button
           type="button"
           whileTap={reduceMotion ? undefined : { scale: 0.97 }}
           whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
-          onClick={onShareNative}
+          onClick={onShareWhatsapp}
           disabled={!referralUrl}
-          className="rf-btn rf-btn--ghost rf-btn--block"
+          className="rf-btn rf-btn--primary"
         >
-          <Share2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>{t.dashboard.nativeShare}</span>
+          <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Share on WhatsApp</span>
         </motion.button>
       </div>
     </section>

@@ -50,7 +50,7 @@ function ReferralCaptureBody() {
         initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.25 }}
-        className="rf-card rf-card--hero flex flex-col gap-4 items-center text-center"
+        className="rf-card flex flex-col gap-4 items-center text-center"
       >
         {state === 'loading' && (
           <>
@@ -81,7 +81,7 @@ function ReferralCaptureBody() {
               type="button"
               whileTap={reduceMotion ? undefined : { scale: 0.97 }}
               onClick={() => navigate('/referral/register')}
-              className="rf-btn rf-btn--primary rf-btn--lg rf-btn--block"
+              className="rf-btn rf-btn--primary rf-btn--block"
             >
               <span>{t.capture.continueBtn}</span>
               <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />

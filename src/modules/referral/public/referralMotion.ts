@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
 import type { Variants } from 'framer-motion';
 
-export function buildFadeUpContainer(reduceMotion: boolean): Variants {
+export function buildFadeUpContainer(
+  reduceMotion: boolean,
+  staggerSec = 0.06,
+): Variants {
   return {
     hidden: { opacity: 0 },
     show: {
       opacity: 1,
       transition: reduceMotion
         ? { duration: 0.15 }
-        : { staggerChildren: 0.06, delayChildren: 0.02 },
+        : { staggerChildren: staggerSec, delayChildren: 0.02 },
     },
   };
 }

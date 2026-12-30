@@ -175,7 +175,7 @@ function ReferralRewardsBody() {
         <div className="pt-1">
           <Link
             to="/referral/register"
-            className="rf-btn rf-btn--primary rf-btn--lg rf-btn--block sm:w-auto"
+            className="rf-btn rf-btn--primary rf-btn--block sm:w-auto"
           >
             <span>{t.rewards.participateNow}</span>
             <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
