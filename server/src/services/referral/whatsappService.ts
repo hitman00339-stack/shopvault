@@ -474,7 +474,47 @@ export function normalizeIncomingWebhookPayload(
   const messageId =
     extractOpenWaMessageId(candidate.id) ||
     extractOpenWaMessageId(candidate.messageId);
-  const fromPhone = stripWaJidSuffix(rawFrom);
+  let fromPhone = stripWaJidSuffix(rawFrom);
+
+  // If OpenWA sent a privacy @lid JID, check common embedded alternate real-phone fields
+  // while keeping replyTo as the original @lid chat ID for outbound replies.
+  if (/@lid$/i.test(rawFrom)) {
+    const keyObj =
+      candidate.key && typeof candidate.key === 'object'
+        ? (candidate.key as Record<string, unknown>)
+        : null;
+    const senderObj =
+      candidate.sender && typeof candidate.sender === 'object'
+        ? (candidate.sender as Record<string, unknown>)
+        : null;
+    const contactObj =
+      rawData.contact && typeof rawData.contact === 'object'
+        ? (rawData.contact as Record<string, unknown>)
+        : candidate.contact && typeof candidate.contact === 'object'
+          ? (candidate.contact as Record<string, unknown>)
+          : null;
+    const altCandidates = [
+      candidate.senderPn,
+      candidate.remoteJidAlt,
+      keyObj?.remoteJidAlt,
+      senderObj?.pn,
+      senderObj?.phone,
+      senderObj?.phoneNumber,
+      contactObj?.number,
+      contactObj?.phone,
+      contactObj?.phoneNumber,
+    ];
+    for (const alt of altCandidates) {
+      if (typeof alt !== 'string') continue;
+      const trimmed = alt.trim();
+      if (!trimmed || /@(lid|g\.us)$/i.test(trimmed)) continue;
+      const stripped = stripWaJidSuffix(trimmed);
+      if (stripped.replace(/\D/g, '').length >= 10) {
+        fromPhone = stripped;
+        break;
+      }
+    }
+  }
 
   if (messageId && fromPhone && textBody) {
     results.push({
@@ -604,7 +644,11 @@ function parseProductInquiry(text: string): ParsedProductInquiry | null {
     return { kind: 'ask-name', value: '', marketplace: 'amazon.in' };
   }
 
-  const cmdMatch = trimmed.match(/^(?:BUY|PRODUCT)\b[\s:,-]*(.*)$/i);
+  const cmdMatch =
+    trimmed.match(/^(?:BUY|PRODUCT)[\s:,-]+(.*)$/i) ||
+    trimmed.match(
+      /^(?:BUY|PRODUCT)(SV-[A-HJ-NP-Z2-9]{6}|(?=[A-Z0-9]{10}$)(?=[A-Z0-9]*\d)[A-Z0-9]{10}|https?:\/\/\S+)$/i,
+    );
   if (cmdMatch) {
     const query = (cmdMatch[1] ?? '').trim();
     if (!query || VAGUE_PRODUCT_QUERY_REGEX.test(query)) {
@@ -1097,6 +1141,30 @@ export async function processIncomingWhatsappMessage(params: {
   const publicAppUrl = getPublicAppUrl();
   const dashboardUrl = `${publicAppUrl}/referral/dashboard`;
 
+  // Lazily resolve @lid privacy IDs via OpenWA contact API for non-JOIN order/support/invoice checks.
+  // Cached per incoming message so at most one contact HTTP request is ever issued.
+  let cachedResolvedPhone: string | null = null;
+  let lidResolveAttempted = false;
+  const resolveEffectiveSenderPhone = async (): Promise<string> => {
+    if (!/@lid$/i.test(replyTarget)) return fromPhone;
+    // If normalizeIncomingWebhookPayload already extracted a real alternate phone, keep it.
+    if (fromPhone && fromPhone !== stripWaJidSuffix(replyTarget)) return fromPhone;
+    if (lidResolveAttempted) return cachedResolvedPhone || fromPhone;
+    lidResolveAttempted = true;
+    const resolveLidEnabled =
+      String(process.env.RESOLVE_LID_TO_PHONE ?? 'true').trim().toLowerCase() !== 'false' &&
+      String(process.env.RESOLVE_LID_TO_PHONE ?? 'true').trim().toLowerCase() !== '0';
+    if (!resolveLidEnabled) return fromPhone;
+    const resolved = await resolveOpenWaContactPhone(replyTarget);
+    cachedResolvedPhone = resolved;
+    console.info('[whatsapp-lid-resolve]', {
+      resolved: Boolean(resolved),
+      lidLast4: getLast10Digits(replyTarget).slice(-4) || '????',
+      phoneLast4: resolved ? getLast10Digits(resolved).slice(-4) : null,
+    });
+    return resolved || fromPhone;
+  };
+
   // Feature 2: JOIN verification flow (ALWAYS reply with clear reason)
   if (isExplicitJoinAttempt(textBody)) {
     const code = extractJoinCodeFromMessage(textBody);
@@ -1410,8 +1478,9 @@ export async function processIncomingWhatsappMessage(params: {
   // Priority 2: Order confirmation reply (OK / ACCEPTED / CANCEL) when sender has a PENDING order
   const confirmDecision = parseOrderConfirmationDecision(textBody);
   if (confirmDecision) {
+    const effectivePhone = await resolveEffectiveSenderPhone();
     const confirmRes = await handleOrderConfirmationReply({
-      senderPhone: fromPhone,
+      senderPhone: effectivePhone,
       replyTo: replyTarget,
       decision: confirmDecision,
     });
@@ -1433,9 +1502,10 @@ export async function processIncomingWhatsappMessage(params: {
     if (!consumePhoneReplyQuota(replyTarget)) {
       return { matched: false, kind: 'support', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
     }
+    const effectivePhone = await resolveEffectiveSenderPhone();
     if (issueIntent.isIssue) {
       const issueRes = await handleIssueReportAndSellerAlert({
-        senderPhone: fromPhone,
+        senderPhone: effectivePhone,
         replyTo: replyTarget,
         messageText: textBody,
         issueLabel: issueIntent.label,
@@ -1449,7 +1519,7 @@ export async function processIncomingWhatsappMessage(params: {
       };
     }
     const escRes = await handleCriticalSupportEscalation({
-      senderPhone: fromPhone,
+      senderPhone: effectivePhone,
       replyTo: replyTarget,
       messageText: textBody,
       reasonLabel: issueIntent.label,
@@ -1470,9 +1540,10 @@ export async function processIncomingWhatsappMessage(params: {
     if (!consumePhoneReplyQuota(replyTarget)) {
       return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
     }
+    const effectivePhone = await resolveEffectiveSenderPhone();
     const invRes = await resendInvoiceByOrderNumberForWhatsapp({
       orderNumber: invoiceOrderNo,
-      senderPhone: fromPhone,
+      senderPhone: effectivePhone,
       replyTo: replyTarget,
     });
     return {
@@ -1490,9 +1561,10 @@ export async function processIncomingWhatsappMessage(params: {
     if (!consumePhoneReplyQuota(replyTarget)) {
       return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
     }
+    const effectivePhone = await resolveEffectiveSenderPhone();
     const orderRes = await lookupOrderStatusForWhatsapp({
       orderNumber,
-      senderPhone: fromPhone,
+      senderPhone: effectivePhone,
       replyTo: replyTarget,
       includeHindiHint: isHindiOrHinglishQuery(textBody),
     });
@@ -1514,8 +1586,9 @@ export async function processIncomingWhatsappMessage(params: {
     if (!consumePhoneReplyQuota(replyTarget)) {
       return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
     }
+    const effectivePhone = await resolveEffectiveSenderPhone();
     const listRes = await lookupLatestOrdersByPhoneForWhatsapp({
-      senderPhone: fromPhone,
+      senderPhone: effectivePhone,
       replyTo: replyTarget,
       includeHindiHint: isHindiOrHinglishQuery(textBody),
     });
