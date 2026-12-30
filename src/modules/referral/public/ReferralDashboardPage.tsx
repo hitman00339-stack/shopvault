@@ -223,6 +223,152 @@ function ReferralDashboardBody() {
     : [];
   const activeStep = [1, 2, 3, 4].find((s) => !completedSteps.includes(s)) ?? 4;
 
+  const isVerified = Boolean(data?.whatsapp.contactVerifiedAt);
+  const joinMessageText = data?.whatsapp.code
+    ? data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`
+    : '';
+  const handleSendJoinOnWhatsapp = async () => {
+    if (!joinMessageText) return;
+    try {
+      await navigator.clipboard.writeText(joinMessageText);
+      setCopyCodeBurst((k) => k + 1);
+      showToast('JOIN code copied — send it in WhatsApp!');
+    } catch {
+      // Opening WhatsApp still pre-fills the message
+    }
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(joinMessageText)}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+  };
+
+  const whatsappVerificationCard = data ? (
+    <section className="rf-glass-card p-5 flex flex-col gap-4 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="rf-sticker w-10 h-10">
+            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+          </span>
+          <h2 className="sv-h2 text-ink m-0">{t.dashboard.waTitle}</h2>
+        </div>
+        {data.whatsapp.contactVerifiedAt ? (
+          <span className="sv-chip rf-shimmer-badge font-bold">{t.dashboard.statusContactVerified}</span>
+        ) : data.participant.joinClaimedAt ? (
+          <span className="sv-chip sv-chip--warning font-semibold">{t.dashboard.statusJoinPending}</span>
+        ) : (
+          <span className="sv-chip sv-chip--neutral font-semibold">{t.dashboard.statusActionRequired}</span>
+        )}
+      </div>
+
+      <p className="sv-label text-ink-secondary m-0 leading-relaxed">
+        {t.dashboard.waDisclosure}
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2.5">
+        <a
+          href={
+            data.whatsapp.whatsappChannelUrl ||
+            'https://whatsapp.com/channel/0029VbEPSKyLo4hYaYtDBG31'
+          }
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => void handleClaimJoin()}
+          className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold no-underline"
+        >
+          <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Join WhatsApp Channel</span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        </a>
+        {!data.participant.joinClaimedAt && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            loading={claimingJoin}
+            onClick={() => void handleClaimJoin()}
+            className="min-h-11 border border-line w-full sm:w-auto"
+          >
+            {t.dashboard.iClickedJoin}
+          </Button>
+        )}
+      </div>
+
+      {data.whatsapp.code && !data.whatsapp.contactVerifiedAt && (
+        <div className="rf-code-box flex flex-col gap-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="sv-micro text-ink-secondary font-bold uppercase">
+              {t.dashboard.uniqueCodeLabel}
+            </span>
+            {data.whatsapp.expiresAt && (
+              <span className="sv-micro text-ink-tertiary tabular-nums">
+                {interpolate(t.dashboard.expiresPrefix, {
+                  date: new Date(data.whatsapp.expiresAt).toLocaleDateString('en-IN'),
+                })}
+              </span>
+            )}
+          </div>
+          <div className="sv-h1 text-ink font-bold tabular-nums tracking-wider break-words">
+            {joinMessageText}
+          </div>
+          <ol className="m-0 pl-5 flex flex-col gap-1 sv-label text-ink-secondary leading-relaxed">
+            <li>Join our WhatsApp Channel using the button above.</li>
+            <li>
+              Tap <strong className="text-ink">Send on WhatsApp</strong> or copy{' '}
+              <strong className="text-ink">{joinMessageText}</strong> and send it from this WhatsApp number.
+            </li>
+            <li>
+              Verification completes automatically once received.
+            </li>
+          </ol>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rf-burst-host w-full sm:w-auto">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => void handleCopy(joinMessageText, t.dashboard.copiedCode, 'code')}
+                className="min-h-12 w-full sm:w-auto"
+              >
+                {t.dashboard.copyCode}
+              </Button>
+              <ReferralSparkleBurst triggerKey={copyCodeBurst} />
+            </span>
+            <motion.button
+              type="button"
+              whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
+              onClick={() => void handleSendJoinOnWhatsapp()}
+              className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Send on WhatsApp</span>
+            </motion.button>
+          </div>
+          {!data.whatsapp.webhookConfigured && (
+            <p className="sv-micro text-ink-tertiary m-0 leading-relaxed">
+              {t.dashboard.webhookManualNote}
+            </p>
+          )}
+        </div>
+      )}
+
+      {data.whatsapp.contactVerifiedAt && (
+        <div
+          className="p-3.5 rounded-[var(--r-md)] border border-line flex items-center gap-2.5"
+          style={{ backgroundColor: 'var(--success-soft)' }}
+        >
+          <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+          <span className="sv-label text-ink tabular-nums">
+            {interpolate(t.dashboard.contactVerifiedOn, {
+              date: new Date(data.whatsapp.contactVerifiedAt).toLocaleString('en-IN'),
+            })}
+          </span>
+        </div>
+      )}
+    </section>
+  ) : null;
+
   const enterAnim = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
     : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
@@ -285,6 +431,9 @@ function ReferralDashboardBody() {
         </header>
 
         <ReferralStepChips activeStep={activeStep} completedSteps={completedSteps} />
+
+        {/* First prominent block for unverified users: Join Channel + JOIN code + Copy + Send on WhatsApp */}
+        {!isVerified && whatsappVerificationCard}
 
         {/* Animated Progress Ring + Count-Up Banner */}
         <section className="rf-stage relative">
@@ -408,130 +557,8 @@ function ReferralDashboardBody() {
           </div>
         </section>
 
-        {/* WhatsApp Verification Step (Contact Verified only — honest) */}
-        <section className="rf-glass-card p-5 flex flex-col gap-4 min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="rf-sticker w-10 h-10">
-                <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-              </span>
-              <h2 className="sv-h2 text-ink m-0">{t.dashboard.waTitle}</h2>
-            </div>
-            {data.whatsapp.contactVerifiedAt ? (
-              <span className="sv-chip rf-shimmer-badge font-bold">{t.dashboard.statusContactVerified}</span>
-            ) : data.participant.joinClaimedAt ? (
-              <span className="sv-chip sv-chip--warning font-semibold">{t.dashboard.statusJoinPending}</span>
-            ) : (
-              <span className="sv-chip sv-chip--neutral font-semibold">{t.dashboard.statusActionRequired}</span>
-            )}
-          </div>
-
-          <p className="sv-label text-ink-secondary m-0 leading-relaxed">
-            {t.dashboard.waDisclosure}
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <a
-              href={
-                data.whatsapp.whatsappChannelUrl ||
-                'https://whatsapp.com/channel/0029VbEPSKyLo4hYaYtDBG31'
-              }
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => void handleClaimJoin()}
-              className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold no-underline"
-            >
-              <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Join WhatsApp Channel</span>
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            </a>
-            {!data.participant.joinClaimedAt && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                loading={claimingJoin}
-                onClick={() => void handleClaimJoin()}
-                className="min-h-11 border border-line w-full sm:w-auto"
-              >
-                {t.dashboard.iClickedJoin}
-              </Button>
-            )}
-          </div>
-
-          {data.whatsapp.code && !data.whatsapp.contactVerifiedAt && (
-            <div className="rf-code-box flex flex-col gap-3 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="sv-micro text-ink-secondary font-bold uppercase">
-                  {t.dashboard.uniqueCodeLabel}
-                </span>
-                {data.whatsapp.expiresAt && (
-                  <span className="sv-micro text-ink-tertiary tabular-nums">
-                    {interpolate(t.dashboard.expiresPrefix, {
-                      date: new Date(data.whatsapp.expiresAt).toLocaleDateString('en-IN'),
-                    })}
-                  </span>
-                )}
-              </div>
-              <div className="sv-h1 text-ink font-bold tabular-nums tracking-wider break-words">
-                {data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`}
-              </div>
-              <ol className="m-0 pl-5 flex flex-col gap-1 sv-label text-ink-secondary leading-relaxed">
-                <li>Join our WhatsApp Channel using the button above.</li>
-                <li>
-                  Message this exact code{' '}
-                  <strong className="text-ink">
-                    {data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`}
-                  </strong>{' '}
-                  to our ShopVault WhatsApp account.
-                </li>
-                <li>
-                  Verification completes automatically once received from this WhatsApp number.
-                </li>
-              </ol>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="rf-burst-host w-full sm:w-auto">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
-                    onClick={() =>
-                      void handleCopy(
-                        data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`,
-                        t.dashboard.copiedCode,
-                        'code',
-                      )
-                    }
-                    className="min-h-12 w-full sm:w-auto"
-                  >
-                    {t.dashboard.copyCode}
-                  </Button>
-                  <ReferralSparkleBurst triggerKey={copyCodeBurst} />
-                </span>
-              </div>
-              {!data.whatsapp.webhookConfigured && (
-                <p className="sv-micro text-ink-tertiary m-0 leading-relaxed">
-                  {t.dashboard.webhookManualNote}
-                </p>
-              )}
-            </div>
-          )}
-
-          {data.whatsapp.contactVerifiedAt && (
-            <div
-              className="p-3.5 rounded-[var(--r-md)] border border-line flex items-center gap-2.5"
-              style={{ backgroundColor: 'var(--success-soft)' }}
-            >
-              <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
-              <span className="sv-label text-ink tabular-nums">
-                {interpolate(t.dashboard.contactVerifiedOn, {
-                  date: new Date(data.whatsapp.contactVerifiedAt).toLocaleString('en-IN'),
-                })}
-              </span>
-            </div>
-          )}
-        </section>
+        {/* Verified status card shown after link card once Contact Verified */}
+        {isVerified && whatsappVerificationCard}
 
         {/* Stats Grid */}
         <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">

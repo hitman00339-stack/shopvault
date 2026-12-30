@@ -174,50 +174,54 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
 
     const messages = normalizeIncomingWebhookPayload(parsedBody);
     const reqBaseUrl = getRequestBaseUrl(req);
-    const results: Array<{
-      messageId: string;
-      kind: string;
-      matched: boolean;
-      repliesSent: number;
-      durationMs: number;
-      reason?: string;
-      rateLimited?: boolean;
-    }> = [];
 
-    for (const msg of messages) {
-      const startedAt = Date.now();
-      const outcome = await processIncomingWhatsappMessage({
-        fromPhone: msg.fromPhone,
-        replyTo: msg.replyTo,
-        textBody: msg.textBody,
-        messageId: msg.messageId,
-        reqBaseUrl,
-      });
-      const durationMs = Date.now() - startedAt;
-      const outcomeLabel =
-        outcome.reason ?? (outcome.matched ? 'matched' : 'unmatched');
-      const phoneLast4 = getLast10Digits(msg.fromPhone).slice(-4) || '????';
-      console.info('[whatsapp-webhook]', {
-        kind: outcome.kind,
-        outcome: outcomeLabel,
-        phoneLast4,
-        repliesSent: outcome.repliesSent,
-        durationMs,
-        ...(outcome.rateLimited ? { rateLimited: true } : {}),
-      });
-      results.push({
-        messageId: msg.messageId,
-        kind: outcome.kind,
-        matched: outcome.matched,
-        repliesSent: outcome.repliesSent,
-        durationMs,
-        ...(outcome.reason ? { reason: outcome.reason } : {}),
-        ...(outcome.rateLimited ? { rateLimited: true } : {}),
+    // Respond 200 immediately so OpenWA/Meta never time out or retry duplicate deliveries;
+    // process messages asynchronously inside a guarded loop with structured timing logs.
+    if (!res.headersSent) {
+      res.status(200).json({
+        ok: true,
+        accepted: messages.length,
+        async: true,
       });
     }
 
-    if (!res.headersSent) {
-      res.status(200).json({ ok: true, processed: results.length, results });
+    if (messages.length > 0) {
+      setImmediate(() => {
+        void (async () => {
+          for (const msg of messages) {
+            const startedAt = Date.now();
+            const phoneLast4 = getLast10Digits(msg.fromPhone).slice(-4) || '????';
+            try {
+              const outcome = await processIncomingWhatsappMessage({
+                fromPhone: msg.fromPhone,
+                replyTo: msg.replyTo,
+                textBody: msg.textBody,
+                messageId: msg.messageId,
+                reqBaseUrl,
+              });
+              const outcomeLabel =
+                outcome.reason ?? (outcome.matched ? 'matched' : 'unmatched');
+              console.info('[whatsapp-webhook]', {
+                kind: outcome.kind,
+                outcome: outcomeLabel,
+                phoneLast4,
+                repliesSent: outcome.repliesSent,
+                durationMs: Date.now() - startedAt,
+                ...(outcome.rateLimited ? { rateLimited: true } : {}),
+              });
+            } catch (msgErr) {
+              console.error('[whatsapp-webhook] async-error', {
+                phoneLast4,
+                durationMs: Date.now() - startedAt,
+                reason:
+                  msgErr instanceof Error
+                    ? msgErr.message.slice(0, 100)
+                    : 'unknown',
+              });
+            }
+          }
+        })();
+      });
     }
   } catch (err) {
     console.error('Referral WhatsApp webhook error:', err);

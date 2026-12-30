@@ -98,14 +98,12 @@ function buildIncompleteJoinReply(
     '',
     'Hi *there*,',
     hasPartial
-      ? `The JOIN code you sent (*${providedCode}*) looks incomplete.`
+      ? `It looks like *${providedCode}* is incomplete.`
       : 'It looks like your JOIN code is missing.',
+    'Please send the full JOIN code from your dashboard (e.g., *JOIN CXX-86834*).',
     '',
-    'Please copy and send your *full* JOIN code from your dashboard:',
+    '📊 *Referral Dashboard:*',
     dashboardUrl,
-    '',
-    '*Format Example:*',
-    '• *JOIN ABC-12345*',
   ].join('\n');
 }
 
@@ -154,16 +152,15 @@ function buildUsedJoinReply(
   const displayName = formatParticipantDisplayName(participantName);
   if (options?.verifiedCode && participantName) {
     return [
-      '✅ *Already Verified!*',
+      'Already verified ✅',
       '',
       `Hi *${displayName}*,`,
-      `Your WhatsApp number is already Contact Verified for *${options.verifiedCode}*.`,
-      'No duplicate count was added — your progress is safely saved.',
+      `Your WhatsApp number is already Contact Verified for *${options.verifiedCode}*. No duplicate count was added.`,
       ...(options.referralLink
-        ? ['', '🔗 *Your Referral Link:*', options.referralLink]
+        ? ['', 'Your link:', options.referralLink]
         : []),
       '',
-      '📊 *Track your progress:*',
+      '📊 *Dashboard:*',
       dashboardUrl,
     ].join('\n');
   }
@@ -185,15 +182,12 @@ function buildHelpMenuReply(
   return [
     '👋 *Welcome to ShopVault!*',
     '',
-    'Hi there! Choose a quick command below:',
+    'Send *JOIN <code>* to verify your referral, *BUY <product>* to view products, or open your dashboard:',
+    dashboardUrl,
     '',
-    '• *JOIN ABC-12345* — verify your WhatsApp for referrals',
-    '• *BUY <product or ASIN>* — get product details & image',
+    '*More commands:*',
     '• *MERA ORDER* — check your latest orders',
     '• *INVOICE <order no>* — resend your PDF invoice',
-    '',
-    '📊 *Referral Dashboard:*',
-    dashboardUrl,
     '',
     '🛍️ *Browse Live Deals:*',
     browseUrl,

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -10,12 +10,22 @@ import {
   ExternalLink,
   Gift,
   MessageCircle,
+  Phone,
   ShieldCheck,
   Sparkles,
+  User,
   Users,
 } from 'lucide-react';
-import { Card, EmptyState, Skeleton } from '../../../components/ui';
-import { fetchPublicCampaign } from '../../../lib/referralApi';
+import { Card, EmptyState, Input, Skeleton } from '../../../components/ui';
+import { SERVER_RETRY_EVENT } from '../../../lib/apiClient';
+import {
+  clearStoredAttribution,
+  fetchPublicCampaign,
+  getReferralSessionToken,
+  getStoredAttribution,
+  registerReferralParticipant,
+  saveReferralSessionToken,
+} from '../../../lib/referralApi';
 import { interpolate, useReferralI18n } from '../i18n';
 import { ReferralPublicShell, ReferralStepChips } from './ReferralSharedChrome';
 
@@ -24,6 +34,61 @@ function ReferralLandingBody() {
   const { t } = useReferralI18n();
   const shouldReduceMotion = useReducedMotion();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [wakingUp, setWakingUp] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const hasSession = Boolean(getReferralSessionToken());
+  const attribution = getStoredAttribution();
+
+  useEffect(() => {
+    const onRetry = () => setWakingUp(true);
+    window.addEventListener(SERVER_RETRY_EVENT, onRetry);
+    return () => window.removeEventListener(SERVER_RETRY_EVENT, onRetry);
+  }, []);
+
+  const handleQuickRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const cleanedPhone = phone.trim();
+    const digitsCount = cleanedPhone.replace(/\D/g, '').length;
+    if (fullName.trim().length < 2) {
+      setErrorMsg(t.register.errName);
+      return;
+    }
+    if (digitsCount < 8 || digitsCount > 15) {
+      setErrorMsg(t.register.errMobile);
+      return;
+    }
+    if (!consentAccepted) {
+      setErrorMsg(t.register.errConsent);
+      return;
+    }
+    setBusy(true);
+    try {
+      const reg = await registerReferralParticipant({
+        fullName: fullName.trim(),
+        phone: cleanedPhone,
+        whatsappNumber: cleanedPhone,
+        consentAccepted: true,
+        attributionToken: attribution.token,
+        referralCode: attribution.code,
+      });
+      saveReferralSessionToken(reg.sessionToken);
+      clearStoredAttribution();
+      navigate('/referral/dashboard', { replace: true });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Registration could not be completed.',
+      );
+    } finally {
+      setBusy(false);
+      setWakingUp(false);
+    }
+  };
+
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['referral', 'public-campaign'],
     queryFn: () => fetchPublicCampaign(),
@@ -119,40 +184,124 @@ function ReferralLandingBody() {
               {campaign.heroSubtitle}
             </p>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <motion.div
-                whileTap={shouldReduceMotion ? undefined : { scale: 0.96 }}
-                className="w-full sm:w-auto"
-              >
+            {/* Clean inline no-OTP registration right on /referral */}
+            {hasSession ? (
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
-                  to="/referral/register"
+                  to="/referral/dashboard"
                   className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-bold no-underline"
                 >
-                  <span>{t.landing.participateCta}</span>
+                  <span>{t.chrome.navDashboard}</span>
                   <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                 </Link>
-              </motion.div>
-
-              <Link
-                to="/referral/register?mode=login"
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+                {campaign.whatsappChannelUrl && (
+                  <a
+                    href={campaign.whatsappChannelUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+                  >
+                    <MessageCircle className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                    <span>{t.landing.openChannel}</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => void handleQuickRegister(e)}
+                noValidate
+                className="rf-glow-inputs w-full max-w-xl flex flex-col gap-3.5 pt-2"
               >
-                <span>Returning Sign In</span>
-              </Link>
+                <span className="sv-micro text-accent font-bold uppercase tracking-wide">
+                  {t.register.smsBadge}
+                </span>
 
-              {campaign.whatsappChannelUrl && (
-                <a
-                  href={campaign.whatsappChannelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
-                >
-                  <MessageCircle className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                  <span>{t.landing.openChannel}</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
-                </a>
-              )}
-            </div>
+                {attribution.code && (
+                  <div className="rf-referrer-banner p-3 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
+                    <span className="sv-label text-ink break-words">
+                      {t.register.inviteAttached} <strong>{attribution.code}</strong>
+                    </span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label={t.register.fullNameLabel}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder={t.register.fullNamePlaceholder}
+                    autoComplete="name"
+                    leftIcon={<User className="w-4 h-4" aria-hidden="true" />}
+                    required
+                  />
+                  <Input
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    label="WhatsApp Number"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="9876543210 or +63..."
+                    leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
+                    required
+                  />
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer min-h-11">
+                  <input
+                    type="checkbox"
+                    checked={consentAccepted}
+                    onChange={(e) => setConsentAccepted(e.target.checked)}
+                    className="mt-0.5 w-5 h-5 shrink-0 accent-accent"
+                  />
+                  <span className="sv-micro text-ink-secondary leading-relaxed">
+                    {t.register.consentPrefix}{' '}
+                    <Link to="/referral/terms" className="text-accent underline">
+                      {t.register.consentLink}
+                    </Link>
+                    {t.register.consentSuffix}
+                  </span>
+                </label>
+
+                {wakingUp && busy && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="rf-wake-banner p-2.5 flex items-center justify-center gap-2 sv-micro text-center"
+                  >
+                    <span className="sv-spinner shrink-0" aria-hidden="true" />
+                    <span>{t.register.wakingUpBanner}</span>
+                  </div>
+                )}
+
+                {errorMsg && (
+                  <p role="alert" className="sv-label text-danger m-0">
+                    {errorMsg}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <motion.button
+                    type="submit"
+                    disabled={busy}
+                    whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.96 }}
+                    className="rf-glow-btn w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-bold cursor-pointer"
+                  >
+                    <span>{busy ? 'Opening Dashboard…' : 'Continue to Dashboard'}</span>
+                    {!busy && <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                  </motion.button>
+
+                  <Link
+                    to="/referral/register?mode=login"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+                  >
+                    <span>Returning Sign In</span>
+                  </Link>
+                </div>
+              </form>
+            )}
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 border-t border-line">
               <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
