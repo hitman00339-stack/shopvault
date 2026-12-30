@@ -10,14 +10,14 @@ import {
   resolveProductImageUrl,
 } from '../../utils/productImage';
 import {
-  buildWhatsappClickToChatUrl,
   extractJoinCodeFromMessage,
   generateWhatsappVerifyCode,
 } from '../../utils/referral/codes';
 import { hmacSha256 } from '../../utils/referral/crypto';
 import {
   getLast10Digits,
-  phonesMatchByLast10,
+  normalizePhone,
+  phonesMatchStrictOrIndianLast10,
 } from '../../utils/referral/phone';
 import { logReferralAdminAudit, logReferralStatusHistory } from './auditService';
 import { transitionReferralRecord } from './stateMachine';
@@ -126,12 +126,36 @@ function buildUsedJoinReply(
   ].join('\n');
 }
 
+function buildAlreadyRegisteredWhatsappReply(dashboardUrl: string): string {
+  return [
+    '❌ *WhatsApp Number Already Verified*',
+    '',
+    'This WhatsApp number is already registered/verified for another referral account.',
+    '',
+    'Each WhatsApp number can be verified only once per campaign.',
+    '',
+    '📊 *Referral Dashboard:*',
+    dashboardUrl,
+  ].join('\n');
+}
+
+function buildSelfReferralReply(dashboardUrl: string): string {
+  return [
+    '❌ *Self-Referral Not Allowed*',
+    '',
+    'A participant cannot verify using the same WhatsApp number as the referrer.',
+    '',
+    '📊 *Referral Dashboard:*',
+    dashboardUrl,
+  ].join('\n');
+}
+
 function buildMismatchJoinReply(dashboardUrl: string): string {
   return [
     '❌ *WhatsApp Number Mismatch*',
     '',
     'Hi *there*,',
-    'This WhatsApp number does not match the mobile number registered for this JOIN code.',
+    'This WhatsApp number does not match the registered WhatsApp number for this JOIN code.',
     '',
     'Please send it from your registered WhatsApp number or check your dashboard:',
     dashboardUrl,
@@ -421,7 +445,6 @@ export async function ensureParticipantWhatsappCode(participantId: string) {
     include: {
       campaign: {
         select: {
-          whatsappVerifyNumber: true,
           whatsappChannelUrl: true,
         },
       },
@@ -472,10 +495,7 @@ export async function ensureParticipantWhatsappCode(participantId: string) {
     contactVerifiedAt: participant.contactVerifiedAt?.toISOString() ?? null,
     contactVerifiedMethod: participant.contactVerifiedMethod ?? null,
     whatsappChannelUrl: participant.campaign.whatsappChannelUrl ?? null,
-    clickToChatUrl: buildWhatsappClickToChatUrl(
-      participant.campaign.whatsappVerifyNumber,
-      code,
-    ),
+    clickToChatUrl: null,
     prefilledMessage: code ? `JOIN ${code}` : null,
   };
 }
@@ -859,7 +879,14 @@ export async function processIncomingWhatsappMessage(params: {
     const code = extractJoinCodeFromMessage(textBody);
     const providedCode = code || extractProvidedJoinToken(textBody);
     const sendJoinFailureOnce = async (
-      reason: 'no-code' | 'code-not-found' | 'code-expired' | 'code-already-used' | 'phone-mismatch',
+      reason:
+        | 'no-code'
+        | 'code-not-found'
+        | 'code-expired'
+        | 'code-already-used'
+        | 'phone-mismatch'
+        | 'phone-already-verified'
+        | 'self-referral',
       replyText: string,
       participantId?: string,
     ): Promise<ProcessIncomingResult> => {
@@ -901,7 +928,7 @@ export async function processIncomingWhatsappMessage(params: {
       return sendJoinFailureOnce('code-not-found', buildInvalidJoinReply(providedCode, dashboardUrl));
     }
 
-    const safeKnownName = phonesMatchByLast10(fromPhone, participant.normalizedPhone)
+    const safeKnownName = phonesMatchStrictOrIndianLast10(fromPhone, participant.normalizedPhone)
       ? participant.fullName
       : null;
 
@@ -924,27 +951,77 @@ export async function processIncomingWhatsappMessage(params: {
       );
     }
 
-    // Attempt to resolve @lid privacy ID to real phone via OpenWA contact API before matching
+    // Attempt to resolve @lid privacy ID to real phone via OpenWA contact API (unless disabled)
+    const resolveLidEnabled =
+      String(process.env.RESOLVE_LID_TO_PHONE ?? 'true').trim().toLowerCase() !== 'false' &&
+      String(process.env.RESOLVE_LID_TO_PHONE ?? 'true').trim().toLowerCase() !== '0';
     let matchPhone = fromPhone;
-    if (!phonesMatchByLast10(matchPhone, participant.normalizedPhone) && /@lid$/i.test(replyTarget)) {
-      const resolvedPhone = await resolveOpenWaContactPhone(replyTarget);
-      if (resolvedPhone) {
-        matchPhone = resolvedPhone;
+    if (/@lid$/i.test(replyTarget)) {
+      if (!resolveLidEnabled) {
+        return sendJoinFailureOnce('phone-mismatch', buildMismatchJoinReply(dashboardUrl), participant.id);
       }
+      const resolvedPhone = await resolveOpenWaContactPhone(replyTarget);
+      if (!resolvedPhone) {
+        return sendJoinFailureOnce('phone-mismatch', buildMismatchJoinReply(dashboardUrl), participant.id);
+      }
+      matchPhone = resolvedPhone;
     }
 
-    if (!phonesMatchByLast10(matchPhone, participant.normalizedPhone)) {
+    if (!phonesMatchStrictOrIndianLast10(matchPhone, participant.normalizedPhone)) {
       return sendJoinFailureOnce('phone-mismatch', buildMismatchJoinReply(dashboardUrl), participant.id);
     }
 
-    const senderHash = hmacSha256(
-      getLast10Digits(matchPhone),
-      'wa-sender',
-    );
+    const matchedE164 = normalizePhone(matchPhone) || participant.normalizedPhone;
+    const senderHash = hmacSha256(matchedE164, 'wa-sender');
+    const legacySenderHash = hmacSha256(getLast10Digits(matchedE164), 'wa-sender');
+    const hashCandidates =
+      senderHash === legacySenderHash ? [senderHash] : [senderHash, legacySenderHash];
     const now = new Date();
     let didClaim = false;
+    let rejectionReason: 'phone-already-verified' | 'self-referral' | null = null;
 
     await prisma.$transaction(async (tx) => {
+      // Anti-exploit: one WhatsApp number can be verified only once per campaign
+      const existingVerified = await tx.referralParticipant.findFirst({
+        where: {
+          campaignId: participant.campaignId,
+          id: { not: participant.id },
+          contactVerifiedAt: { not: null },
+          OR: [
+            { whatsappSenderHash: { in: hashCandidates } },
+            { normalizedPhone: matchedE164 },
+          ],
+        },
+        select: { id: true },
+      });
+      if (existingVerified) {
+        rejectionReason = 'phone-already-verified';
+        return;
+      }
+
+      const referral = await tx.referralRecord.findUnique({
+        where: {
+          campaignId_referredParticipantId: {
+            campaignId: participant.campaignId,
+            referredParticipantId: participant.id,
+          },
+        },
+      });
+      if (referral) {
+        const referrer = await tx.referralParticipant.findUnique({
+          where: { id: referral.referrerParticipantId },
+          select: { normalizedPhone: true, whatsappSenderHash: true },
+        });
+        if (
+          referrer &&
+          (phonesMatchStrictOrIndianLast10(matchedE164, referrer.normalizedPhone) ||
+            (referrer.whatsappSenderHash && hashCandidates.includes(referrer.whatsappSenderHash)))
+        ) {
+          rejectionReason = 'self-referral';
+          return;
+        }
+      }
+
       const claimed = await tx.referralParticipant.updateMany({
         where: {
           id: participant.id,
@@ -973,14 +1050,6 @@ export async function processIncomingWhatsappMessage(params: {
         note: 'Contact Verified via WhatsApp unique code webhook (not channel membership verification).',
       });
 
-      const referral = await tx.referralRecord.findUnique({
-        where: {
-          campaignId_referredParticipantId: {
-            campaignId: participant.campaignId,
-            referredParticipantId: participant.id,
-          },
-        },
-      });
       if (
         referral &&
         !['FRAUD_REJECTED', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
@@ -1007,6 +1076,21 @@ export async function processIncomingWhatsappMessage(params: {
     });
 
     markMessageProcessed(messageId);
+
+    if (rejectionReason === 'phone-already-verified') {
+      return sendJoinFailureOnce(
+        'phone-already-verified',
+        buildAlreadyRegisteredWhatsappReply(dashboardUrl),
+        participant.id,
+      );
+    }
+    if (rejectionReason === 'self-referral') {
+      return sendJoinFailureOnce(
+        'self-referral',
+        buildSelfReferralReply(dashboardUrl),
+        participant.id,
+      );
+    }
 
     if (!didClaim) {
       return sendJoinFailureOnce(
@@ -1263,6 +1347,54 @@ export async function manualVerifyParticipantContact(params: {
     }
 
     const now = new Date();
+    const matchedE164 = normalizePhone(participant.normalizedPhone) || participant.normalizedPhone;
+    const senderHash = hmacSha256(matchedE164, 'wa-sender');
+    const legacySenderHash = hmacSha256(getLast10Digits(matchedE164), 'wa-sender');
+    const hashCandidates =
+      senderHash === legacySenderHash ? [senderHash] : [senderHash, legacySenderHash];
+
+    const existingVerified = await tx.referralParticipant.findFirst({
+      where: {
+        campaignId: participant.campaignId,
+        id: { not: participant.id },
+        contactVerifiedAt: { not: null },
+        OR: [
+          { whatsappSenderHash: { in: hashCandidates } },
+          { normalizedPhone: matchedE164 },
+        ],
+      },
+      select: { id: true },
+    });
+    if (existingVerified) {
+      const err = new Error('This WhatsApp number is already verified for another referral account in this campaign.');
+      (err as Error & { status?: number }).status = 409;
+      throw err;
+    }
+
+    const referral = await tx.referralRecord.findUnique({
+      where: {
+        campaignId_referredParticipantId: {
+          campaignId: participant.campaignId,
+          referredParticipantId: participant.id,
+        },
+      },
+    });
+    if (referral) {
+      const referrer = await tx.referralParticipant.findUnique({
+        where: { id: referral.referrerParticipantId },
+        select: { normalizedPhone: true, whatsappSenderHash: true },
+      });
+      if (
+        referrer &&
+        (phonesMatchStrictOrIndianLast10(matchedE164, referrer.normalizedPhone) ||
+          (referrer.whatsappSenderHash && hashCandidates.includes(referrer.whatsappSenderHash)))
+      ) {
+        const err = new Error('Self-referral is not allowed: referrer and referred WhatsApp numbers match.');
+        (err as Error & { status?: number }).status = 409;
+        throw err;
+      }
+    }
+
     await tx.referralParticipant.update({
       where: { id: participant.id },
       data: {
@@ -1270,6 +1402,7 @@ export async function manualVerifyParticipantContact(params: {
         whatsappVerifyCodeUsedAt: participant.whatsappVerifyCodeUsedAt ?? now,
         contactVerifiedAt: participant.contactVerifiedAt ?? now,
         contactVerifiedMethod: 'ADMIN_MANUAL',
+        whatsappSenderHash: participant.whatsappSenderHash ?? senderHash,
       },
     });
 
@@ -1281,15 +1414,6 @@ export async function manualVerifyParticipantContact(params: {
       actorType: 'ADMIN',
       actorId: params.adminUserId,
       note: `Admin manual Contact Verified: ${cleanNote}`,
-    });
-
-    const referral = await tx.referralRecord.findUnique({
-      where: {
-        campaignId_referredParticipantId: {
-          campaignId: participant.campaignId,
-          referredParticipantId: participant.id,
-        },
-      },
     });
     if (
       referral &&

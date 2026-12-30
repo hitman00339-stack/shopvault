@@ -202,7 +202,7 @@ export interface ReferralPublicCampaignResponse {
     retentionDays: number;
     maxWinners: number | null;
     whatsappChannelUrl: string | null;
-    whatsappVerifyNumberConfigured: boolean;
+    whatsappVerifyNumberConfigured?: boolean;
     startsAt: string | null;
     endsAt: string | null;
     products: ReferralPublicProduct[];
@@ -361,9 +361,10 @@ export function verifyReferralOtp(payload: {
 export function registerReferralParticipant(payload: {
   fullName: string;
   phone: string;
+  whatsappNumber?: string;
   consentAccepted: boolean;
-  verificationId: string;
-  otpProof: string;
+  verificationId?: string;
+  otpProof?: string;
   attributionToken?: string | null;
   referralCode?: string | null;
   campaignSlug?: string;

@@ -9,7 +9,11 @@ import {
   timingSafeEqualHex,
 } from '../../utils/referral/crypto';
 import { extractIpRiskContext } from '../../utils/referral/ip';
-import { getPhoneLast4, normalizePhone } from '../../utils/referral/phone';
+import {
+  getPhoneLast4,
+  normalizePhone,
+  phonesMatchStrictOrIndianLast10,
+} from '../../utils/referral/phone';
 import {
   createUniqueReferralCode,
   finalizeAttributionForParticipant,
@@ -133,7 +137,6 @@ router.get('/campaign', async (req: Request, res: Response): Promise<void> => {
         retentionDays: campaign.retentionDays,
         maxWinners: campaign.maxWinners,
         whatsappChannelUrl: campaign.whatsappChannelUrl,
-        whatsappVerifyNumberConfigured: Boolean(campaign.whatsappVerifyNumber?.trim()),
         startsAt: campaign.startsAt?.toISOString() ?? null,
         endsAt: campaign.endsAt?.toISOString() ?? null,
         products: campaign.products.map((p) => ({
@@ -394,22 +397,22 @@ router.post('/verify-otp', authLimiter, async (req: Request, res: Response): Pro
   }
 });
 
-// POST /api/referral/v1/register
+// POST /api/referral/v1/register (No OTP required: Full Name + WhatsApp Number only)
 router.post('/register', authLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const fullName = getOptionalString(body.fullName, 120);
     const normalizedPhone = normalizePhone(
-      typeof body.phone === 'string'
-        ? body.phone
-        : typeof body.mobile === 'string'
-          ? body.mobile
-          : null,
+      typeof body.whatsappNumber === 'string'
+        ? body.whatsappNumber
+        : typeof body.phone === 'string'
+          ? body.phone
+          : typeof body.mobile === 'string'
+            ? body.mobile
+            : null,
     );
     const consentAccepted =
       body.consentAccepted === true || body.termsAccepted === true;
-    const verificationId = getOptionalString(body.verificationId, 80);
-    const otpProof = getOptionalString(body.otpProof, 128);
     const attributionToken = getOptionalString(body.attributionToken, 1024);
     const referralCodeFallback = getOptionalString(body.referralCode, 24);
     const campaignSlug = getOptionalString(body.campaignSlug, 80);
@@ -419,15 +422,11 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
       return;
     }
     if (!normalizedPhone) {
-      res.status(400).json({ error: 'Please enter a valid mobile number.' });
+      res.status(400).json({ error: 'Please enter a valid WhatsApp number (10-digit Indian or E.164 like +63...).' });
       return;
     }
     if (!consentAccepted) {
       res.status(400).json({ error: 'You must accept the campaign rules and privacy notice.' });
-      return;
-    }
-    if (!verificationId || !otpProof) {
-      res.status(400).json({ error: 'Please verify your OTP before completing registration.' });
       return;
     }
 
@@ -437,35 +436,12 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
       return;
     }
 
-    const expectedProof = buildOtpProof(verificationId, campaign.id, normalizedPhone);
-    if (!timingSafeEqualHex(otpProof, expectedProof)) {
-      res.status(401).json({ error: 'Invalid OTP verification proof. Please verify again.' });
-      return;
-    }
-
     const { ipHash, proxySuspect } = extractIpRiskContext(req);
     const device = extractDeviceSignal(req, body);
     const rawSessionToken = generateOpaqueToken(32);
     const now = new Date();
 
     const created = await prisma.$transaction(async (tx) => {
-      const otpRow = await tx.referralOtpVerification.findUnique({
-        where: { id: verificationId },
-      });
-      if (
-        !otpRow ||
-        otpRow.campaignId !== campaign.id ||
-        otpRow.normalizedPhone !== normalizedPhone ||
-        otpRow.purpose !== 'REGISTER' ||
-        !otpRow.verifiedAt ||
-        otpRow.expiresAt.getTime() <= now.getTime() ||
-        otpRow.participantId !== null
-      ) {
-        const err = new Error('OTP verification has expired or was already used.');
-        (err as Error & { status?: number }).status = 409;
-        throw err;
-      }
-
       const duplicate = await tx.referralParticipant.findUnique({
         where: {
           campaignId_normalizedPhone: {
@@ -476,9 +452,35 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
         select: { id: true },
       });
       if (duplicate) {
-        const err = new Error('This phone number is already registered for this campaign.');
+        const err = new Error('This WhatsApp number is already registered for this campaign.');
         (err as Error & { status?: number }).status = 409;
         throw err;
+      }
+
+      // Block self-referral when referralCodeFallback matches this WhatsApp number
+      let safeReferralCodeFallback = referralCodeFallback;
+      if (referralCodeFallback) {
+        const refCodeRow = await tx.referralCode.findFirst({
+          where: {
+            campaignId: campaign.id,
+            code: referralCodeFallback.trim().toUpperCase(),
+            isActive: true,
+          },
+          include: {
+            participant: { select: { normalizedPhone: true } },
+          },
+        });
+        if (
+          refCodeRow?.participant &&
+          phonesMatchStrictOrIndianLast10(normalizedPhone, refCodeRow.participant.normalizedPhone)
+        ) {
+          const err = new Error('Self-referral is not allowed with the same WhatsApp number.');
+          (err as Error & { status?: number }).status = 409;
+          throw err;
+        }
+        if (!refCodeRow) {
+          safeReferralCodeFallback = null;
+        }
       }
 
       const participant = await tx.referralParticipant.create({
@@ -487,18 +489,12 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
           fullName,
           normalizedPhone,
           phoneLast4: getPhoneLast4(normalizedPhone),
-          status: 'OTP_VERIFIED',
-          otpVerifiedAt: otpRow.verifiedAt,
+          status: 'REGISTERED',
           deviceRiskHash: device.deviceRiskHash,
           signupIpHash: ipHash,
           consentAcceptedAt: now,
           consentVersion: 'v1',
         },
-      });
-
-      await tx.referralOtpVerification.update({
-        where: { id: otpRow.id },
-        data: { participantId: participant.id },
       });
 
       if (device.deviceRiskHash) {
@@ -534,21 +530,21 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
         campaignId: campaign.id,
         participantId: participant.id,
         fromState: 'REGISTRATION_STARTED',
-        toState: 'OTP_VERIFIED',
+        toState: 'REGISTERED',
         actorType: 'PARTICIPANT',
         actorId: participant.id,
-        note: `Registered via ${otpRow.targetChannel} OTP.`,
+        note: 'Registered with WhatsApp number (pending WhatsApp Contact Verification).',
       });
 
       await finalizeAttributionForParticipant(tx, {
         campaignId: campaign.id,
         referredParticipantId: participant.id,
         attributionToken,
-        referralCodeFallback,
+        referralCodeFallback: safeReferralCodeFallback,
         deviceRiskHash: device.deviceRiskHash,
         ipHash,
         proxySuspect,
-        otpVerified: true,
+        otpVerified: false,
         fraudConfigJson: campaign.fraudConfigJson,
       });
 

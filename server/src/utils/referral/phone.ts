@@ -36,6 +36,30 @@ export function getLast10Digits(raw: string | null | undefined): string {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
+export function isIndianNormalizedPhone(raw: string | null | undefined): boolean {
+  const norm = normalizePhone(raw);
+  return Boolean(norm && /^\+91[6-9]\d{9}$/.test(norm));
+}
+
+/**
+ * Matches last 10 digits ONLY when both numbers normalize to Indian (+91) numbers;
+ * for international numbers (e.g. +63...), requires an exact full E.164 match.
+ */
+export function phonesMatchStrictOrIndianLast10(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const normA = normalizePhone(a);
+  const normB = normalizePhone(b);
+  if (!normA || !normB) {
+    return false;
+  }
+  if (isIndianNormalizedPhone(normA) && isIndianNormalizedPhone(normB)) {
+    return getLast10Digits(normA) === getLast10Digits(normB);
+  }
+  return normA === normB;
+}
+
 export function phonesMatchByLast10(
   a: string | null | undefined,
   b: string | null | undefined,

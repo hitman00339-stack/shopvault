@@ -138,6 +138,53 @@ function ReferralRegisterBody() {
     }
   };
 
+  const handlePrimarySubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setErrorMsg(null);
+    const cleanedPhone = phone.trim();
+    const digitsCount = cleanedPhone.replace(/\D/g, '').length;
+    if (mode === 'register' && fullName.trim().length < 2) {
+      setErrorMsg(t.register.errName);
+      return;
+    }
+    if (digitsCount < 8 || digitsCount > 15) {
+      setErrorMsg('Please enter a valid WhatsApp number (10-digit Indian or E.164 like +63...).');
+      return;
+    }
+    if (mode === 'register' && !consentAccepted) {
+      setErrorMsg(t.register.errConsent);
+      return;
+    }
+
+    if (mode === 'register') {
+      setBusy(true);
+      try {
+        const reg = await registerReferralParticipant({
+          fullName: fullName.trim(),
+          phone: cleanedPhone,
+          whatsappNumber: cleanedPhone,
+          consentAccepted: true,
+          attributionToken: attribution.token,
+          referralCode: attribution.code,
+        });
+        saveReferralSessionToken(reg.sessionToken);
+        clearStoredAttribution();
+        setStep('complete');
+        setToastTone('success');
+        setToast('Registered! Opening your dashboard...');
+        window.setTimeout(() => navigate('/referral/dashboard', { replace: true }), 450);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Registration could not be completed.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // Returning Sign In keeps SMS OTP so another user cannot view a dashboard by guessing a phone number
+    await handleSendOtp(e);
+  };
+
   const handleSendOtp = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setErrorMsg(null);
@@ -145,7 +192,7 @@ function ReferralRegisterBody() {
       setErrorMsg(t.register.errName);
       return;
     }
-    if (phone.replace(/\D/g, '').length < 10) {
+    if (phone.replace(/\D/g, '').length < 8) {
       setErrorMsg(t.register.errMobile);
       return;
     }
@@ -318,7 +365,7 @@ function ReferralRegisterBody() {
                   key={`step-details-${mode}`}
                   {...slideMotion}
                   transition={{ duration: 0.24 }}
-                  onSubmit={handleSendOtp}
+                  onSubmit={handlePrimarySubmit}
                   className="flex flex-col gap-4"
                 >
                   {mode === 'register' && (
@@ -334,12 +381,12 @@ function ReferralRegisterBody() {
                   )}
                   <Input
                     type="tel"
-                    inputMode="numeric"
+                    inputMode="tel"
                     autoComplete="tel"
-                    label={t.register.mobileLabel}
+                    label={mode === 'register' ? 'WhatsApp Number (India or +63...)' : t.register.mobileLabel}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder={t.register.mobilePlaceholder}
+                    placeholder={mode === 'register' ? '9876543210 or +639123456789' : t.register.mobilePlaceholder}
                     leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
                     required
                   />
@@ -375,7 +422,15 @@ function ReferralRegisterBody() {
                     whileTap={shouldReduceMotion || busy ? undefined : { scale: 0.96 }}
                     className="rf-glow-btn w-full min-h-13 px-6 rounded-[var(--r-md)] sv-body font-bold inline-flex items-center justify-center gap-2 cursor-pointer rf-sticky-mobile-cta"
                   >
-                    <span>{busy ? t.register.sendingOtpBtn : t.register.sendOtpBtn}</span>
+                    <span>
+                      {mode === 'register'
+                        ? busy
+                          ? 'Registering...'
+                          : 'Continue to Dashboard'
+                        : busy
+                          ? t.register.sendingOtpBtn
+                          : t.register.sendOtpBtn}
+                    </span>
                     {!busy && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
                   </motion.button>
                 </motion.form>

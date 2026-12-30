@@ -12,7 +12,10 @@ import {
   resolveAbsoluteAssetUrl,
   resolveProductImageUrl,
 } from '../../utils/productImage';
-import { getLast10Digits, phonesMatchByLast10 } from '../../utils/referral/phone';
+import {
+  getLast10Digits,
+  phonesMatchStrictOrIndianLast10,
+} from '../../utils/referral/phone';
 import {
   sendWhatsAppDocument,
   sendWhatsAppImage,
@@ -246,8 +249,8 @@ export async function lookupOrderStatusForWhatsapp(params: {
 
   if (directOrder) {
     const allowed =
-      phonesMatchByLast10(params.senderPhone, directOrder.phone) ||
-      Boolean(directOrder.user?.phone && phonesMatchByLast10(params.senderPhone, directOrder.user.phone));
+      phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.phone) ||
+      Boolean(directOrder.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.user.phone));
     if (!allowed) {
       const r = await sendWhatsAppText(params.replyTo, mismatchMsg);
       return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0 };
@@ -308,9 +311,9 @@ export async function lookupOrderStatusForWhatsapp(params: {
   }
 
   const allowed =
-    phonesMatchByLast10(params.senderPhone, order.whatsappNumber) ||
-    Boolean(order.forUserPhone && phonesMatchByLast10(params.senderPhone, order.forUserPhone)) ||
-    Boolean(order.user?.phone && phonesMatchByLast10(params.senderPhone, order.user.phone));
+    phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber) ||
+    Boolean(order.forUserPhone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.forUserPhone)) ||
+    Boolean(order.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.user.phone));
 
   if (!allowed) {
     const r = await sendWhatsAppText(params.replyTo, mismatchMsg);
@@ -402,7 +405,7 @@ export async function handleIssueReportAndSellerAlert(params: {
         },
       },
     });
-    if (directOrder && phonesMatchByLast10(params.senderPhone, directOrder.phone)) {
+    if (directOrder && phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.phone)) {
       matchedProduct = directOrder.product;
       resolvedOrderLabel = directOrder.orderNumber;
     } else {
@@ -423,7 +426,7 @@ export async function handleIssueReportAndSellerAlert(params: {
         },
         orderBy: { createdAt: 'desc' },
       });
-      if (order && phonesMatchByLast10(params.senderPhone, order.whatsappNumber)) {
+      if (order && phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber)) {
         matchedProduct = order.product;
         resolvedOrderLabel = order.orderId || order.id.slice(-6);
       }

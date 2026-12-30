@@ -426,32 +426,34 @@ function ReferralDashboardBody() {
             {t.dashboard.waDisclosure}
           </p>
 
-          {data.whatsapp.whatsappChannelUrl && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <a
-                href={data.whatsapp.whatsappChannelUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={
+                data.whatsapp.whatsappChannelUrl ||
+                'https://whatsapp.com/channel/0029VbEPSKyLo4hYaYtDBG31'
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => void handleClaimJoin()}
+              className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold no-underline"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Join WhatsApp Channel</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </a>
+            {!data.participant.joinClaimedAt && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                loading={claimingJoin}
                 onClick={() => void handleClaimJoin()}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-4 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+                className="min-h-11 border border-line w-full sm:w-auto"
               >
-                <span>{t.dashboard.joinChannelBtn}</span>
-                <ExternalLink className="w-3.5 h-3.5 text-ink-tertiary shrink-0" aria-hidden="true" />
-              </a>
-              {!data.participant.joinClaimedAt && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  loading={claimingJoin}
-                  onClick={() => void handleClaimJoin()}
-                  className="min-h-11 border border-line w-full sm:w-auto"
-                >
-                  {t.dashboard.iClickedJoin}
-                </Button>
-              )}
-            </div>
-          )}
+                {t.dashboard.iClickedJoin}
+              </Button>
+            )}
+          </div>
 
           {data.whatsapp.code && !data.whatsapp.contactVerifiedAt && (
             <div className="rf-code-box flex flex-col gap-3 min-w-0">
@@ -470,22 +472,20 @@ function ReferralDashboardBody() {
               <div className="sv-h1 text-ink font-bold tabular-nums tracking-wider break-words">
                 {data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`}
               </div>
+              <ol className="m-0 pl-5 flex flex-col gap-1 sv-label text-ink-secondary leading-relaxed">
+                <li>Join our WhatsApp Channel using the button above.</li>
+                <li>
+                  Message this exact code{' '}
+                  <strong className="text-ink">
+                    {data.whatsapp.prefilledMessage || `JOIN ${data.whatsapp.code}`}
+                  </strong>{' '}
+                  to our ShopVault WhatsApp account.
+                </li>
+                <li>
+                  Verification completes automatically once received from this WhatsApp number.
+                </li>
+              </ol>
               <div className="flex flex-wrap items-center gap-2.5">
-                {data.whatsapp.clickToChatUrl ? (
-                  <a
-                    href={data.whatsapp.clickToChatUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] sv-label font-bold no-underline"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{t.dashboard.sendCodeWhatsapp}</span>
-                  </a>
-                ) : (
-                  <span className="sv-micro text-warning">
-                    {t.dashboard.waNotConfigured}
-                  </span>
-                )}
                 <span className="rf-burst-host w-full sm:w-auto">
                   <Button
                     type="button"

@@ -20,6 +20,8 @@ function shouldHideForPath(pathname: string): boolean {
   return (
     lower === '/admin' ||
     lower.startsWith('/admin/') ||
+    lower === '/referral' ||
+    lower.startsWith('/referral/') ||
     lower === '/vine-scan-receiver' ||
     lower.startsWith('/vine-')
   );
