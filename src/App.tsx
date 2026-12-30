@@ -8,6 +8,7 @@ import { RequireMediator } from './components/auth/RequireMediator';
 import { FlyToCartProvider } from './components/motion';
 import { Card, Skeleton } from './components/ui';
 import { AuthProvider } from './context/AuthContext';
+import { WhatsappFloatingButton } from './components/common/WhatsappFloatingButton';
 
 function RouteSkeletonFallback() {
   return (
@@ -715,6 +716,7 @@ export function App() {
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <WhatsappFloatingButton />
       </BrowserRouter>
         </FlyToCartProvider>
     </AuthProvider>

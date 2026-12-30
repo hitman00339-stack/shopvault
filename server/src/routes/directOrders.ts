@@ -10,6 +10,7 @@ import {
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
 import { parsePaginationParams } from '../utils/pagination';
+import { createAndSendOrderConfirmation } from '../services/referral/whatsappOrders';
 
 const router = Router();
 
@@ -176,6 +177,8 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
             catalogType: true,
             pricingMode: true,
             offerPrice: true,
+            productCode: true,
+            amazonAsin: true,
             available: true,
             status: true,
             isVisible: true,
@@ -298,6 +301,8 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
               select: {
                 id: true,
                 name: true,
+                productCode: true,
+                amazonAsin: true,
                 imageUrl: true,
                 category: true,
                 actualPrice: true,
@@ -341,6 +346,22 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         console.warn('Admin direct order notification warning:', err);
       }
     })();
+
+    void createAndSendOrderConfirmation({
+      orderKind: 'DIRECT_ORDER',
+      orderRecordId: created.id,
+      orderNumber: created.orderNumber,
+      buyerPhone: created.phone,
+      buyerName: created.customerName,
+      productName: created.product.name,
+      productCode: created.product.productCode,
+      amazonAsin: created.product.amazonAsin,
+      unitPrice: created.unitPrice,
+      quantity: created.quantity,
+      totalAmount: created.totalAmount,
+    }).catch((err) => {
+      console.warn('Direct order WhatsApp confirmation warning:', err);
+    });
 
     res.status(201).json(serializeDirectOrder(created, false));
   } catch (err) {

@@ -247,7 +247,7 @@ async function sendMetaPayload(
 }
 
 async function sendOpenWaPayload(
-  endpoint: 'send-text' | 'send-image',
+  endpoint: 'send-text' | 'send-image' | 'send-document',
   body: Record<string, unknown>,
 ): Promise<WhatsAppSendResult> {
   const baseUrl = process.env.OPENWA_BASE_URL?.trim().replace(/\/+$/, '');
@@ -461,4 +461,100 @@ export async function sendWhatsAppImage(
     url: cleanLink,
     caption: cleanCaption,
   });
+}
+
+/**
+ * Sends a document (e.g., PDF invoice) over WhatsApp.
+ * - OpenWA v0.37.0: POST /api/sessions/{sessionId}/messages/send-document using inline base64 or public URL.
+ * - Meta Cloud API: requires a public HTTPS url (returns safe failure if only base64 is provided so caller falls back to text).
+ */
+export async function sendWhatsAppDocument(
+  phone: string,
+  options: {
+    base64?: string;
+    url?: string;
+    mimetype: string;
+    filename: string;
+    caption?: string;
+  },
+): Promise<WhatsAppSendResult> {
+  const provider = getSelectedProvider();
+  if (!provider) {
+    return {
+      ok: false,
+      provider: null,
+      error: 'WHATSAPP_PROVIDER is not configured (expected "meta" or "openwa").',
+    };
+  }
+
+  const filename = String(options.filename ?? 'document.pdf').trim().slice(0, 120) || 'document.pdf';
+  const mimetype = String(options.mimetype ?? 'application/pdf').trim() || 'application/pdf';
+  const caption = String(options.caption ?? '').trim().slice(0, MAX_CAPTION_LEN);
+  const cleanUrl = String(options.url ?? '').trim();
+  const cleanBase64 = String(options.base64 ?? '').trim();
+
+  if (!cleanBase64 && !/^https?:\/\//i.test(cleanUrl)) {
+    return {
+      ok: false,
+      provider,
+      error: 'Either base64 content or an absolute http(s) document URL is required.',
+    };
+  }
+
+  if (provider === 'meta') {
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      console.warn('[whatsapp-send-failed]', {
+        provider: 'meta',
+        reason: 'meta-document-requires-url',
+      });
+      return {
+        ok: false,
+        provider,
+        error: 'Meta Cloud API document send requires a public HTTPS URL.',
+      };
+    }
+    const normalizedTo = normalizeOutboundPhone(phone);
+    if (!normalizedTo) {
+      return {
+        ok: false,
+        provider,
+        error: 'Valid recipient phone is required.',
+      };
+    }
+    return sendMetaPayload(normalizedTo, {
+      type: 'document',
+      document: {
+        link: cleanUrl,
+        filename,
+        ...(caption ? { caption } : {}),
+      },
+    });
+  }
+
+  const chatId = formatOpenWaChatId(phone);
+  if (!chatId) {
+    console.warn('[whatsapp-send-failed]', {
+      provider: 'openwa',
+      reason: 'invalid-chat-id',
+    });
+    return {
+      ok: false,
+      provider,
+      error: 'Valid recipient chatId or phone is required.',
+    };
+  }
+
+  const body: Record<string, unknown> = {
+    chatId,
+    filename,
+    mimetype,
+    ...(caption ? { caption } : {}),
+  };
+  if (cleanBase64) {
+    body.base64 = cleanBase64;
+  } else {
+    body.url = cleanUrl;
+  }
+
+  return sendOpenWaPayload('send-document', body);
 }

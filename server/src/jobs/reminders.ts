@@ -1,5 +1,6 @@
 import { prisma } from '../prisma';
 import { sendWhatsAppText } from '../services/referral/whatsappSender';
+import { processPendingOrderConfirmationReminders } from '../services/referral/whatsappOrders';
 import {
   sendAdminExchangeOrderEmail,
   sendMediatorDailyDigestEmail,
@@ -738,6 +739,7 @@ export async function runScheduledReminders(): Promise<void> {
     processPendingAdminExchangeFollowups(),
     processMediatorTenDayReminders(),
     processMediatorDailyDigests(),
+    processPendingOrderConfirmationReminders(),
     processAbandonedCarts(),
   ]);
   if (Date.now() - lastCleanupRunAt >= CLEANUP_INTERVAL_MS) {

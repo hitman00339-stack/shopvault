@@ -26,6 +26,7 @@ import {
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
 import { parsePaginationParams } from '../utils/pagination';
+import { createAndSendOrderConfirmation } from '../services/referral/whatsappOrders';
 
 const router = Router();
 const activeOrderSubmissions = new Set<string>();
@@ -629,6 +630,8 @@ router.post(
         where: { id: productId },
         select: {
           name: true,
+          productCode: true,
+          amazonAsin: true,
           pricingMode: true,
           catalogType: true,
           dealModel: true,
@@ -931,6 +934,22 @@ router.post(
         }
       })().catch((err) => {
         console.warn('Admin order details email warning:', err);
+      });
+
+      void createAndSendOrderConfirmation({
+        orderKind: 'ORDER',
+        orderRecordId: created.id,
+        orderNumber: created.orderId || created.id.slice(-6),
+        buyerPhone: created.whatsappNumber,
+        buyerName: created.forUserName || created.reviewerProfileName,
+        productName: productMeta?.name || 'ShopVault Deal',
+        productCode: productMeta?.productCode,
+        amazonAsin: productMeta?.amazonAsin,
+        unitPrice: created.orderAmount,
+        quantity: 1,
+        totalAmount: created.orderAmount,
+      }).catch((err) => {
+        console.warn('Order WhatsApp confirmation warning:', err);
       });
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));

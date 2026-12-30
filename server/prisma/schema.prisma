@@ -55,6 +55,7 @@ model Product {
   sourcePlatform     String   @default("")
   sourceUrl          String   @default("")
   amazonAsin         String?
+  productCode        String?  @unique
   available          Int      @default(0)
   actualPrice        Float    @default(0)
   offerPrice         Float    @default(0)
@@ -848,4 +849,32 @@ model ReferralAdminAuditLog {
   @@index([entityType, entityId])
   @@index([adminUserId])
   @@map("referral_admin_audit_logs")
+}
+
+model WhatsappOrderConfirmation {
+  id             String    @id @default(cuid())
+  orderKind      String    // "ORDER" | "DIRECT_ORDER"
+  orderRecordId  String
+  orderNumber    String
+  buyerPhone     String
+  buyerName      String?
+  productName    String
+  productCode    String?
+  amazonAsin     String?
+  unitPrice      Float     @default(0)
+  quantity       Int       @default(1)
+  totalAmount    Float     @default(0)
+  status         String    @default("PENDING") // PENDING | CONFIRMED | DECLINED
+  requestSentAt  DateTime  @default(now())
+  reminderSentAt DateTime?
+  confirmedAt    DateTime?
+  invoiceSentAt  DateTime?
+  invoiceStatus  String?   // SENT_PDF | SENT_TEXT_FALLBACK | FAILED
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([orderKind, orderRecordId])
+  @@index([status, requestSentAt, reminderSentAt])
+  @@index([buyerPhone, status])
+  @@map("whatsapp_order_confirmations")
 }

@@ -25,6 +25,16 @@ import {
   generateWhatsappAiReply,
 } from './whatsappAi';
 import {
+  detectIssueOrSupportIntent,
+  extractOrderNumberFromText,
+  extractProductCodeFromText,
+  handleCriticalSupportEscalation,
+  handleIssueReportAndSellerAlert,
+  handleOrderConfirmationReply,
+  lookupOrderStatusForWhatsapp,
+  parseOrderConfirmationDecision,
+} from './whatsappOrders';
+import {
   getWhatsappSenderStatus,
   resolveOpenWaContactPhone,
   sendWhatsAppImage,
@@ -138,7 +148,7 @@ export interface NormalizedIncomingMessage {
 
 export interface ProcessIncomingResult {
   matched: boolean;
-  kind: 'join' | 'product' | 'ai' | 'ignored';
+  kind: 'join' | 'product' | 'order' | 'confirmation' | 'support' | 'ai' | 'ignored';
   reason?: string;
   participantId?: string;
   repliesSent: number;
@@ -469,7 +479,7 @@ export async function ensureParticipantWhatsappCode(participantId: string) {
 }
 
 interface ParsedProductInquiry {
-  kind: 'asin' | 'query' | 'ask-name';
+  kind: 'asin' | 'productCode' | 'query' | 'ask-name';
   value: string;
   marketplace: AmazonMarketplace;
 }
@@ -495,11 +505,21 @@ function parseProductInquiry(text: string): ParsedProductInquiry | null {
     if (urlHit) {
       return { kind: 'asin', value: urlHit.asin, marketplace: urlHit.marketplace };
     }
+    const codeHit = extractProductCodeFromText(query);
+    if (codeHit) {
+      return { kind: 'productCode', value: codeHit, marketplace: 'amazon.in' };
+    }
     const asinHit = normalizeAmazonAsin(query);
     if (asinHit) {
       return { kind: 'asin', value: asinHit, marketplace: 'amazon.in' };
     }
     return { kind: 'query', value: query, marketplace: 'amazon.in' };
+  }
+
+  // Standalone ShopVault public product code (SV-XXXXXX)
+  const standaloneCode = extractProductCodeFromText(trimmed);
+  if (standaloneCode) {
+    return { kind: 'productCode', value: standaloneCode, marketplace: 'amazon.in' };
   }
 
   // Amazon URL embedded in text
@@ -524,6 +544,9 @@ function getPublicProductUniqueRef(product: PublicProductCandidate): {
   label: string;
   value: string;
 } {
+  if (product.productCode && product.productCode.trim()) {
+    return { label: 'Product Code', value: product.productCode.trim() };
+  }
   const asin = normalizeAmazonAsin(product.amazonAsin);
   if (asin) return { label: 'ASIN', value: asin };
   return { label: 'Product ID', value: product.id };
@@ -560,6 +583,7 @@ interface PublicProductCandidate {
   description: string | null;
   sourceUrl: string;
   amazonAsin: string | null;
+  productCode: string | null;
   actualPrice: number;
   offerPrice: number;
   pricingMode: string;
@@ -655,22 +679,31 @@ export async function handleProductInquiry(params: {
   };
 
   const where =
-    parsed.kind === 'asin'
+    parsed.kind === 'productCode'
       ? {
           ...baseWhere,
           OR: [
-            { amazonAsin: { equals: parsed.value, mode: 'insensitive' as const } },
+            { productCode: { equals: parsed.value, mode: 'insensitive' as const } },
             { id: parsed.value },
           ],
         }
-      : {
-          ...baseWhere,
-          OR: [
-            { id: parsed.value },
-            { amazonAsin: { equals: parsed.value.toUpperCase(), mode: 'insensitive' as const } },
-            { name: { contains: parsed.value, mode: 'insensitive' as const } },
-          ],
-        };
+      : parsed.kind === 'asin'
+        ? {
+            ...baseWhere,
+            OR: [
+              { amazonAsin: { equals: parsed.value, mode: 'insensitive' as const } },
+              { id: parsed.value },
+            ],
+          }
+        : {
+            ...baseWhere,
+            OR: [
+              { id: parsed.value },
+              { productCode: { equals: parsed.value.toUpperCase(), mode: 'insensitive' as const } },
+              { amazonAsin: { equals: parsed.value.toUpperCase(), mode: 'insensitive' as const } },
+              { name: { contains: parsed.value, mode: 'insensitive' as const } },
+            ],
+          };
 
   const products = (await prisma.product.findMany({
     where,
@@ -683,6 +716,7 @@ export async function handleProductInquiry(params: {
       description: true,
       sourceUrl: true,
       amazonAsin: true,
+      productCode: true,
       actualPrice: true,
       offerPrice: true,
       pricingMode: true,
@@ -1038,7 +1072,87 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Feature 3: BUY / PRODUCT / raw ASIN / Amazon product link lookup
+  // Priority 2: Order confirmation reply (OK / ACCEPTED / CANCEL) when sender has a PENDING order
+  const confirmDecision = parseOrderConfirmationDecision(textBody);
+  if (confirmDecision) {
+    const confirmRes = await handleOrderConfirmationReply({
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+      decision: confirmDecision,
+    });
+    if (confirmRes.handled) {
+      markMessageProcessed(messageId);
+      return {
+        matched: true,
+        kind: 'confirmation',
+        reason: confirmRes.status?.toLowerCase(),
+        repliesSent: confirmRes.repliesSent,
+      };
+    }
+  }
+
+  // Priority 3: Issue reports (seller WA alert + admin notification) & human support escalations
+  const issueIntent = detectIssueOrSupportIntent(textBody);
+  if (issueIntent) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return { matched: false, kind: 'support', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
+    }
+    if (issueIntent.isIssue) {
+      const issueRes = await handleIssueReportAndSellerAlert({
+        senderPhone: fromPhone,
+        replyTo: replyTarget,
+        messageText: textBody,
+        issueLabel: issueIntent.label,
+        reqBaseUrl: params.reqBaseUrl,
+      });
+      return {
+        matched: true,
+        kind: 'support',
+        reason: `issue-${issueIntent.kind}${issueRes.sellerNotified ? '-seller-alerted' : '-admin-only'}`,
+        repliesSent: issueRes.buyerRepliesSent,
+      };
+    }
+    const escRes = await handleCriticalSupportEscalation({
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+      messageText: textBody,
+      reasonLabel: issueIntent.label,
+      dashboardUrl,
+    });
+    return {
+      matched: true,
+      kind: 'support',
+      reason: 'human-support-escalated',
+      repliesSent: escRes.repliesSent,
+    };
+  }
+
+  // Priority 4: Order status lookup by order number (strict last-10 phone privacy check)
+  const orderNumber = extractOrderNumberFromText(textBody);
+  if (orderNumber) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
+    }
+    const orderRes = await lookupOrderStatusForWhatsapp({
+      orderNumber,
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+    });
+    return {
+      matched: orderRes.found && orderRes.authorized,
+      kind: 'order',
+      reason: !orderRes.found
+        ? 'order-not-found'
+        : orderRes.authorized
+          ? 'order-status-sent'
+          : 'order-phone-mismatch',
+      repliesSent: orderRes.repliesSent,
+    };
+  }
+
+  // Priority 5: BUY / PRODUCT / productCode (SV-XXXXXX) / ASIN / Amazon product link lookup
   if (parseProductInquiry(textBody)) {
     markMessageProcessed(messageId);
     if (!consumePhoneReplyQuota(replyTarget)) {
@@ -1063,7 +1177,7 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Feature 4: AI conversation reply (with deterministic fallback) for general personal-chat text
+  // Priority 6: AI conversation reply (escalates safely to support if AI flags needsEscalation)
   markMessageProcessed(messageId);
   if (!shouldSendCooldownReply(replyTarget, 'ai', AI_REPLY_COOLDOWN_MS)) {
     return { matched: false, kind: 'ignored', reason: 'ai-cooldown', repliesSent: 0 };
@@ -1076,6 +1190,21 @@ export async function processIncomingWhatsappMessage(params: {
     dashboardUrl,
     browseUrl: publicAppUrl,
   });
+  if (aiRes.needsEscalation) {
+    const escRes = await handleCriticalSupportEscalation({
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+      messageText: textBody,
+      reasonLabel: 'AI Escalated Query',
+      dashboardUrl,
+    });
+    return {
+      matched: true,
+      kind: 'support',
+      reason: `ai-escalated-${aiRes.provider}`,
+      repliesSent: escRes.repliesSent,
+    };
+  }
   const sendRes = await sendWhatsAppText(replyTarget, aiRes.reply);
   return {
     matched: aiRes.ok,

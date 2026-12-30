@@ -5,6 +5,7 @@ export interface WhatsappAiReplyResult {
   reply: string;
   provider: WhatsappAiProvider;
   reason?: string;
+  needsEscalation?: boolean;
 }
 
 const AI_TIMEOUT_MS = 7000;
@@ -78,6 +79,7 @@ function buildSystemPrompt(dashboardUrl: string, browseUrl: string): string {
     '- If the user asks about a product without a clear product name or unique number (ASIN / Product ID), politely write:',
     '  "Please send the product name or unique number (ASIN / Product ID) so I can fetch the exact ShopVault product details and image."',
     '  and include the example: *BUY <product name or ASIN>*',
+    '- If the user has a complaint, urgent issue, asks for a human/agent, or you cannot safely answer, start your reply with exact token [ESCALATE] followed by a short polite holding reply.',
   ].join('\n');
 }
 
@@ -278,9 +280,11 @@ export async function generateWhatsappAiReply(params: {
       userText,
     });
     if (res.ok && res.text) {
-      const clean = sanitizeAiReply(res.text, openAiCfg.apiKey);
+      const needsEscalation = /^\[ESCALATE\]/i.test(res.text.trim());
+      const stripped = res.text.trim().replace(/^\[ESCALATE\]\s*/i, '');
+      const clean = sanitizeAiReply(stripped, openAiCfg.apiKey);
       if (clean) {
-        return { ok: true, reply: clean, provider: 'openai' };
+        return { ok: true, reply: clean, provider: 'openai', ...(needsEscalation ? { needsEscalation: true } : {}) };
       }
       console.warn('[whatsapp-ai-failed]', {
         provider: 'openai',
@@ -304,9 +308,11 @@ export async function generateWhatsappAiReply(params: {
       userText,
     });
     if (res.ok && res.text) {
-      const clean = sanitizeAiReply(res.text, geminiCfg.apiKey);
+      const needsEscalation = /^\[ESCALATE\]/i.test(res.text.trim());
+      const stripped = res.text.trim().replace(/^\[ESCALATE\]\s*/i, '');
+      const clean = sanitizeAiReply(stripped, geminiCfg.apiKey);
       if (clean) {
-        return { ok: true, reply: clean, provider: 'gemini' };
+        return { ok: true, reply: clean, provider: 'gemini', ...(needsEscalation ? { needsEscalation: true } : {}) };
       }
       console.warn('[whatsapp-ai-failed]', {
         provider: 'gemini',

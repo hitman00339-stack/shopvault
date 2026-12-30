@@ -9,6 +9,7 @@ import {
   type AuthPayload,
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
+import { generateUniqueProductCode } from '../services/referral/whatsappOrders';
 import { parsePaginationParams } from '../utils/pagination';
 import {
   MAX_STORAGE_UPLOAD_BYTES,
@@ -847,10 +848,12 @@ router.post(
       const isVisible =
         typeof body.isVisible === 'boolean' ? body.isVisible : true;
       const dealEndsAt = isFixedCatalog ? null : parseDealEndsAt(body.dealEndsAt);
+      const productCode = await generateUniqueProductCode();
 
       const created = await prisma.product.create({
         data: {
           name,
+          productCode,
           imageUrl:
             body.imageUrl?.trim() ||
             'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&q=80',
