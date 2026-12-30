@@ -2,19 +2,20 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, Gift, PackageCheck, Sparkles, Truck } from 'lucide-react';
-import { Card, EmptyState, Skeleton } from '../../../components/ui';
+import { EmptyState, Skeleton } from '../../../components/ui';
 import {
   fetchPublicCampaign,
   fetchReferralRewardStatus,
   getReferralSessionToken,
 } from '../../../lib/referralApi';
 import { interpolate, useReferralI18n } from '../i18n';
+import { buildFadeUpContainer, buildFadeUpItem } from './referralMotion';
 import { ReferralPublicShell } from './ReferralSharedChrome';
 
 function ReferralRewardsBody() {
   const navigate = useNavigate();
   const { t } = useReferralI18n();
-  const shouldReduceMotion = useReducedMotion();
+  const reduceMotion = Boolean(useReducedMotion());
   const hasToken = Boolean(getReferralSessionToken());
 
   const publicQuery = useQuery({
@@ -34,55 +35,53 @@ function ReferralRewardsBody() {
   const claims = statusQuery.data?.claims ?? [];
   const eligibleCount = statusQuery.data?.eligibleCount ?? 0;
 
-  const enterAnim = shouldReduceMotion
-    ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
-    : { initial: { opacity: 0, y: 12 }, animate: { opacity: 1, y: 0 } };
-
   return (
     <>
-      <motion.header
-        {...enterAnim}
-        transition={{ type: 'spring', stiffness: 280, damping: 24 }}
-        className="flex flex-col gap-2"
-      >
-        <span className="sv-chip rf-shimmer-badge self-start font-bold inline-flex items-center gap-1.5 px-3 py-1">
+      <header className="flex flex-col gap-2">
+        <span className="rf-chip rf-chip--accent self-start">
           <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>{t.rewards.badge}</span>
         </span>
-        <h1 className="sv-h1 rf-shimmer-text m-0">{t.rewards.title}</h1>
-        <p className="sv-label text-ink-secondary m-0 max-w-2xl leading-relaxed">
+        <h1 className="rf-title-h1">{t.rewards.title}</h1>
+        <p className="rf-body max-w-2xl">
           {hasToken
             ? interpolate(t.rewards.subtitleSignedIn, { count: eligibleCount })
             : t.rewards.subtitleSignedOut}
         </p>
-      </motion.header>
+      </header>
 
       {publicQuery.isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" aria-busy="true">
           {[0, 1, 2].map((i) => (
-            <Card key={i} className="p-4 flex flex-col gap-3">
+            <div key={i} className="rf-card flex flex-col gap-3">
               <Skeleton variant="card" />
               <Skeleton variant="heading" />
-            </Card>
+            </div>
           ))}
         </div>
       ) : rewards.length === 0 ? (
-        <div className="rf-glass-card p-6">
+        <div className="rf-card p-6">
           <EmptyState
             title={t.rewards.emptyTitle}
             description={t.rewards.emptyDesc}
-            action={{ label: t.rewards.backToCampaign, onClick: () => navigate('/referral') }}
+            action={{
+              label: t.rewards.backToCampaign,
+              onClick: () => navigate('/referral'),
+            }}
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {rewards.map((rw, idx) => (
-            <motion.div
+        <motion.div
+          variants={buildFadeUpContainer(reduceMotion)}
+          initial="hidden"
+          animate="show"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+        >
+          {rewards.map((rw) => (
+            <motion.article
               key={rw.id}
-              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: shouldReduceMotion ? 0 : idx * 0.05, type: 'spring', stiffness: 300, damping: 24 }}
-              className="rf-glass-card rf-card-glow-hover overflow-hidden flex flex-col min-w-0"
+              variants={buildFadeUpItem(reduceMotion)}
+              className="rf-card p-0 overflow-hidden flex flex-col"
             >
               {rw.imageUrl ? (
                 <img
@@ -93,49 +92,49 @@ function ReferralRewardsBody() {
                 />
               ) : (
                 <div className="w-full aspect-[4/3] bg-canvas border-b border-line flex items-center justify-center">
-                  <span className="rf-sticker rf-sticker--amber w-14 h-14">
-                    <Gift className="w-7 h-7" aria-hidden="true" />
+                  <span className="rf-icon-tile rf-icon-tile--warning">
+                    <Gift className="w-6 h-6" aria-hidden="true" />
                   </span>
                 </div>
               )}
               <div className="p-4 flex flex-col gap-2 flex-1">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <h2 className="sv-h2 text-ink m-0 min-w-0 break-words">{rw.title}</h2>
+                  <h2 className="rf-title-h2 min-w-0">{rw.title}</h2>
                   {rw.unlocked && (
-                    <span className="sv-chip rf-shimmer-badge shrink-0 font-bold">
+                    <span className="rf-chip rf-chip--accent shrink-0">
                       {t.rewards.goalMet}
                     </span>
                   )}
                 </div>
                 {rw.description && (
-                  <p className="sv-label text-ink-secondary m-0 leading-relaxed">{rw.description}</p>
+                  <p className="rf-label text-ink-secondary m-0">{rw.description}</p>
                 )}
                 <div className="flex flex-wrap items-center gap-2 mt-auto pt-2">
-                  <span className="sv-chip sv-chip--info tabular-nums font-semibold">
+                  <span className="rf-chip rf-chip--accent tabular-nums">
                     {interpolate(t.rewards.eligibleRequired, { count: rw.requiredEligible })}
                   </span>
-                  <span className="sv-chip sv-chip--neutral tabular-nums">
+                  <span className="rf-chip rf-chip--neutral tabular-nums">
                     {interpolate(t.rewards.stockLabel, { stock: rw.stock })}
                   </span>
                 </div>
               </div>
-            </motion.div>
+            </motion.article>
           ))}
-        </div>
+        </motion.div>
       )}
 
       {claims.length > 0 && (
         <section className="flex flex-col gap-3">
-          <h2 className="sv-h2 text-ink m-0">{t.rewards.claimsTitle}</h2>
+          <h2 className="rf-title-h2">{t.rewards.claimsTitle}</h2>
           <div className="flex flex-col gap-3">
             {claims.map((c) => (
-              <div key={c.id} className="rf-glass-card p-4 sm:p-5 flex flex-col gap-2.5 min-w-0">
+              <div key={c.id} className="rf-card flex flex-col gap-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="sv-body font-semibold text-ink break-words">{c.rewardTitle}</span>
-                  <span className="sv-chip rf-shimmer-badge font-bold">{c.status}</span>
+                  <span className="rf-body text-ink font-semibold">{c.rewardTitle}</span>
+                  <span className="rf-chip rf-chip--accent">{c.status}</span>
                 </div>
                 {c.delivery && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 sv-micro text-ink-secondary">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rf-micro text-ink-secondary">
                     <span className="inline-flex items-center gap-1">
                       {c.delivery.status === 'DELIVERED' ? (
                         <PackageCheck className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
@@ -145,7 +144,9 @@ function ReferralRewardsBody() {
                       {c.delivery.status}
                     </span>
                     {c.delivery.courierName && (
-                      <span>{interpolate(t.rewards.courierLabel, { name: c.delivery.courierName })}</span>
+                      <span>
+                        {interpolate(t.rewards.courierLabel, { name: c.delivery.courierName })}
+                      </span>
                     )}
                     {c.delivery.trackingNumber && (
                       <span className="tabular-nums">
@@ -171,10 +172,10 @@ function ReferralRewardsBody() {
       )}
 
       {!hasToken && (
-        <div className="pt-2">
+        <div className="pt-1">
           <Link
             to="/referral/register"
-            className="rf-glow-btn w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-6 rounded-[var(--r-md)] sv-body font-bold no-underline"
+            className="rf-btn rf-btn--primary rf-btn--lg rf-btn--block sm:w-auto"
           >
             <span>{t.rewards.participateNow}</span>
             <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />

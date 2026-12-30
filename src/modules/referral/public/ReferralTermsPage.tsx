@@ -16,70 +16,68 @@ function ReferralTermsBody() {
   return (
     <>
       <header className="flex flex-col gap-2 max-w-2xl">
-        <span className="sv-chip rf-shimmer-badge self-start font-bold px-3.5 py-1">
-          {t.terms.badge}
-        </span>
-        <h1 className="sv-h1 rf-shimmer-text m-0">{t.terms.title}</h1>
-        <p className="sv-label text-ink-secondary m-0 leading-relaxed">{t.terms.subtitle}</p>
+        <span className="rf-chip rf-chip--accent self-start">{t.terms.badge}</span>
+        <h1 className="rf-title-h1">{t.terms.title}</h1>
+        <p className="rf-body">{t.terms.subtitle}</p>
       </header>
 
       {isLoading ? (
-        <div className="rf-glass-card p-6 flex flex-col gap-3">
+        <div className="rf-card flex flex-col gap-3" aria-busy="true">
           <Skeleton variant="text" />
           <Skeleton variant="text" />
           <Skeleton variant="text" />
         </div>
       ) : (
-        <div className="flex flex-col gap-4 sm:gap-5">
-          <div className="rf-glass-card rf-card-glow-hover p-5 sm:p-6 flex flex-col gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="rf-sticker w-10 h-10">
+        <div className="flex flex-col gap-4">
+          <section className="rf-card flex flex-col gap-2.5">
+            <div className="flex items-center gap-3">
+              <span className="rf-icon-tile">
                 <Smartphone className="w-5 h-5" aria-hidden="true" />
               </span>
-              <h2 className="sv-h2 text-ink m-0">{t.terms.smsTitle}</h2>
+              <h2 className="rf-title-h2">{t.terms.smsTitle}</h2>
             </div>
-            <p className="sv-body text-ink-secondary m-0 leading-relaxed">{t.terms.smsBody}</p>
-          </div>
+            <p className="rf-body">{t.terms.smsBody}</p>
+          </section>
 
-          <div className="rf-glass-card rf-card-glow-hover p-5 sm:p-6 flex flex-col gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="rf-sticker rf-sticker--amber w-10 h-10">
+          <section className="rf-card flex flex-col gap-2.5">
+            <div className="flex items-center gap-3">
+              <span className="rf-icon-tile rf-icon-tile--warning">
                 <MessageCircle className="w-5 h-5" aria-hidden="true" />
               </span>
-              <h2 className="sv-h2 text-ink m-0">{t.terms.waTitle}</h2>
+              <h2 className="rf-title-h2">{t.terms.waTitle}</h2>
             </div>
-            <p className="sv-body text-ink-secondary m-0 leading-relaxed">{t.terms.waBody}</p>
-          </div>
+            <p className="rf-body">{t.terms.waBody}</p>
+          </section>
 
-          <div className="rf-glass-card p-5 sm:p-6 flex flex-col gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="rf-sticker w-10 h-10">
+          <section className="rf-card flex flex-col gap-2.5">
+            <div className="flex items-center gap-3">
+              <span className="rf-icon-tile">
                 <ShieldCheck className="w-5 h-5" aria-hidden="true" />
               </span>
-              <h2 className="sv-h2 text-ink m-0">{t.terms.rulesTitle}</h2>
+              <h2 className="rf-title-h2">{t.terms.rulesTitle}</h2>
             </div>
-            <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
+            <p className="rf-body whitespace-pre-line">
               {campaign?.rulesText || t.terms.rulesFallback}
             </p>
-          </div>
+          </section>
 
-          <div className="rf-glass-card p-5 sm:p-6 flex flex-col gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="rf-sticker w-10 h-10">
+          <section className="rf-card flex flex-col gap-2.5">
+            <div className="flex items-center gap-3">
+              <span className="rf-icon-tile">
                 <Lock className="w-5 h-5" aria-hidden="true" />
               </span>
-              <h2 className="sv-h2 text-ink m-0">{t.terms.privacyTitle}</h2>
+              <h2 className="rf-title-h2">{t.terms.privacyTitle}</h2>
             </div>
-            <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
+            <p className="rf-body whitespace-pre-line">
               {campaign?.privacyText || t.terms.privacyFallback}
             </p>
-          </div>
+          </section>
 
           {campaign?.supportContact && (
-            <div className="rf-glass-card p-5 sm:p-6 flex flex-col gap-1">
-              <h2 className="sv-h2 text-ink m-0">{t.terms.supportTitle}</h2>
-              <p className="sv-body text-ink-secondary m-0 break-words">{campaign.supportContact}</p>
-            </div>
+            <section className="rf-card flex flex-col gap-1">
+              <h2 className="rf-title-h2">{t.terms.supportTitle}</h2>
+              <p className="rf-body break-words">{campaign.supportContact}</p>
+            </section>
           )}
         </div>
       )}

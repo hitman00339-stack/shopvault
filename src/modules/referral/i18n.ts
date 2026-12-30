@@ -32,6 +32,11 @@ export interface ReferralDictionary {
     emptyTitle: string;
     emptyDesc: string;
     goDashboard: string;
+    trustChipNoOtp: string;
+    heroTitle: string;
+    heroSubtitleOneLine: string;
+    newMemberBtn: string;
+    returningBtn: string;
     targetBadge: string;
     participateCta: string;
     openChannel: string;
@@ -113,6 +118,20 @@ export interface ReferralDictionary {
     greeting: string;
     phoneLabel: string;
     signOut: string;
+    verifiedChip: string;
+    pendingWaChip: string;
+    eligibleLabel: string;
+    instantVerifyCaption: string;
+    verifyTwoStepsTitle: string;
+    stepALabel: string;
+    joinChannelCta: string;
+    stepBLabel: string;
+    sendOnWhatsapp: string;
+    sameNumberHelper: string;
+    sentOnWhatsappToast: string;
+    rewardLockedLine: string;
+    rewardUnlockedTitle: string;
+    rewardUnlockedDesc: string;
     eligibleHeading: string;
     moreToGo: string;
     targetReached: string;
@@ -228,10 +247,10 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       termsPrivacy: 'Terms & Privacy',
       shopvaultHome: 'ShopVault Home',
       stepsAriaLabel: 'Referral journey steps',
-      step1: 'Register',
-      step2: 'Join Channel',
-      step3: 'Send JOIN Code',
-      step4: 'Earn Reward',
+      step1: 'Enter name & number',
+      step2: 'Join channel + send JOIN code',
+      step3: 'Share your link',
+      step4: 'Win reward',
     },
     landing: {
       loadErrorTitle: 'Could not load referral campaign',
@@ -240,6 +259,11 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       emptyTitle: 'No active referral campaign right now',
       emptyDesc: 'Check back soon once the administrator launches the next WhatsApp referral campaign.',
       goDashboard: 'Go to Dashboard',
+      trustChipNoOtp: 'No OTP needed • Verify on WhatsApp',
+      heroTitle: 'Join Referral Campaign',
+      heroSubtitleOneLine: 'Invite {count} friends on WhatsApp — instant verification — win rewards',
+      newMemberBtn: 'New Member — Start Now',
+      returningBtn: 'Returning Sign In',
       targetBadge: 'TARGET: {count} ELIGIBLE REFERRALS',
       participateCta: 'Participate Now',
       openChannel: 'Open WhatsApp Channel',
@@ -321,6 +345,20 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       greeting: 'Hi, {name}',
       phoneLabel: 'Phone ••••••{last4}',
       signOut: 'Sign out',
+      verifiedChip: 'Verified',
+      pendingWaChip: 'Pending WhatsApp verification',
+      eligibleLabel: 'Eligible Referrals',
+      instantVerifyCaption: 'Every verified friend counts instantly',
+      verifyTwoStepsTitle: 'Verify on WhatsApp (2 steps)',
+      stepALabel: 'Step A',
+      joinChannelCta: 'Join WhatsApp Channel',
+      stepBLabel: 'Step B — Your JOIN Code',
+      sendOnWhatsapp: 'Send on WhatsApp',
+      sameNumberHelper: 'Send this exact code from the SAME WhatsApp number you registered with.',
+      sentOnWhatsappToast: 'Code copied — send it on WhatsApp!',
+      rewardLockedLine: '{count} more verified referrals to unlock your reward',
+      rewardUnlockedTitle: 'Reward Unlocked!',
+      rewardUnlockedDesc: 'Congratulations — you reached your referral goal. Check delivery updates in Rewards.',
       eligibleHeading: '{eligible} / {target} Eligible Referrals',
       moreToGo: '{count} more to go',
       targetReached: 'Target reached',
@@ -394,7 +432,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
     terms: {
       badge: 'Transparent Rules',
       title: 'Campaign Rules & Privacy Notice',
-      subtitle: 'Clear SMS-only verification, honest WhatsApp Channel limits, and privacy-conscious data handling.',
+      subtitle: 'No OTP needed to register on WhatsApp, SMS OTP for Returning Sign In, and honest Channel limits.',
       smsTitle: 'Instant Registration & Returning Sign-In',
       smsBody: 'New member registration requires only your full name and WhatsApp number — no OTP needed. Returning Sign In uses SMS OTP to keep existing accounts protected on new devices. Each normalized WhatsApp number may register only once per campaign.',
       waTitle: 'WhatsApp Verification Honesty Disclosure',
@@ -437,9 +475,9 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       termsPrivacy: 'नियम और गोपनीयता',
       shopvaultHome: 'ShopVault होम',
       stepsAriaLabel: 'रेफ़रल प्रक्रिया के चरण',
-      step1: 'रजिस्टर करें',
-      step2: 'चैनल से जुड़ें',
-      step3: 'JOIN कोड भेजें',
+      step1: 'नाम और नंबर दर्ज करें',
+      step2: 'चैनल जुड़ें + JOIN कोड भेजें',
+      step3: 'अपना लिंक साझा करें',
       step4: 'इनाम जीतें',
     },
     landing: {
@@ -449,6 +487,11 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       emptyTitle: 'अभी कोई सक्रिय रेफ़रल अभियान नहीं है',
       emptyDesc: 'जैसे ही एडमिन अगला WhatsApp रेफ़रल अभियान शुरू करेंगे, वह यहाँ दिखाई देगा।',
       goDashboard: 'डैशबोर्ड पर जाएँ',
+      trustChipNoOtp: 'OTP की ज़रूरत नहीं • WhatsApp पर सत्यापन',
+      heroTitle: 'रेफ़रल अभियान से जुड़ें',
+      heroSubtitleOneLine: 'WhatsApp पर {count} दोस्तों को जोड़ें — तुरंत सत्यापन — इनाम जीतें',
+      newMemberBtn: 'नए सदस्य — अभी शुरू करें',
+      returningBtn: 'पुराने सदस्य लॉगिन',
       targetBadge: 'लक्ष्य: {count} योग्य रेफ़रल',
       participateCta: 'अभी भाग लें',
       openChannel: 'WhatsApp चैनल खोलें',
@@ -529,7 +572,21 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       badge: 'प्रतिभागी डैशबोर्ड',
       greeting: 'नमस्ते, {name}',
       phoneLabel: 'मोबाइल ••••••{last4}',
-      signOut: 'लॉगआउट करें',
+      signOut: 'लॉगआउट',
+      verifiedChip: 'सत्यापित',
+      pendingWaChip: 'WhatsApp सत्यापन लंबित',
+      eligibleLabel: 'योग्य रेफ़रल',
+      instantVerifyCaption: 'हर सत्यापित दोस्त तुरंत गिना जाता है',
+      verifyTwoStepsTitle: 'WhatsApp सत्यापन (2 चरण)',
+      stepALabel: 'चरण A',
+      joinChannelCta: 'WhatsApp चैनल से जुड़ें',
+      stepBLabel: 'चरण B — आपका JOIN कोड',
+      sendOnWhatsapp: 'WhatsApp पर भेजें',
+      sameNumberHelper: 'इसी पंजीकृत WhatsApp नंबर से यह पूरा कोड भेजें।',
+      sentOnWhatsappToast: 'कोड कॉपी हुआ — WhatsApp पर भेजें!',
+      rewardLockedLine: 'इनाम अनलॉक करने के लिए {count} और सत्यापित रेफ़रल चाहिए',
+      rewardUnlockedTitle: 'इनाम अनलॉक हुआ!',
+      rewardUnlockedDesc: 'बधाई हो — आपने लक्ष्य पूरा कर लिया है। डिलीवरी जानकारी इनाम पेज पर देखें।',
       eligibleHeading: '{eligible} / {target} योग्य रेफ़रल',
       moreToGo: '{count} और शेष',
       targetReached: 'लक्ष्य पूरा हुआ',
@@ -603,7 +660,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
     terms: {
       badge: 'पारदर्शी नियम',
       title: 'अभियान के नियम और गोपनीयता सूचना',
-      subtitle: 'स्पष्ट SMS-आधारित सत्यापन, WhatsApp चैनल सीमाओं की ईमानदार जानकारी और सुरक्षित डेटा प्रबंधन।',
+      subtitle: 'नए रजिस्ट्रेशन के लिए OTP की ज़रूरत नहीं, पुराने सदस्य लॉगिन के लिए SMS OTP, और चैनल की ईमानदार जानकारी।',
       smsTitle: 'आसान रजिस्ट्रेशन और सुरक्षित लॉगिन',
       smsBody: 'नए सदस्य रजिस्ट्रेशन के लिए केवल पूरा नाम और WhatsApp नंबर चाहिए (OTP की ज़रूरत नहीं)। नए डिवाइस पर पुराने खाते में लॉगिन के लिए SMS OTP का उपयोग होता है। प्रति अभियान एक WhatsApp नंबर केवल एक बार पंजीकृत हो सकता है।',
       waTitle: 'WhatsApp सत्यापन की ईमानदार जानकारी',
