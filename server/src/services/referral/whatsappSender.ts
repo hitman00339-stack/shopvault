@@ -641,16 +641,33 @@ export async function sendWhatsAppImageOrText(
   phone: string,
   imageUrl: string | null | undefined,
   caption: string,
-): Promise<WhatsAppSendResult & { fallbackToText?: boolean }> {
+): Promise<
+  WhatsAppSendResult & {
+    fallbackToText?: boolean;
+    deliveryMode?: 'image' | 'text_fallback' | 'text';
+  }
+> {
   const cleanUrl = String(imageUrl ?? '').trim();
-  if (/^https?:\/\//i.test(cleanUrl)) {
+  if (/^https:\/\//i.test(cleanUrl)) {
     const imgRes = await sendWhatsAppImage(phone, cleanUrl, caption);
-    if (imgRes.ok || imgRes.timelocked) {
-      return imgRes;
+    if (imgRes.ok) {
+      return { ...imgRes, deliveryMode: 'image', fallbackToText: false };
+    }
+    if (imgRes.timelocked) {
+      return { ...imgRes, deliveryMode: 'text_fallback', fallbackToText: true };
     }
   }
-  const textRes = await sendWhatsAppText(phone, caption);
-  return { ...textRes, fallbackToText: Boolean(cleanUrl) };
+  const hasImageLink = Boolean(cleanUrl && /^https?:\/\//i.test(cleanUrl));
+  const fallbackCaption =
+    hasImageLink && !caption.includes(cleanUrl)
+      ? `${caption}\n\n🖼️ Image: ${cleanUrl}`
+      : caption;
+  const textRes = await sendWhatsAppText(phone, fallbackCaption);
+  return {
+    ...textRes,
+    fallbackToText: hasImageLink,
+    deliveryMode: hasImageLink ? 'text_fallback' : 'text',
+  };
 }
 
 /**

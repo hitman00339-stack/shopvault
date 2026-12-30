@@ -53,7 +53,8 @@ export interface BroadcastPublicProduct {
 export interface BroadcastPreviewItem {
   productId: string;
   name: string;
-  imageUrl: string;
+  imageUrl: string | null;
+  imageMissing: boolean;
   category: string;
   sourcePlatform: string;
   pricingMode: string;
@@ -163,21 +164,42 @@ export function buildBroadcastOrderLink(
   return `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
 }
 
-function resolveBroadcastImageUrl(
+export function resolveBroadcastImageUrl(
   product: Pick<BroadcastPublicProduct, 'id' | 'imageUrl' | 'updatedAt'>,
   reqBaseUrl?: string,
-): string {
+): { imageUrl: string | null; imageMissing: boolean } {
   const raw = typeof product.imageUrl === 'string' ? product.imageUrl.trim() : '';
-  if (!raw || raw.toLowerCase().startsWith('data:')) return '';
   const resolved = resolveProductImageUrl(product.id, raw, product.updatedAt);
-  if (!resolved || resolved.toLowerCase().startsWith('data:')) return '';
-  const cleanBase = reqBaseUrl ? reqBaseUrl.replace(/\/+$/, '') : '';
-  const abs = /^https?:\/\//i.test(resolved)
-    ? resolved
-    : resolved.startsWith('/') && cleanBase
-      ? `${cleanBase}${resolved}`
-      : resolveAbsoluteAssetUrl(resolved);
-  return /^https?:\/\//i.test(abs) ? abs : '';
+  if (!resolved || resolved.toLowerCase().startsWith('data:')) {
+    return { imageUrl: null, imageMissing: true };
+  }
+  if (/^https:\/\//i.test(resolved)) {
+    return { imageUrl: resolved, imageMissing: false };
+  }
+  if (resolved.startsWith('/')) {
+    const publicAppUrl = getPublicAppUrl().replace(/\/+$/, '');
+    const cleanReqBase = reqBaseUrl ? reqBaseUrl.replace(/\/+$/, '') : '';
+    const isApiAsset =
+      resolved.startsWith('/api/') || resolved.startsWith('/uploads/');
+    const absFromEnv = resolveAbsoluteAssetUrl(resolved);
+    const candidate = isApiAsset
+      ? /^https:\/\//i.test(absFromEnv)
+        ? absFromEnv
+        : /^https:\/\//i.test(cleanReqBase)
+          ? `${cleanReqBase}${resolved}`
+          : /^https:\/\//i.test(publicAppUrl)
+            ? `${publicAppUrl}${resolved}`
+            : ''
+      : /^https:\/\//i.test(publicAppUrl)
+        ? `${publicAppUrl}${resolved}`
+        : /^https:\/\//i.test(absFromEnv)
+          ? absFromEnv
+          : '';
+    if (candidate && /^https:\/\//i.test(candidate)) {
+      return { imageUrl: candidate, imageMissing: false };
+    }
+  }
+  return { imageUrl: null, imageMissing: true };
 }
 
 function formatMoney(n: number): string {
@@ -274,10 +296,12 @@ function toPreviewItem(
   const productCode = resolveBroadcastProductCode(product);
   const publicUrl = `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
   const orderLink = buildBroadcastOrderLink(product, publicAppUrl);
+  const { imageUrl, imageMissing } = resolveBroadcastImageUrl(product, reqBaseUrl);
   return {
     productId: product.id,
     name: product.name,
-    imageUrl: resolveBroadcastImageUrl(product, reqBaseUrl),
+    imageUrl,
+    imageMissing,
     category: product.category,
     sourcePlatform: product.sourcePlatform,
     pricingMode: product.pricingMode,
@@ -469,10 +493,19 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
     const preview = product
       ? toPreviewItem(product, publicAppUrl, broadcast.messageTemplate, reqBaseUrl)
       : null;
+    const deliveryMode =
+      item.status === 'SENT'
+        ? item.error && item.error.startsWith('TEXT_FALLBACK:')
+          ? 'text_fallback'
+          : preview?.imageUrl
+            ? 'image'
+            : 'text'
+        : null;
     return {
       id: item.id,
       productId: item.productId,
       status: item.status,
+      deliveryMode,
       error: item.error,
       sentAt: item.sentAt?.toISOString() ?? null,
       preview,
@@ -505,6 +538,7 @@ async function runProviderBroadcastBatch(params: {
 
   for (const item of params.items) {
     let itemSent = 0;
+    let itemSentFallback = 0;
     let itemFailed = 0;
     let itemSkipped = 0;
     let lastError: string | null = null;
@@ -523,12 +557,15 @@ async function runProviderBroadcastBatch(params: {
 
       const sendRes = await sendWhatsAppImageOrText(
         sub.phone,
-        item.preview.imageUrl || null,
+        item.preview.imageUrl,
         item.preview.caption,
       );
       if (sendRes.ok) {
         rememberDeliveryKey(deliveryKey);
         itemSent += 1;
+        if (sendRes.deliveryMode === 'text_fallback' || sendRes.fallbackToText) {
+          itemSentFallback += 1;
+        }
       } else {
         itemFailed += 1;
         lastError = (sendRes.error || 'send_failed').slice(0, 180);
@@ -558,7 +595,12 @@ async function runProviderBroadcastBatch(params: {
       where: { id: item.id },
       data: {
         status: itemStatus,
-        error: itemStatus === 'SENT' ? null : lastError,
+        error:
+          itemStatus === 'SENT'
+            ? itemSentFallback > 0
+              ? `TEXT_FALLBACK: Sent text with image link (${itemSentFallback}/${itemSent})`
+              : null
+            : lastError,
         sentAt: itemStatus === 'SENT' ? new Date() : null,
       },
     });

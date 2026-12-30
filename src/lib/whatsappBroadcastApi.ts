@@ -5,7 +5,8 @@ export type BroadcastMode = 'COPY_READY' | 'PROVIDER_BROADCAST';
 export interface BroadcastPreviewItem {
   productId: string;
   name: string;
-  imageUrl: string;
+  imageUrl: string | null;
+  imageMissing?: boolean;
   category: string;
   sourcePlatform: string;
   pricingMode: string;
@@ -49,6 +50,7 @@ export interface BroadcastDetailItem {
   id: string;
   productId: string;
   status: string;
+  deliveryMode?: 'image' | 'text_fallback' | 'text' | null;
   error: string | null;
   sentAt: string | null;
   preview: BroadcastPreviewItem | null;

@@ -3,13 +3,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckSquare,
   Copy,
-  ExternalLink,
+  Download,
   History,
+  Image as ImageIcon,
   Info,
   Megaphone,
   MessageCircle,
   Search,
   Send,
+  Share2,
   Square,
   Trash2,
   UserPlus,
@@ -73,9 +75,282 @@ function formatPriceLabel(item: BroadcastPreviewItem): string {
   return net > 0 ? `₹${net}` : mrp > 0 ? `₹${mrp}` : 'Check link';
 }
 
-function ProductThumb({ src, alt }: { src: string; alt: string }) {
+function resolveSafeImageUrl(raw: string | null | undefined): string | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  if (/^http:\/\//i.test(trimmed)) return null;
+  if (trimmed.startsWith('/') && typeof window !== 'undefined' && window.location.origin) {
+    return `${window.location.origin}${trimmed}`;
+  }
+  return null;
+}
+
+function safeFileSlug(raw: string): string {
+  return (
+    String(raw ?? 'shopvault-product')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'shopvault-product'
+  );
+}
+
+function extensionForMime(mime: string): string {
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  return 'jpg';
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function drawRoundedCanvasRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const words = String(text ?? '').trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+  for (let i = 0; i < words.length; i++) {
+    const candidate = current ? `${current} ${words[i]}` : words[i];
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else if (lines.length === maxLines - 1) {
+      let clipped = [current, ...words.slice(i)].filter(Boolean).join(' ');
+      while (clipped.length > 1 && ctx.measureText(`${clipped}...`).width > maxWidth) {
+        clipped = clipped.slice(0, -1).trimEnd();
+      }
+      lines.push(`${clipped}...`);
+      return lines;
+    } else {
+      if (current) lines.push(current);
+      current = words[i];
+    }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, maxLines);
+}
+
+function readTokenColor(name: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  const val = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || fallback;
+}
+
+async function loadImageForCanvas(url: string | null): Promise<HTMLImageElement | null> {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { mode: 'cors' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image decode failed'));
+        el.src = objUrl;
+      });
+      return img;
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function generateBroadcastPostCardBlob(
+  item: BroadcastPreviewItem,
+): Promise<Blob> {
+  const width = 1080;
+  const height = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas not supported in this browser.');
+
+  const accent = readTokenColor('--accent', 'rgb(26, 127, 75)');
+  const accentSoft = readTokenColor('--accent-soft', 'rgb(232, 243, 236)');
+  const canvasBg = readTokenColor('--canvas', 'rgb(245, 245, 247)');
+  const surface = readTokenColor('--surface', 'rgb(255, 255, 255)');
+  const ink = readTokenColor('--ink', 'rgb(29, 29, 31)');
+  const inkSecondary = readTokenColor('--ink-secondary', 'rgb(110, 110, 115)');
+  const line = readTokenColor('--line', 'rgba(0, 0, 0, 0.08)');
+
+  // Background
+  ctx.fillStyle = canvasBg;
+  ctx.fillRect(0, 0, width, height);
+
+  // Header emerald band
+  ctx.fillStyle = accent;
+  ctx.fillRect(0, 0, width, 120);
+  ctx.fillStyle = 'rgb(255, 255, 255)';
+  ctx.font = '700 44px Inter, system-ui, sans-serif';
+  ctx.fillText('SHOPVAULT', 64, 74);
+  const categoryLabel = (item.category || 'DEAL').toUpperCase().slice(0, 22);
+  ctx.font = '600 22px Inter, system-ui, sans-serif';
+  const catW = ctx.measureText(categoryLabel).width + 44;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+  drawRoundedCanvasRect(ctx, width - 64 - catW, 38, catW, 46, 23);
+  ctx.fill();
+  ctx.fillStyle = 'rgb(255, 255, 255)';
+  ctx.fillText(categoryLabel, width - 64 - catW + 22, 69);
+
+  // Main surface card
+  ctx.fillStyle = surface;
+  drawRoundedCanvasRect(ctx, 48, 152, width - 96, 1080, 28);
+  ctx.fill();
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Thumbnail frame
+  const thumbX = 88;
+  const thumbY = 192;
+  const thumbW = width - 176;
+  const thumbH = 560;
+  ctx.fillStyle = canvasBg;
+  drawRoundedCanvasRect(ctx, thumbX, thumbY, thumbW, thumbH, 20);
+  ctx.fill();
+
+  const img = await loadImageForCanvas(resolveSafeImageUrl(item.imageUrl));
+  if (img) {
+    ctx.save();
+    drawRoundedCanvasRect(ctx, thumbX, thumbY, thumbW, thumbH, 20);
+    ctx.clip();
+    const scale = Math.min(thumbW / img.width, thumbH / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    ctx.drawImage(
+      img,
+      thumbX + (thumbW - drawW) / 2,
+      thumbY + (thumbH - drawH) / 2,
+      drawW,
+      drawH,
+    );
+    ctx.restore();
+  } else {
+    ctx.fillStyle = accentSoft;
+    drawRoundedCanvasRect(ctx, thumbX, thumbY, thumbW, thumbH, 20);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.font = '700 120px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SV', width / 2, thumbY + thumbH / 2 + 40);
+    ctx.textAlign = 'left';
+  }
+
+  // Product title
+  ctx.fillStyle = ink;
+  ctx.font = '600 40px Inter, system-ui, sans-serif';
+  const titleLines = wrapCanvasText(ctx, item.name, width - 176, 2);
+  titleLines.forEach((ln, idx) => {
+    ctx.fillText(ln, 88, 822 + idx * 52);
+  });
+
+  // Price row
+  const priceY = 960;
+  ctx.fillStyle = accent;
+  ctx.font = '700 56px Inter, system-ui, sans-serif';
+  const priceText = formatPriceLabel(item);
+  ctx.fillText(priceText, 88, priceY);
+  const priceW = ctx.measureText(priceText).width;
+  if (item.actualPrice > 0 && item.pricingMode.toUpperCase() !== 'REQUEST') {
+    const mrpText = `MRP ₹${item.actualPrice}`;
+    ctx.fillStyle = inkSecondary;
+    ctx.font = '500 30px Inter, system-ui, sans-serif';
+    const mrpX = 88 + priceW + 24;
+    ctx.fillText(mrpText, mrpX, priceY - 4);
+    const mrpW = ctx.measureText(mrpText).width;
+    ctx.strokeStyle = inkSecondary;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(mrpX, priceY - 14);
+    ctx.lineTo(mrpX + mrpW, priceY - 14);
+    ctx.stroke();
+  }
+
+  // Code pill
+  const codeText = `CODE: ${item.productCode}`;
+  ctx.font = '600 28px Inter, system-ui, sans-serif';
+  const codeW = ctx.measureText(codeText).width + 48;
+  ctx.fillStyle = accentSoft;
+  drawRoundedCanvasRect(ctx, 88, 1004, codeW, 56, 28);
+  ctx.fill();
+  ctx.fillStyle = accent;
+  ctx.fillText(codeText, 112, 1042);
+
+  // Order URL line
+  ctx.fillStyle = inkSecondary;
+  ctx.font = '500 24px Inter, system-ui, sans-serif';
+  const linkLines = wrapCanvasText(ctx, item.orderLink || item.publicUrl, width - 176, 1);
+  ctx.fillText(linkLines[0] ?? '', 88, 1114);
+
+  // Subtle stock caption
+  const stockLabel =
+    Number.isFinite(item.available) && item.available > 0
+      ? `In stock: ${item.available} unit(s)`
+      : 'Check link for live availability';
+  ctx.fillStyle = inkSecondary;
+  ctx.font = '500 24px Inter, system-ui, sans-serif';
+  ctx.fillText(stockLabel, 88, 1164);
+
+  // Bottom emerald footer bar
+  ctx.fillStyle = accent;
+  ctx.fillRect(0, height - 88, width, 88);
+  ctx.fillStyle = 'rgb(255, 255, 255)';
+  ctx.font = '600 28px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`Reply BUY ${item.productCode} on WhatsApp for details`, width / 2, height - 34);
+  ctx.textAlign = 'left';
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('Failed to render PNG post card.'))),
+      'image/png',
+      0.92,
+    );
+  });
+}
+
+function ProductThumb({ src, alt }: { src: string | null | undefined; alt: string }) {
   const [failed, setFailed] = useState(false);
-  if (!src || failed) {
+  const safeSrc = resolveSafeImageUrl(src);
+  if (!safeSrc || failed) {
     return (
       <div className="w-14 h-14 rounded-[var(--r-sm)] border border-line bg-canvas flex items-center justify-center shrink-0">
         <Megaphone className="w-5 h-5 text-ink-tertiary" aria-hidden="true" />
@@ -84,7 +359,7 @@ function ProductThumb({ src, alt }: { src: string; alt: string }) {
   }
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading="lazy"
       decoding="async"
@@ -92,6 +367,24 @@ function ProductThumb({ src, alt }: { src: string; alt: string }) {
       className="w-14 h-14 rounded-[var(--r-sm)] object-cover border border-line bg-canvas shrink-0"
     />
   );
+}
+
+function itemDeliveryChip(item: {
+  status: string;
+  deliveryMode?: 'image' | 'text_fallback' | 'text' | null;
+  error?: string | null;
+}): { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' } {
+  const upper = item.status.toUpperCase();
+  if (upper === 'SENT') {
+    if (item.deliveryMode === 'text_fallback' || item.error?.startsWith('TEXT_FALLBACK:')) {
+      return { label: 'Sent (text fallback)', tone: 'warning' };
+    }
+    if (item.deliveryMode === 'image') {
+      return { label: 'Sent with image', tone: 'success' };
+    }
+    return { label: 'Sent (text)', tone: 'info' };
+  }
+  return { label: item.status, tone: statusChipTone(item.status) };
 }
 
 export function WhatsappBroadcastPage() {
@@ -110,6 +403,7 @@ export function WhatsappBroadcastPage() {
 
   // UI state
   const [busy, setBusy] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
   const [detailBroadcast, setDetailBroadcast] = useState<BroadcastRecord | null>(null);
   const [newSubPhone, setNewSubPhone] = useState('');
@@ -201,6 +495,135 @@ export function WhatsappBroadcastPage() {
     if (selectedItems.length === 0) return;
     const joined = selectedItems.map((p) => p.caption).join('\n\n──────────\n\n');
     await copyText(joined, `${selectedItems.length} captions`);
+  };
+
+  const fetchThumbnailBlob = async (
+    rawUrl: string | null | undefined,
+  ): Promise<{ blob: Blob; filename: string } | null> => {
+    const safeUrl = resolveSafeImageUrl(rawUrl);
+    if (!safeUrl) return null;
+    try {
+      const res = await fetch(safeUrl, { mode: 'cors' });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size === 0) return null;
+      const mime = blob.type || 'image/jpeg';
+      return { blob, filename: `shopvault.${extensionForMime(mime)}` };
+    } catch {
+      return null;
+    }
+  };
+
+  const handleDownloadThumbnail = async (item: BroadcastPreviewItem) => {
+    const safeUrl = resolveSafeImageUrl(item.imageUrl);
+    if (!safeUrl) {
+      showToast('No public HTTPS thumbnail available for this product.', 'danger');
+      return;
+    }
+    setActionBusyId(`dl:${item.productId}`);
+    try {
+      const fetched = await fetchThumbnailBlob(safeUrl);
+      if (fetched) {
+        triggerBlobDownload(
+          fetched.blob,
+          `${safeFileSlug(item.productCode || item.name)}.${extensionForMime(fetched.blob.type || 'image/jpeg')}`,
+        );
+        showToast('Thumbnail downloaded.');
+      } else {
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        showToast('Opened thumbnail in a new tab.');
+      }
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleShareImageAndCaption = async (item: BroadcastPreviewItem) => {
+    setActionBusyId(`share:${item.productId}`);
+    try {
+      const safeUrl = resolveSafeImageUrl(item.imageUrl);
+      if (safeUrl) {
+        const fetched = await fetchThumbnailBlob(safeUrl);
+        if (fetched) {
+          const fileName = `${safeFileSlug(item.productCode || item.name)}.${extensionForMime(fetched.blob.type || 'image/jpeg')}`;
+          const file = new File([fetched.blob], fileName, {
+            type: fetched.blob.type || 'image/jpeg',
+          });
+          const canShareFiles =
+            typeof navigator.canShare === 'function' &&
+            navigator.canShare({ files: [file] });
+          if (canShareFiles && typeof navigator.share === 'function') {
+            try {
+              await navigator.share({
+                files: [file],
+                text: item.caption,
+                title: item.name,
+              });
+              showToast('Shared image + caption.');
+              return;
+            } catch (shareErr) {
+              if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+                return;
+              }
+            }
+          }
+          triggerBlobDownload(fetched.blob, fileName);
+          await navigator.clipboard.writeText(item.caption).catch(() => {});
+          showToast(
+            'Image downloaded & caption copied — paste both in WhatsApp Channel.',
+          );
+          return;
+        }
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      }
+      await navigator.clipboard.writeText(item.caption).catch(() => {});
+      showToast(
+        safeUrl
+          ? 'Image opened & caption copied — paste both in WhatsApp Channel.'
+          : 'Caption copied (no public HTTPS thumbnail available).',
+      );
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleGeneratePostCard = async (item: BroadcastPreviewItem) => {
+    setActionBusyId(`card:${item.productId}`);
+    try {
+      const pngBlob = await generateBroadcastPostCardBlob(item);
+      const filename = `${safeFileSlug(item.productCode || item.name)}-postcard.png`;
+      const cardFile = new File([pngBlob], filename, { type: 'image/png' });
+      const canShareFiles =
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [cardFile] });
+      if (canShareFiles && typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            files: [cardFile],
+            text: item.caption,
+            title: item.name,
+          });
+          showToast('Post card ready in share sheet.');
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+      triggerBlobDownload(pngBlob, filename);
+      await navigator.clipboard.writeText(item.caption).catch(() => {});
+      showToast(
+        'Post card downloaded & caption copied — paste both in WhatsApp Channel.',
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not generate post card.',
+        'danger',
+      );
+    } finally {
+      setActionBusyId(null);
+    }
   };
 
   const handleSaveCopyReady = async () => {
@@ -627,12 +1050,17 @@ export function WhatsappBroadcastPage() {
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <ProductThumb src={item.imageUrl} alt={item.name} />
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <div className="sv-label font-semibold text-ink truncate">
                                 {item.name}
                               </div>
-                              <div className="sv-micro text-ink-secondary">
-                                Code: {item.productCode}
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <span className="sv-micro text-ink-secondary">
+                                  Code: {item.productCode}
+                                </span>
+                                {(item.imageMissing || !resolveSafeImageUrl(item.imageUrl)) && (
+                                  <Chip tone="warning">No HTTPS image (text fallback)</Chip>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -642,11 +1070,46 @@ export function WhatsappBroadcastPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
                               type="button"
+                              variant="primary"
+                              size="sm"
+                              loading={actionBusyId === `share:${item.productId}`}
+                              leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleShareImageAndCaption(item)}
+                              className="min-h-11"
+                            >
+                              Share Image + Caption
+                            </Button>
+                            <Button
+                              type="button"
                               variant="secondary"
+                              size="sm"
+                              loading={actionBusyId === `card:${item.productId}`}
+                              leftIcon={<ImageIcon className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleGeneratePostCard(item)}
+                              className="min-h-11"
+                            >
+                              Generate Post Card
+                            </Button>
+                            {resolveSafeImageUrl(item.imageUrl) && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                loading={actionBusyId === `dl:${item.productId}`}
+                                leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => void handleDownloadThumbnail(item)}
+                                className="min-h-11"
+                              >
+                                Download Thumbnail
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
                               size="sm"
                               leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
                               onClick={() => void copyText(item.caption, 'Caption')}
-                              className="min-h-11"
+                              className="min-h-11 border border-line"
                             >
                               Copy Caption
                             </Button>
@@ -668,17 +1131,6 @@ export function WhatsappBroadcastPage() {
                             >
                               Copy Code
                             </Button>
-                            {item.imageUrl && (
-                              <a
-                                href={item.imageUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-11 px-3 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-medium inline-flex items-center gap-1.5 no-underline"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Open Image</span>
-                              </a>
-                            )}
                           </div>
                         </div>
                       ))}
@@ -857,47 +1309,85 @@ export function WhatsappBroadcastPage() {
                   Copy All Captions
                 </Button>
               )}
-              {(detailQuery.data?.items ?? []).map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="sv-label font-semibold text-ink">
-                      {item.preview?.name || item.productId}
-                    </span>
-                    <Chip tone={statusChipTone(item.status)}>{item.status}</Chip>
-                  </div>
-                  {item.error && (
-                    <span className="sv-micro text-danger">{item.error}</span>
-                  )}
-                  {item.preview && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
-                        onClick={() => void copyText(item.preview!.caption, 'Caption')}
-                        className="min-h-11 border border-line"
-                      >
-                        Copy Caption
-                      </Button>
-                      {item.preview.imageUrl && (
-                        <a
-                          href={item.preview.imageUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-11 px-3 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label inline-flex items-center gap-1.5 no-underline"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Open Image</span>
-                        </a>
-                      )}
+              {(detailQuery.data?.items ?? []).map((item) => {
+                const chip = itemDeliveryChip(item);
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-2"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <ProductThumb
+                        src={item.preview?.imageUrl}
+                        alt={item.preview?.name || item.productId}
+                      />
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center justify-between gap-2">
+                        <span className="sv-label font-semibold text-ink break-words">
+                          {item.preview?.name || item.productId}
+                        </span>
+                        <Chip tone={chip.tone}>{chip.label}</Chip>
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+                    {item.error && !item.error.startsWith('TEXT_FALLBACK:') && (
+                      <span className="sv-micro text-danger">{item.error}</span>
+                    )}
+                    {item.error && item.error.startsWith('TEXT_FALLBACK:') && (
+                      <span className="sv-micro text-warning">
+                        Image send failed — delivered as text with product image link.
+                      </span>
+                    )}
+                    {item.preview && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={actionBusyId === `share:${item.preview.productId}`}
+                          leftIcon={<Share2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                          onClick={() => void handleShareImageAndCaption(item.preview!)}
+                          className="min-h-11"
+                        >
+                          Share Image + Caption
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={actionBusyId === `card:${item.preview.productId}`}
+                          leftIcon={<ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />}
+                          onClick={() => void handleGeneratePostCard(item.preview!)}
+                          className="min-h-11"
+                        >
+                          Generate Post Card
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                          onClick={() => void copyText(item.preview!.caption, 'Caption')}
+                          className="min-h-11 border border-line"
+                        >
+                          Copy Caption
+                        </Button>
+                        {resolveSafeImageUrl(item.preview.imageUrl) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            loading={actionBusyId === `dl:${item.preview.productId}`}
+                            leftIcon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                            onClick={() => void handleDownloadThumbnail(item.preview!)}
+                            className="min-h-11 border border-line"
+                          >
+                            Download Thumbnail
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </>
           )}
         </div>
