@@ -1,4 +1,4 @@
-import { API_BASE_URL, getAuthToken } from './apiClient';
+import { API_BASE_URL, fetchWithWakeRetry, getAuthToken } from './apiClient';
 
 const SESSION_KEY = 'sv_referral_session_token';
 const ATTRIBUTION_KEY = 'sv_referral_attribution_token';
@@ -122,7 +122,7 @@ async function referralRequest<T>(
     if (token) headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(`${API_BASE_URL}/api/referral/v1${path}`, {
+  const res = await fetchWithWakeRetry(`${API_BASE_URL}/api/referral/v1${path}`, {
     ...init,
     headers,
   });

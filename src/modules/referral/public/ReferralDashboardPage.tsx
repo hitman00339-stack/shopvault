@@ -89,6 +89,8 @@ function ReferralDashboardBody() {
     queryKey: ['referral', 'dashboard'],
     queryFn: fetchReferralDashboard,
     enabled: hasToken,
+    refetchOnWindowFocus: true,
+    refetchInterval: 30_000,
     retry: (count, err) => !(err instanceof ReferralApiError && err.status === 401) && count < 1,
   });
 
@@ -96,6 +98,8 @@ function ReferralDashboardBody() {
     queryKey: ['referral', 'my-referrals'],
     queryFn: () => fetchMyReferrals(0, 50),
     enabled: hasToken && Boolean(dashQuery.data),
+    refetchOnWindowFocus: true,
+    refetchInterval: 30_000,
   });
 
   const isUnauthorized =

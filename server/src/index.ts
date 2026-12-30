@@ -26,6 +26,7 @@ import vineHubRouter from './routes/vineHub';
 import utilsRouter from './routes/utils';
 import referralRouter from './routes/referral';
 import { ensureAdminExists } from './seed';
+import { prisma } from './prisma';
 import { startReminderScheduler } from './jobs/reminders';
 
 dotenv.config();
@@ -40,6 +41,7 @@ const defaultCorsOrigins = [
   'http://localhost:5173',
   'https://shopvault-two.vercel.app',
   'https://shopvault.earnpk.in',
+  'https://www.shopvault.earnpk.in',
 ];
 const envCorsOrigins = (process.env.CORS_ORIGINS ?? '')
   .split(',')
@@ -49,12 +51,28 @@ const allowedCorsOrigins = Array.from(
   new Set([...defaultCorsOrigins, ...envCorsOrigins]),
 );
 
-app.use(
-  cors({
-    origin: allowedCorsOrigins,
-    credentials: true,
-  }),
-);
+const corsMiddleware = cors({
+  origin: allowedCorsOrigins,
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'x-api-key',
+    'x-vine-admin-pin',
+    'x-vine-receiver-pin',
+    'x-vine-receiver-id',
+    'x-vine-receiver-name',
+    'x-vine-secret',
+    'x-openwa-signature',
+    'x-hub-signature-256',
+    'x-webhook-signature',
+    'X-Requested-With',
+  ],
+});
+
+app.use(corsMiddleware);
+app.options(/.*/, corsMiddleware);
 app.use(
   '/api/vine-hub/resend-webhook',
   express.raw({ type: '*/*', limit: '2mb' }),
@@ -66,9 +84,10 @@ app.use(
 app.use(express.json({ limit: '6mb' }));
 app.use('/uploads', express.static(uploadsDir));
 
-// Global 10s request timeout safeguard (prevents indefinite hangs)
-app.use((_req, res, next) => {
-  res.setTimeout(10000, () => {
+// Global request timeout safeguard (longer for auth routes to survive cold starts)
+app.use((req, res, next) => {
+  const timeoutMs = req.path.startsWith('/api/auth/') ? 55000 : 20000;
+  res.setTimeout(timeoutMs, () => {
     if (!res.headersSent) {
       res.status(503).json({ error: 'Server timeout. Please try again.' });
     }
@@ -76,13 +95,22 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Health Check (Crucial for debugging)
+// Health Check (Crucial for debugging & Render wake probes)
 app.get('/', (_req, res) => {
   res.status(200).json({ status: 'ok', message: 'ShopVault API is live!' });
 });
 
 app.get('/api/health', (_req, res) => {
   res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+app.get('/api/health/db', async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.status(200).json({ status: 'ok', db: 'ok', timestamp: new Date().toISOString() });
+  } catch {
+    res.status(503).json({ status: 'error', db: 'unreachable' });
+  }
 });
 
 // Mount Routes

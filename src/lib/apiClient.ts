@@ -108,7 +108,178 @@ export function resolveAssetUrl(url: string): string {
 }
 
 export const SERVER_WAKEUP_MESSAGE =
-  'The server is waking up. Please wait 30 seconds and try again.';
+  'Server unreachable. Check internet or retry.';
+export const SERVER_RETRY_EVENT = 'sv-server-retry';
+export const SERVER_WAKEUP_DELAYS_MS = [5000, 10000, 15000, 20000] as const;
+export const MAX_WAKEUP_ATTEMPTS = SERVER_WAKEUP_DELAYS_MS.length;
+const WAKEUP_STATUS_CODES = new Set([502, 503, 504]);
+const HEALTH_PING_TIMEOUT_MS = 8000;
+const AUTH_LONG_TIMEOUT_MS = 60000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
+
+export interface ServerRetryStatus {
+  active: boolean;
+  attempt: number;
+  maxAttempts: number;
+  message: string;
+}
+
+function emitServerRetryStatus(detail: ServerRetryStatus): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
+    return;
+  }
+  window.dispatchEvent(new CustomEvent<ServerRetryStatus>(SERVER_RETRY_EVENT, { detail }));
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  return (
+    (err instanceof Error && err.name === 'AbortError') ||
+    (typeof DOMException !== 'undefined' &&
+      err instanceof DOMException &&
+      (err.name === 'AbortError' || err.name === 'TimeoutError'))
+  );
+}
+
+function isLongTimeoutAuthPath(pathOrUrl: string): boolean {
+  return (
+    pathOrUrl.includes('/api/auth/login') ||
+    pathOrUrl.includes('/api/auth/login-password') ||
+    pathOrUrl.includes('/api/auth/me')
+  );
+}
+
+/**
+ * Lightweight probe to wake Render before retrying a failed request.
+ */
+export async function ensureBackendAwake(
+  healthUrl = `${API_BASE_URL}/api/health`,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_PING_TIMEOUT_MS);
+  try {
+    const separator = healthUrl.includes('?') ? '&' : '?';
+    const res = await fetch(`${healthUrl}${separator}t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchOnceWithTimeout(
+  url: string,
+  fetchOptions: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = !fetchOptions.signal ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : undefined;
+  try {
+    return await fetch(url, {
+      ...fetchOptions,
+      signal: fetchOptions.signal ?? controller?.signal,
+    });
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  }
+}
+
+export async function fetchWithWakeRetry(
+  url: string,
+  fetchOptions: RequestInit,
+  options: { timeoutMs?: number; retryOnServerErrors?: boolean } = {},
+): Promise<Response> {
+  const method = (fetchOptions.method ?? 'GET').toUpperCase();
+  const isSafeMethod = method === 'GET' || method === 'HEAD';
+  const isRetrySafeAuth = isLongTimeoutAuthPath(url);
+  const canRetryHttpWake =
+    options.retryOnServerErrors ?? (isSafeMethod || isRetrySafeAuth);
+  const timeoutMs =
+    options.timeoutMs ??
+    (isRetrySafeAuth ? AUTH_LONG_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
+
+  const attemptFetch = () => fetchOnceWithTimeout(url, fetchOptions, timeoutMs);
+
+  let lastError: unknown = null;
+  try {
+    const initialRes = await attemptFetch();
+    if (!canRetryHttpWake || !WAKEUP_STATUS_CODES.has(initialRes.status)) {
+      return initialRes;
+    }
+    lastError = new ServerWakeUpError();
+  } catch (err) {
+    if (fetchOptions.signal?.aborted) {
+      throw isAbortLikeError(err) ? new RequestTimeoutError() : err;
+    }
+    const isNetworkFailure = err instanceof TypeError;
+    const isTimeoutFailure = isAbortLikeError(err);
+    if (!isNetworkFailure && !(isTimeoutFailure && canRetryHttpWake)) {
+      throw err;
+    }
+    lastError = err;
+  }
+
+  // Wake-up retry loop: up to 4 retries with [5s, 10s, 15s, 20s] backoff
+  let emittedRetry = false;
+  try {
+    for (let attempt = 1; attempt <= MAX_WAKEUP_ATTEMPTS; attempt++) {
+      emittedRetry = true;
+      emitServerRetryStatus({
+        active: true,
+        attempt,
+        maxAttempts: MAX_WAKEUP_ATTEMPTS,
+        message: `Connecting to server… attempt ${attempt}/${MAX_WAKEUP_ATTEMPTS}`,
+      });
+
+      const awake = await ensureBackendAwake();
+      if (!awake) {
+        await sleepMs(SERVER_WAKEUP_DELAYS_MS[attempt - 1]);
+      }
+
+      try {
+        const res = await attemptFetch();
+        if (!canRetryHttpWake || !WAKEUP_STATUS_CODES.has(res.status)) {
+          return res;
+        }
+        lastError = new ServerWakeUpError();
+      } catch (err) {
+        if (fetchOptions.signal?.aborted) {
+          throw isAbortLikeError(err) ? new RequestTimeoutError() : err;
+        }
+        if (!(err instanceof TypeError) && !isAbortLikeError(err)) {
+          throw err;
+        }
+        lastError = err;
+      }
+    }
+  } finally {
+    if (emittedRetry) {
+      emitServerRetryStatus({
+        active: false,
+        attempt: 0,
+        maxAttempts: MAX_WAKEUP_ATTEMPTS,
+        message: '',
+      });
+    }
+  }
+
+  if (lastError instanceof ServerWakeUpError) {
+    throw lastError;
+  }
+  throw new ServerWakeUpError(SERVER_WAKEUP_MESSAGE);
+}
 
 export class ServerWakeUpError extends Error {
   constructor(message = SERVER_WAKEUP_MESSAGE) {
@@ -158,92 +329,64 @@ export async function apiClient<T>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const method = (fetchOptions.method ?? 'GET').toUpperCase();
-  const useMutationTimeout = method !== 'GET' && method !== 'HEAD';
-  const resolvedTimeoutMs =
+  const explicitTimeout =
     typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
       ? timeout
-      : useMutationTimeout
-        ? 10000
-        : undefined;
-  const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
-  const controller =
-    resolvedTimeoutMs !== undefined && !fetchOptions.signal
-      ? new AbortController()
-      : null;
-  const timeoutId =
-    controller !== null && resolvedTimeoutMs !== undefined
-      ? window.setTimeout(() => controller.abort(), resolvedTimeoutMs)
       : undefined;
+  const url = path.startsWith('http') ? path : `${API_BASE_URL}${path}`;
 
+  let response: Response;
   try {
-    let response: Response;
-    try {
-      response = await fetch(url, {
+    response = await fetchWithWakeRetry(
+      url,
+      {
         ...fetchOptions,
         headers,
-        signal: fetchOptions.signal ?? controller?.signal,
-      });
-    } catch (err) {
-      if (
-        (err instanceof Error && err.name === 'AbortError') ||
-        (err instanceof DOMException &&
-          (err.name === 'AbortError' || err.name === 'TimeoutError'))
-      ) {
-        throw new RequestTimeoutError();
-      }
-      if (err instanceof TypeError) {
-        throw new ServerWakeUpError();
-      }
-      throw err;
-    }
-
-    if (response.status === 204) {
-      return undefined as T;
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    const payload = contentType.includes('application/json')
-      ? await response.json()
-      : await response.text();
-
-    if (!response.ok) {
-      const message =
-        typeof payload === 'object' && payload !== null && 'error' in payload
-          ? String((payload as { error: unknown }).error)
-          : `Request failed with status ${response.status}`;
-
-      const isPublicAuthAttempt =
-        path.startsWith('/api/auth/login') ||
-        path.startsWith('/api/auth/signup') ||
-        path.startsWith('/api/auth/verify-otp') ||
-        path.startsWith('/api/auth/send-otp') ||
-        path.startsWith('/api/auth/set-password');
-
-      if (
-        token &&
-        !isPublicAuthAttempt &&
-        shouldClearSessionForResponse(path, response.status, message)
-      ) {
-        handleProtectedAuthFailure();
-      }
-
-      throw new ApiHttpError(response.status, message);
-    }
-
-    return payload as T;
+      },
+      { timeoutMs: explicitTimeout },
+    );
   } catch (err) {
-    if (
-      (err instanceof Error && err.name === 'AbortError') ||
-      (err instanceof DOMException &&
-        (err.name === 'AbortError' || err.name === 'TimeoutError'))
-    ) {
+    if (isAbortLikeError(err)) {
       throw new RequestTimeoutError();
     }
-    throw err;
-  } finally {
-    if (timeoutId !== undefined) {
-      window.clearTimeout(timeoutId);
+    if (err instanceof TypeError) {
+      throw new ServerWakeUpError();
     }
+    throw err;
   }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  const payload = contentType.includes('application/json')
+    ? await response.json()
+    : await response.text();
+
+  if (!response.ok) {
+    const message =
+      typeof payload === 'object' && payload !== null && 'error' in payload
+        ? String((payload as { error: unknown }).error)
+        : `Request failed with status ${response.status}`;
+
+    const isPublicAuthAttempt =
+      path.startsWith('/api/auth/login') ||
+      path.startsWith('/api/auth/signup') ||
+      path.startsWith('/api/auth/verify-otp') ||
+      path.startsWith('/api/auth/send-otp') ||
+      path.startsWith('/api/auth/set-password');
+
+    if (
+      token &&
+      !isPublicAuthAttempt &&
+      shouldClearSessionForResponse(path, response.status, message)
+    ) {
+      handleProtectedAuthFailure();
+    }
+
+    throw new ApiHttpError(response.status, message);
+  }
+
+  return payload as T;
 }

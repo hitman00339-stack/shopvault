@@ -16,6 +16,7 @@ import {
   Mail,
   Moon,
   PhoneCall,
+  RefreshCw,
   ShieldCheck,
   Sun,
 } from 'lucide-react';
@@ -26,8 +27,10 @@ import {
 } from '../context/AuthContext';
 import { loginWithPassword, sendOtp, verifyOtp } from '../lib/api';
 import {
+  SERVER_RETRY_EVENT,
   SERVER_WAKEUP_MESSAGE,
   ServerWakeUpError,
+  type ServerRetryStatus,
 } from '../lib/apiClient';
 import { useTheme } from '../lib/theme';
 
@@ -64,8 +67,22 @@ export function LoginPage() {
   const [resendSeconds, setResendSeconds] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryStatus, setRetryStatus] = useState<ServerRetryStatus | null>(null);
   const [wakeUpNotice, setWakeUpNotice] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
+
+  useEffect(() => {
+    const onRetry = (ev: Event) => {
+      const detail = (ev as CustomEvent<ServerRetryStatus>).detail;
+      if (!detail || !detail.active) {
+        setRetryStatus(null);
+        return;
+      }
+      setRetryStatus(detail);
+    };
+    window.addEventListener(SERVER_RETRY_EVENT, onRetry);
+    return () => window.removeEventListener(SERVER_RETRY_EVENT, onRetry);
+  }, []);
 
   useEffect(() => {
     if (authMethod !== 'otp' || otpStage !== 'verify' || resendSeconds <= 0) {
@@ -108,6 +125,8 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const session = await loginWithPassword({ email: trimmed, password });
+      setRetryStatus(null);
+      setWakeUpNotice(undefined);
       setUser(session);
       navigate(resolveSafePostLoginRedirect(redirectParam, session.role), {
         replace: true,
@@ -115,6 +134,7 @@ export function LoginPage() {
     } catch (err) {
       applyCaughtError(err, 'Invalid email or password.');
     } finally {
+      setRetryStatus(null);
       setSubmitting(false);
     }
   };
@@ -330,19 +350,58 @@ export function LoginPage() {
             </header>
 
             <AnimatePresence mode="wait">
-              {wakeUpNotice && (
+              {submitting && retryStatus?.active ? (
+                <motion.div
+                  key="retrying"
+                  {...alertMotion}
+                  transition={{ duration: 0.2 }}
+                  className="sv-banner-warning flex items-center gap-2.5"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 shrink-0 ${
+                      !shouldReduceMotion ? 'animate-spin' : ''
+                    }`.trim()}
+                    aria-hidden="true"
+                  />
+                  <span className="sv-label font-medium">
+                    Server is starting, auto-retrying… ({retryStatus.attempt}/{retryStatus.maxAttempts})
+                  </span>
+                </motion.div>
+              ) : wakeUpNotice ? (
                 <motion.div
                   key="wakeup"
                   {...alertMotion}
                   transition={{ duration: 0.2 }}
-                  className="sv-banner-warning"
+                  className="sv-banner-warning flex flex-col gap-2"
                   role="status"
                   aria-live="polite"
                 >
-                  <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span className="sv-label font-medium">{wakeUpNotice}</span>
+                  <div className="flex items-start gap-2.5">
+                    <Clock className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="sv-label font-medium">{wakeUpNotice}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={() => {
+                      const fakeEvent = { preventDefault() {} } as FormEvent;
+                      if (authMethod === 'password') {
+                        void handlePasswordSubmit(fakeEvent);
+                      } else if (otpStage === 'request') {
+                        void handleSendOtp();
+                      } else {
+                        void handleVerifyOtp(fakeEvent);
+                      }
+                    }}
+                  >
+                    Retry now
+                  </Button>
                 </motion.div>
-              )}
+              ) : null}
             </AnimatePresence>
 
             <AnimatePresence mode="wait">
