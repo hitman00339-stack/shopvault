@@ -159,7 +159,7 @@ export function extractOrderNumberFromText(text: string): string | null {
   if (amazonMatch?.[1]) return amazonMatch[1];
   const directMatch = raw.match(/\b(SV-DIR-[A-Z0-9-]+)\b/i);
   if (directMatch?.[1]) return directMatch[1].toUpperCase();
-  const medMatch = raw.match(/\b(MED-\d{5,10})\b/i);
+  const medMatch = raw.match(/\b(MED-[A-Z0-9-]{4,16})\b/i);
   if (medMatch?.[1]) return medMatch[1].toUpperCase();
   return null;
 }
@@ -247,6 +247,31 @@ export async function handleCriticalSupportEscalation(params: {
  * Privacy-checked order lookup supporting both Order (orderId) and DirectOrder (orderNumber).
  * Only returns details if senderPhone matches the order's registered phone (last 10 digits).
  */
+interface MatchedMediator {
+  id: string;
+  name: string;
+  phone: string | null;
+}
+
+/**
+ * Finds Mediator accounts whose profile phone matches the incoming WhatsApp number
+ * (handles +91, spaces, dashes, and leading 0 formats cleanly).
+ */
+async function findMediatorsByPhone(senderPhone: string): Promise<MatchedMediator[]> {
+  const last10 = getLast10Digits(senderPhone);
+  if (last10.length !== 10) return [];
+  const rows = await prisma.user.findMany({
+    where: {
+      role: { in: ['mediator', 'MEDIATOR'] },
+      phone: { not: null },
+    },
+    select: { id: true, name: true, phone: true },
+  });
+  return rows
+    .filter((r) => Boolean(r.phone && phonesMatchStrictOrIndianLast10(senderPhone, r.phone)))
+    .map((r) => ({ id: r.id, name: r.name.trim(), phone: r.phone }));
+}
+
 export async function lookupOrderStatusForWhatsapp(params: {
   orderNumber: string;
   senderPhone: string;
@@ -259,6 +284,11 @@ export async function lookupOrderStatusForWhatsapp(params: {
   const hindiIntro = params.includeHindiHint
     ? ['आपका ऑर्डर स्टेटस नीचे है:', '']
     : [];
+  const matchedMediators = await findMediatorsByPhone(params.senderPhone);
+  const matchedMediatorIds = new Set(matchedMediators.map((m) => m.id));
+  const matchedMediatorNames = new Set(
+    matchedMediators.map((m) => m.name.toLowerCase()).filter(Boolean),
+  );
 
   const mismatchMsg = [
     '🔒 *Order Verification Required*',
@@ -288,13 +318,26 @@ export async function lookupOrderStatusForWhatsapp(params: {
   });
 
   if (directOrder) {
-    const allowed =
+    const isBuyerPhone =
       phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.phone) ||
-      Boolean(directOrder.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.user.phone));
-    if (!allowed) {
+      Boolean(
+        directOrder.user?.phone &&
+          phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.user.phone),
+      );
+    const isMediatorOwner = Boolean(
+      directOrder.userId && matchedMediatorIds.has(directOrder.userId),
+    );
+    if (!isBuyerPhone && !isMediatorOwner) {
       const r = await sendWhatsAppText(params.replyTo, mismatchMsg);
       return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0 };
     }
+    const isMediatorPlaced =
+      isMediatorOwner ||
+      String(directOrder.orderedByRole ?? '').toLowerCase() === 'mediator';
+    const mediatorDisplay = matchedMediators.find((m) => m.id === directOrder.userId)?.name;
+    const ordersUrl = isMediatorOwner
+      ? `${publicAppUrl}/mediator/orders`
+      : `${publicAppUrl}/user/orders`;
     const conf = await prisma.whatsappOrderConfirmation.findFirst({
       where: { orderKind: 'DIRECT_ORDER', orderRecordId: directOrder.id },
       select: { invoiceSentAt: true, invoiceUrl: true },
@@ -307,9 +350,16 @@ export async function lookupOrderStatusForWhatsapp(params: {
     const maskedBuyer = maskBuyerName(directOrder.customerName || directOrder.phone);
     const msg = [
       ...hindiIntro,
-      '📦 *ShopVault Order Details*',
+      isMediatorPlaced
+        ? '📦 *ShopVault Order Details (Placed by Mediator)*'
+        : '📦 *ShopVault Order Details*',
       '',
       `• *Order No:* ${directOrder.orderNumber}`,
+      ...(isMediatorPlaced
+        ? [
+            `• *Placed by Mediator:* ${sanitizeWaText(mediatorDisplay || 'Mediator', 40)}`,
+          ]
+        : []),
       `• *Product:* ${sanitizeWaText(directOrder.product?.name, 60)}`,
       `• *Unique Code:* ${uniqueRef}`,
       `• *Qty:* ${directOrder.quantity}`,
@@ -326,8 +376,8 @@ export async function lookupOrderStatusForWhatsapp(params: {
       '🔗 *Product Page:*',
       productUrl,
       '',
-      '📊 *My Orders:*',
-      `${publicAppUrl}/user/orders`,
+      isMediatorOwner ? '📊 *Mediator Orders:*' : '📊 *My Orders:*',
+      ordersUrl,
       '',
       '🛟 *Support:*',
       supportUrl,
@@ -361,6 +411,7 @@ export async function lookupOrderStatusForWhatsapp(params: {
       '',
       'Please check the exact order number and retry:',
       '• *ORDER 407-1234567-1234567*',
+      '• *ORDER MED-123456*',
       '• *ORDER SV-DIR-XXXXXX*',
       '',
       '💬 *Support:*',
@@ -370,15 +421,37 @@ export async function lookupOrderStatusForWhatsapp(params: {
     return { found: false, authorized: false, repliesSent: r.ok ? 1 : 0 };
   }
 
-  const allowed =
+  const orderMedName = String(order.mediatorName ?? '').trim();
+  const isMediatorOwner =
+    matchedMediatorIds.has(order.userId) ||
+    Boolean(orderMedName && matchedMediatorNames.has(orderMedName.toLowerCase()));
+  const isBuyerPhone =
     phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber) ||
-    Boolean(order.forUserPhone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.forUserPhone)) ||
-    Boolean(order.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.user.phone));
+    Boolean(
+      order.forUserPhone &&
+        phonesMatchStrictOrIndianLast10(params.senderPhone, order.forUserPhone),
+    ) ||
+    Boolean(
+      order.user?.phone &&
+        phonesMatchStrictOrIndianLast10(params.senderPhone, order.user.phone),
+    );
 
-  if (!allowed) {
+  if (!isBuyerPhone && !isMediatorOwner) {
     const r = await sendWhatsAppText(params.replyTo, mismatchMsg);
     return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0 };
   }
+
+  const isMediatorPlaced =
+    String(order.createdByRole ?? '').toLowerCase() === 'mediator' ||
+    isMediatorOwner;
+  const matchedMed = matchedMediators.find(
+    (m) =>
+      m.id === order.userId ||
+      (orderMedName && m.name.toLowerCase() === orderMedName.toLowerCase()),
+  );
+  const ordersUrl = isMediatorOwner
+    ? `${publicAppUrl}/mediator/orders`
+    : `${publicAppUrl}/user/orders`;
 
   const conf = await prisma.whatsappOrderConfirmation.findFirst({
     where: { orderKind: 'ORDER', orderRecordId: order.id },
@@ -390,7 +463,9 @@ export async function lookupOrderStatusForWhatsapp(params: {
     order.product?.amazonAsin ||
     order.productId;
   const productUrl = `${publicAppUrl}/product/${encodeURIComponent(order.productId)}`;
-  const maskedBuyer = maskBuyerName(order.forUserName || order.reviewerProfileName || order.whatsappNumber);
+  const maskedBuyer = maskBuyerName(
+    order.forUserName || order.reviewerProfileName || order.whatsappNumber,
+  );
   const reviewLabel =
     order.reviewApprovalStatus && order.reviewApprovalStatus !== 'NONE'
       ? order.reviewApprovalStatus
@@ -400,7 +475,9 @@ export async function lookupOrderStatusForWhatsapp(params: {
   const payoutLabel = order.userPayoutStatus || order.payoutStatus || 'PENDING';
   const msg = [
     ...hindiIntro,
-    '📦 *ShopVault Order Details*',
+    isMediatorPlaced
+      ? '📦 *ShopVault Order Details (Placed by Mediator)*'
+      : '📦 *ShopVault Order Details*',
     '',
     `• *Order No:* ${displayOrderNo}`,
     `• *Product:* ${sanitizeWaText(order.product?.name, 60)}`,
@@ -409,9 +486,15 @@ export async function lookupOrderStatusForWhatsapp(params: {
     `• *Amount:* ₹${Number(order.orderAmount || 0).toFixed(2)}`,
     `• *Status:* ${order.status}`,
     `• *Verification:* ${order.adminVerificationStatus}`,
-    `• *Payout Status:* ${payoutLabel}`,
+    ...(!isMediatorOwner ? [`• *Payout Status:* ${payoutLabel}`] : []),
     `• *Review / Rating:* ${reviewLabel}`,
-    ...(order.mediatorName ? [`• *Mediator:* ${sanitizeWaText(order.mediatorName, 40)}`] : []),
+    ...(isMediatorPlaced
+      ? [
+          `• *Placed by Mediator:* ${sanitizeWaText(orderMedName || matchedMed?.name || 'Mediator', 40)}`,
+        ]
+      : orderMedName
+        ? [`• *Mediator:* ${sanitizeWaText(orderMedName, 40)}`]
+        : []),
     `• *Buyer:* ${maskedBuyer}`,
     `• *Ordered:* ${order.orderDate || order.createdAt.toISOString().slice(0, 10)}`,
     `• *Invoice:* ${conf?.invoiceSentAt ? 'Sent on WhatsApp' : 'Pending / Available on request'}`,
@@ -423,8 +506,8 @@ export async function lookupOrderStatusForWhatsapp(params: {
     '🔗 *Product Page:*',
     productUrl,
     '',
-    '📊 *My Orders:*',
-    `${publicAppUrl}/user/orders`,
+    isMediatorOwner ? '📊 *Mediator Orders:*' : '📊 *My Orders:*',
+    ordersUrl,
     '',
     '🛟 *Support:*',
     supportUrl,
@@ -434,8 +517,9 @@ export async function lookupOrderStatusForWhatsapp(params: {
 }
 
 /**
- * Looks up up to 3 latest orders belonging to the sender's WhatsApp phone
- * across DirectOrder.phone, Order.whatsappNumber, Order.forUserPhone, and User.phone.
+ * Looks up up to 5 latest orders belonging to the sender's WhatsApp phone
+ * across DirectOrder.phone, Order.whatsappNumber, Order.forUserPhone, User.phone,
+ * AND Mediator user phone (Order.userId / Order.mediatorName / DirectOrder.userId).
  */
 export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
   senderPhone: string;
@@ -459,12 +543,22 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
     return { count: 0, repliesSent: r.ok ? 1 : 0 };
   }
 
+  const matchedMediators = await findMediatorsByPhone(params.senderPhone);
+  const isMediatorSender = matchedMediators.length > 0;
+  const matchedMediatorIds = matchedMediators.map((m) => m.id);
+  const matchedMediatorNames = Array.from(
+    new Set(matchedMediators.map((m) => m.name).filter(Boolean)),
+  );
+
   const [directRows, orderRows] = await Promise.all([
     prisma.directOrder.findMany({
       where: {
         OR: [
           { phone: { endsWith: last10 } },
           { user: { phone: { endsWith: last10 } } },
+          ...(matchedMediatorIds.length > 0
+            ? [{ userId: { in: matchedMediatorIds } }]
+            : []),
         ],
       },
       include: { product: { select: { name: true } } },
@@ -477,6 +571,12 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
           { whatsappNumber: { endsWith: last10 } },
           { forUserPhone: { endsWith: last10 } },
           { user: { phone: { endsWith: last10 } } },
+          ...(matchedMediatorIds.length > 0
+            ? [{ userId: { in: matchedMediatorIds } }]
+            : []),
+          ...matchedMediatorNames.map((medName) => ({
+            mediatorName: { equals: medName, mode: 'insensitive' as const },
+          })),
         ],
       },
       include: { product: { select: { name: true } } },
@@ -493,6 +593,9 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       amount: Number(d.totalAmount || 0).toFixed(2),
       date: d.createdAt.toISOString().slice(0, 10),
       sortMs: d.createdAt.getTime(),
+      byMediator:
+        String(d.orderedByRole ?? '').toLowerCase() === 'mediator' ||
+        Boolean(d.userId && matchedMediatorIds.includes(d.userId)),
     })),
     ...orderRows.map((o) => ({
       orderNo: o.orderId || o.id.slice(-6),
@@ -501,10 +604,17 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       amount: Number(o.orderAmount || 0).toFixed(2),
       date: o.orderDate || o.createdAt.toISOString().slice(0, 10),
       sortMs: o.createdAt.getTime(),
+      byMediator:
+        String(o.createdByRole ?? '').toLowerCase() === 'mediator' ||
+        matchedMediatorIds.includes(o.userId),
     })),
   ]
     .sort((a, b) => b.sortMs - a.sortMs)
     .slice(0, 5);
+
+  const ordersUrl = isMediatorSender
+    ? `${publicAppUrl}/mediator/orders`
+    : `${publicAppUrl}/user/orders`;
 
   if (combined.length === 0) {
     const r = await sendWhatsAppText(
@@ -513,11 +623,18 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
         '🔎 *No Orders Found*',
         '',
         'No orders found for this WhatsApp number.',
-        '',
-        'If you ordered with another number, send *ORDER <order number>* from that number.',
+        ...(isMediatorSender
+          ? [
+              '',
+              'If you placed orders as a Mediator, ensure your WhatsApp number matches your ShopVault Mediator profile phone.',
+            ]
+          : [
+              '',
+              'If you ordered with another number, send *ORDER <order number>* from that number.',
+            ]),
         '',
         '📊 *View All Orders:*',
-        `${publicAppUrl}/user/orders`,
+        ordersUrl,
       ].join('\n'),
     );
     return { count: 0, repliesSent: r.ok ? 1 : 0 };
@@ -525,18 +642,21 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
 
   const lines = combined.map(
     (item, idx) =>
-      `${idx + 1}. *#${item.orderNo}* — ${item.productName}\n   • *Status:* ${item.status} · *Amount:* ₹${item.amount} · *Date:* ${item.date}`,
+      `${idx + 1}. *#${item.orderNo}* — ${item.productName}${item.byMediator ? ' _(Placed by Mediator)_' : ''}\n   • *Status:* ${item.status} · *Amount:* ₹${item.amount} · *Date:* ${item.date}`,
   );
+  const header = isMediatorSender
+    ? '📦 *Your Mediator Orders (latest 5)*'
+    : `📦 *Your Latest ShopVault Orders (${combined.length})*`;
   const msg = [
     ...(params.includeHindiHint ? ['आपका ऑर्डर स्टेटस नीचे है:', ''] : []),
-    `📦 *Your Latest ShopVault Orders (${combined.length})*`,
+    header,
     '',
     lines.join('\n\n'),
     '',
     'Reply *ORDERDETAIL <order no>* for full details or *INVOICE <order no>* for PDF invoice.',
     '',
     '📊 *View all:*',
-    `${publicAppUrl}/user/orders`,
+    ordersUrl,
   ].join('\n');
   const r = await sendWhatsAppText(params.replyTo, msg);
   return { count: combined.length, repliesSent: r.ok ? 1 : 0 };
