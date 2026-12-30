@@ -1349,9 +1349,9 @@
 }
 
 .sv-category-pill--active {
-  background-color: var(--ink);
-  color: var(--canvas);
-  border-color: var(--ink);
+  background-color: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
   font-weight: 600;
 }
 

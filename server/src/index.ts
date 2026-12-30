@@ -36,9 +36,22 @@ const uploadsDir = path.join(__dirname, '../uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 // Middleware
+const defaultCorsOrigins = [
+  'http://localhost:5173',
+  'https://shopvault-two.vercel.app',
+  'https://shopvault.earnpk.in',
+];
+const envCorsOrigins = (process.env.CORS_ORIGINS ?? '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowedCorsOrigins = Array.from(
+  new Set([...defaultCorsOrigins, ...envCorsOrigins]),
+);
+
 app.use(
   cors({
-    origin: ['http://localhost:5173', 'https://shopvault-two.vercel.app'],
+    origin: allowedCorsOrigins,
     credentials: true,
   }),
 );

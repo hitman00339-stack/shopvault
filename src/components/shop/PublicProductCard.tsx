@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
-import { Lock } from 'lucide-react';
+import { ExternalLink, Lock } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
 import { DualImageCrossfade, TiltCard } from '../motion';
 import { SourceBadge } from './SourceBadge';
 import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
+import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
 
 export interface PublicProductCardProps {
   product: Product;
@@ -59,11 +60,22 @@ export function PublicProductCard({
   const netCost = isCommission
     ? Math.max(0, product.dealFee || 0)
     : Math.max(0, product.actualPrice - product.offerPrice);
+  const discountPct =
+    product.actualPrice > 0 && product.actualPrice > netCost
+      ? Math.round(((product.actualPrice - netCost) / product.actualPrice) * 100)
+      : 0;
+  const dealBadge =
+    product.dealCategory === 'EXCHANGE'
+      ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
+      : product.dealCategory === 'EMPTY_BOX'
+        ? { label: 'Empty Box', cls: 'sv-deal-badge--info' }
+        : { label: 'Standard', cls: 'sv-deal-badge--standard' };
+  const orderUrl = isLoggedIn ? buildDealProductOrderUrl(product) : '';
 
   return (
     <TiltCard disabled={isSoldOut} cursorMode="view" className="h-full">
       <Card
-        className={`sv-product-card h-full ${className}`.trim()}
+        className={`sv-product-card sv-product-card--qc h-full ${className}`.trim()}
         media={
           <div className="sv-product-media" data-cursor="view">
             <DualImageCrossfade src={product.imageUrl} alt={product.name} />
@@ -75,10 +87,16 @@ export function PublicProductCard({
             />
 
             <div className="sv-stock-float">
-              <span className={`sv-slot-badge ${slotBadgeClass}`}>
-                {stockText}
+              <span className={`sv-deal-badge ${dealBadge.cls}`}>
+                {dealBadge.label}
               </span>
             </div>
+
+            {isLoggedIn && discountPct > 0 && !isSoldOut && (
+              <span className="sv-discount-float tabular-nums">
+                {discountPct}% OFF
+              </span>
+            )}
 
             {!isLoggedIn && (
               <div className="sv-public-lock-overlay flex-col gap-2">
@@ -98,30 +116,42 @@ export function PublicProductCard({
           </div>
         }
       >
-        <div className="flex flex-col gap-2 flex-1">
-          <h3 className="sv-product-title text-ink">{product.name}</h3>
-
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-col gap-1.5 sm:gap-2 flex-1">
+          <div className="sv-meta-row">
             <span className={`sv-slot-badge ${slotBadgeClass}`}>
               {stockText}
             </span>
+            {product.category && (
+              <span className="sv-micro text-ink-tertiary truncate">
+                {product.category}
+              </span>
+            )}
           </div>
 
+          <h3 className="sv-product-title text-ink">{product.name}</h3>
+
           <div
-            className={`flex flex-wrap items-baseline gap-2 pt-1 ${
+            className={`flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 ${
               !isLoggedIn ? 'sv-price-blurred' : ''
             }`.trim()}
             aria-hidden={!isLoggedIn || undefined}
           >
-            <span className="sv-h2 font-semibold text-accent tabular-nums">
+            <span className="sv-body sm:sv-h2 font-bold text-ink tabular-nums">
               {formatINR(netCost)}
             </span>
-            <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-              {formatINR(product.actualPrice)}
-            </span>
+            {product.actualPrice > netCost && (
+              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                {formatINR(product.actualPrice)}
+              </span>
+            )}
+            {discountPct > 0 && (
+              <span className="sv-discount-pill tabular-nums">
+                {discountPct}% OFF
+              </span>
+            )}
           </div>
 
-          <div className="mt-auto pt-2">
+          <div className="mt-auto pt-2 flex flex-col gap-1.5">
             {!isLoggedIn ? (
               <Link to="/signup" className="no-underline block w-full">
                 <Button variant="primary" fullWidth>
@@ -153,6 +183,18 @@ export function PublicProductCard({
                 )}
                 <span>{isOpeningLocal ? 'Opening...' : 'Buy Now'}</span>
               </motion.button>
+            )}
+
+            {orderUrl && (
+              <a
+                href={orderUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="sv-card-ext-link inline-flex"
+              >
+                <span>Open Deal</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
             )}
           </div>
         </div>

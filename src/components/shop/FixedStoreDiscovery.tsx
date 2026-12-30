@@ -47,7 +47,7 @@ export function FixedStoreBanner({
         </div>
       </div>
 
-      <span className="inline-flex items-center gap-1 sv-label font-semibold text-accent shrink-0">
+      <span className="sv-fixed-banner-cta shrink-0">
         <span>Explore</span>
         <ArrowRight className="w-4 h-4" aria-hidden="true" />
       </span>

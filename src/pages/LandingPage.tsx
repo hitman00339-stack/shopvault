@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ChevronRight, Lock, Moon, Sun } from 'lucide-react';
+import { ChevronRight, Lock, Moon, RefreshCw, Sun } from 'lucide-react';
 import { PublicProductCard } from '../components/shop/PublicProductCard';
 import {
   CatalogSegmentTabs,
@@ -28,6 +28,11 @@ import type { DealCategory, Product } from '../data/products';
 import { matchesProductCategory } from '../data/categories';
 import { useCategories } from '../hooks/useCategories';
 import { dedupeById } from '../hooks/useInfiniteScroll';
+import {
+  loadMarketplaceCache,
+  saveMarketplaceCache,
+  useWakeupRetry,
+} from '../hooks/useWakeupRetry';
 import { fetchProductsPaginated } from '../lib/api';
 import { getAuthToken } from '../lib/apiClient';
 import { queryKeys } from '../lib/queryClient';
@@ -99,8 +104,8 @@ export function LandingPage() {
   const {
     data: normalPages,
     isLoading,
+    isFetching,
     isError,
-    error,
     refetch,
     hasNextPage,
     isFetchingNextPage,
@@ -113,6 +118,7 @@ export function LandingPage() {
       'infinite',
     ],
     initialPageParam: 1,
+    retry: 0,
     queryFn: ({ pageParam }) =>
       fetchProductsPaginated({
         page: pageParam,
@@ -132,19 +138,51 @@ export function LandingPage() {
     queryFn: () =>
       fetchProductsPaginated({ page: 1, limit: 1, catalogType: 'FIXED' }),
     staleTime: 10 * 60 * 1000,
+    retry: 0,
   });
 
   const fixedCount = fixedCountData?.total ?? 0;
 
-  const products = useMemo(
+  const cacheKey = `landing-normal:${selectedProductCategory}`;
+  const [cachedSnapshot, setCachedSnapshot] = useState(() =>
+    loadMarketplaceCache<Product>(cacheKey),
+  );
+
+  useEffect(() => {
+    setCachedSnapshot(loadMarketplaceCache<Product>(cacheKey));
+  }, [cacheKey]);
+
+  const liveFetchedProducts = useMemo(
     () => dedupeById(normalPages?.pages.flatMap((p) => p.items) ?? []),
     [normalPages],
   );
+
+  useEffect(() => {
+    if (normalPages?.pages?.[0]) {
+      const total = normalPages.pages[0].total ?? liveFetchedProducts.length;
+      saveMarketplaceCache(cacheKey, liveFetchedProducts, total);
+      setCachedSnapshot({
+        items: liveFetchedProducts,
+        total,
+        savedAt: Date.now(),
+      });
+    }
+  }, [cacheKey, liveFetchedProducts, normalPages]);
+
+  const products =
+    liveFetchedProducts.length > 0
+      ? liveFetchedProducts
+      : cachedSnapshot?.items ?? [];
+
+  const wakeup = useWakeupRetry({
+    isError,
+    isFetching,
+    onRetry: () => void refetch(),
+  });
+
   const loading = isLoading && products.length === 0;
-  const errorMessage =
-    error instanceof Error && error.message
-      ? error.message
-      : 'Unable to reach the server. Please try again.';
+  const showWakeupSkeleton =
+    loading || (isError && products.length === 0 && !wakeup.exhausted);
 
   // Defense in depth: guarantee Fixed/Request items never enter the main feed
   const liveOffers = useMemo(
@@ -170,7 +208,10 @@ export function LandingPage() {
     });
   }, [liveOffers, selectedCategory, selectedProductCategory]);
 
-  const totalLiveCount = normalPages?.pages[0]?.total ?? liveOffers.length;
+  const totalLiveCount =
+    normalPages?.pages[0]?.total ??
+    (liveFetchedProducts.length === 0 ? cachedSnapshot?.total : undefined) ??
+    liveOffers.length;
 
   return (
     <AuroraMeshBackground className="relative min-h-dvh bg-canvas text-ink flex flex-col overflow-x-clip">
@@ -225,17 +266,17 @@ export function LandingPage() {
         </div>
       </header>
 
-      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 sm:py-4 flex flex-col gap-4">
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 md:px-10 py-3 sm:py-4 flex flex-col gap-4 sv-marketplace-pb">
         <section className="sv-hero-aurora flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-col gap-1 min-w-0">
-            <span className="sv-micro text-accent">ShapVault Live Marketplace</span>
+            <span className="sv-micro text-accent">ShopVault Live Marketplace</span>
             <SplitTextReveal
               as="h1"
               text="The quiet place for loud deals."
               className="sv-h1 text-ink m-0"
             />
           </div>
-          <Chip tone="neutral" className="shrink-0 self-start sm:self-center">
+          <Chip tone="success" className="sv-live-pill shrink-0 self-start sm:self-center">
             {totalLiveCount} Live Drops
           </Chip>
         </section>
@@ -316,27 +357,65 @@ export function LandingPage() {
             </div>
           )}
 
-          {loading ? (
+          {wakeup.isWaking && (
+            <div
+              className="sv-wakeup-bar"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 sv-label font-medium text-ink">
+                  <RefreshCw
+                    className={`w-4 h-4 text-accent shrink-0 ${
+                      isFetching && !shouldReduceMotion ? 'animate-spin' : ''
+                    }`.trim()}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isFetching
+                      ? 'Connecting to live offers…'
+                      : `Starting server… retrying in ${wakeup.secondsLeft}s`}
+                  </span>
+                </span>
+                <span className="sv-micro text-ink-secondary tabular-nums shrink-0">
+                  Attempt {wakeup.retryAttempt}/{wakeup.maxRetries}
+                </span>
+              </div>
+              <div className="sv-wakeup-track" aria-hidden="true">
+                <div
+                  className="sv-wakeup-fill"
+                  style={{ width: `${wakeup.progressPct}%` }}
+                />
+              </div>
+              {products.length > 0 && (
+                <span className="sv-micro text-ink-secondary">
+                  Showing last saved offers while live drops refresh.
+                </span>
+              )}
+            </div>
+          )}
+
+          {showWakeupSkeleton ? (
             <div
               className="sv-product-grid"
               aria-busy="true"
               aria-label="Loading active live offers"
             >
               {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
-                <Card key={idx} className="flex flex-col gap-3">
+                <Card key={idx} className="sv-product-card flex flex-col gap-3">
                   <Skeleton variant="card" />
                   <Skeleton variant="heading" />
                   <Skeleton variant="pill" />
                 </Card>
               ))}
             </div>
-          ) : isError && products.length === 0 ? (
+          ) : isError && wakeup.exhausted && products.length === 0 ? (
             <EmptyState
-              title="Unable to load live offers"
-              description={errorMessage}
+              title="Offers are taking longer than usual"
+              description="The server is still starting up. Tap retry to load the latest live drops."
               action={{
                 label: 'Retry',
-                onClick: () => void refetch(),
+                onClick: () => wakeup.triggerManualRetry(),
               }}
             />
           ) : liveOffers.length === 0 && selectedProductCategory === 'All' ? (
@@ -444,7 +523,7 @@ export function LandingPage() {
             </motion.div>
           )}
 
-          {!loading && (
+          {!showWakeupSkeleton && (
             <InfiniteScrollSentinel
               hasMore={Boolean(hasNextPage)}
               isFetchingNextPage={isFetchingNextPage}

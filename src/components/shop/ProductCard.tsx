@@ -103,6 +103,16 @@ export function ProductCard({
   const netCost = isCommission
     ? Math.max(0, product.dealFee || 0)
     : Math.max(0, product.actualPrice - product.offerPrice);
+  const discountPct =
+    product.actualPrice > 0 && product.actualPrice > netCost
+      ? Math.round(((product.actualPrice - netCost) / product.actualPrice) * 100)
+      : 0;
+  const dealBadge =
+    product.dealCategory === 'EXCHANGE'
+      ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
+      : product.dealCategory === 'EMPTY_BOX'
+        ? { label: 'Empty Box', cls: 'sv-deal-badge--info' }
+        : { label: 'Standard', cls: 'sv-deal-badge--standard' };
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -131,7 +141,7 @@ export function ProductCard({
         onTouchStart={triggerPreload}
       >
       <Card
-        className={`sv-product-card h-full ${className}`.trim()}
+        className={`sv-product-card sv-product-card--qc h-full ${className}`.trim()}
         media={
           <div
             className="sv-product-media"
@@ -188,16 +198,16 @@ export function ProductCard({
         }
       >
         <div className="flex flex-col gap-1.5 sm:gap-2 flex-1">
-          {(product.dealCategory === 'EXCHANGE' ||
-            product.dealCategory === 'EMPTY_BOX') && (
-            <div className="hidden sm:block">
-              <Chip tone="info">
-                {product.dealCategory === 'EXCHANGE'
-                  ? 'Exchange Deal'
-                  : 'Empty Box'}
-              </Chip>
-            </div>
-          )}
+          <div className="sv-meta-row">
+            <span className={`sv-deal-badge ${dealBadge.cls}`}>
+              {dealBadge.label}
+            </span>
+            {product.category && (
+              <span className="sv-micro text-ink-tertiary truncate">
+                {product.category}
+              </span>
+            )}
+          </div>
 
           <h3 className="sv-product-title text-ink">{product.name}</h3>
 
@@ -225,12 +235,19 @@ export function ProductCard({
           )}
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">
-            <span className="sv-body sm:sv-h2 font-bold text-accent tabular-nums">
+            <span className="sv-body sm:sv-h2 font-bold text-ink tabular-nums">
               {formatINR(netCost)}
             </span>
-            <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-              {formatINR(product.actualPrice)}
-            </span>
+            {product.actualPrice > netCost && (
+              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                {formatINR(product.actualPrice)}
+              </span>
+            )}
+            {discountPct > 0 && (
+              <span className="sv-discount-pill tabular-nums">
+                {discountPct}% OFF
+              </span>
+            )}
           </div>
 
           {showCommission && typeof mediatorCommission === 'number' && (
@@ -273,9 +290,9 @@ export function ProductCard({
                   href={orderUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="sv-card-ext-link hidden sm:inline-flex"
+                  className="sv-card-ext-link inline-flex"
                 >
-                  <span>View product</span>
+                  <span>Open Deal</span>
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               );

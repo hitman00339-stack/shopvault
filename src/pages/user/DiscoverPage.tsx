@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   MapPin,
+  RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
@@ -40,6 +41,11 @@ import { matchesProductCategory } from '../../data/categories';
 import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
 import { useCategories } from '../../hooks/useCategories';
 import { dedupeById } from '../../hooks/useInfiniteScroll';
+import {
+  loadMarketplaceCache,
+  saveMarketplaceCache,
+  useWakeupRetry,
+} from '../../hooks/useWakeupRetry';
 import { DISCOVER_LOCATIONS } from '../../data/deals';
 import type { OrderSubmission, Product } from '../../data/products';
 import {
@@ -108,8 +114,8 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
   const {
     data: normalPages,
     isLoading: productsLoading,
+    isFetching: productsFetching,
     isError: productsError,
-    error: productsErrorObj,
     refetch: refetchProducts,
     hasNextPage,
     isFetchingNextPage,
@@ -122,6 +128,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       'infinite',
     ],
     initialPageParam: 1,
+    retry: 0,
     queryFn: ({ pageParam }) =>
       fetchProductsPaginated({
         page: pageParam,
@@ -141,6 +148,7 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     queryFn: () =>
       fetchProductsPaginated({ page: 1, limit: 1, catalogType: 'FIXED' }),
     staleTime: 10 * 60 * 1000,
+    retry: 0,
   });
 
   const fixedCount = fixedCountData?.total ?? 0;
@@ -155,15 +163,46 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
     queryFn: () => fetchUserOrders({ take: 100 }),
   });
 
-  const products = useMemo(
+  const cacheKey = `discover-normal:${selectedProductCategory}`;
+  const [cachedSnapshot, setCachedSnapshot] = useState(() =>
+    loadMarketplaceCache<Product>(cacheKey),
+  );
+
+  useEffect(() => {
+    setCachedSnapshot(loadMarketplaceCache<Product>(cacheKey));
+  }, [cacheKey]);
+
+  const liveFetchedProducts = useMemo(
     () => dedupeById(normalPages?.pages.flatMap((p) => p.items) ?? []),
     [normalPages],
   );
-  const loading = productsLoading && products.length === 0 ? true : ordersLoading;
-  const productsErrorMessage =
-    productsErrorObj instanceof Error && productsErrorObj.message
-      ? productsErrorObj.message
-      : 'Could not reach the server. Please try again.';
+
+  useEffect(() => {
+    if (normalPages?.pages?.[0]) {
+      const total = normalPages.pages[0].total ?? liveFetchedProducts.length;
+      saveMarketplaceCache(cacheKey, liveFetchedProducts, total);
+      setCachedSnapshot({
+        items: liveFetchedProducts,
+        total,
+        savedAt: Date.now(),
+      });
+    }
+  }, [cacheKey, liveFetchedProducts, normalPages]);
+
+  const products =
+    liveFetchedProducts.length > 0
+      ? liveFetchedProducts
+      : cachedSnapshot?.items ?? [];
+
+  const wakeup = useWakeupRetry({
+    isError: productsError,
+    isFetching: productsFetching,
+    onRetry: () => void refetchProducts(),
+  });
+
+  const loading = productsLoading && products.length === 0 ? true : ordersLoading && products.length === 0;
+  const showWakeupSkeleton =
+    loading || (productsError && products.length === 0 && !wakeup.exhausted);
 
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounce(query, 300);
@@ -592,27 +631,65 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             </div>
           </section>
 
-          {loading ? (
+          {wakeup.isWaking && (
+            <div
+              className="sv-wakeup-bar"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 sv-label font-medium text-ink">
+                  <RefreshCw
+                    className={`w-4 h-4 text-accent shrink-0 ${
+                      productsFetching && !shouldReduceMotion ? 'animate-spin' : ''
+                    }`.trim()}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {productsFetching
+                      ? 'Connecting to live deals…'
+                      : `Starting server… retrying in ${wakeup.secondsLeft}s`}
+                  </span>
+                </span>
+                <span className="sv-micro text-ink-secondary tabular-nums shrink-0">
+                  Attempt {wakeup.retryAttempt}/{wakeup.maxRetries}
+                </span>
+              </div>
+              <div className="sv-wakeup-track" aria-hidden="true">
+                <div
+                  className="sv-wakeup-fill"
+                  style={{ width: `${wakeup.progressPct}%` }}
+                />
+              </div>
+              {products.length > 0 && (
+                <span className="sv-micro text-ink-secondary">
+                  Showing last saved deals while live drops refresh.
+                </span>
+              )}
+            </div>
+          )}
+
+          {showWakeupSkeleton ? (
             <div
               className="sv-product-grid"
               aria-busy="true"
               aria-label="Loading products"
             >
               {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
-                <Card key={idx} className="flex flex-col gap-3">
+                <Card key={idx} className="sv-product-card flex flex-col gap-3">
                   <Skeleton variant="card" />
                   <Skeleton variant="heading" />
                   <Skeleton variant="pill" />
                 </Card>
               ))}
             </div>
-          ) : productsError && products.length === 0 ? (
+          ) : productsError && wakeup.exhausted && products.length === 0 ? (
             <EmptyState
-              title="Unable to load deals"
-              description={productsErrorMessage}
+              title="Deals are taking longer than usual"
+              description="The server is still starting up. Tap retry to load the latest deals."
               action={{
                 label: 'Retry',
-                onClick: () => void refetchProducts(),
+                onClick: () => wakeup.triggerManualRetry(),
               }}
             />
           ) : (
