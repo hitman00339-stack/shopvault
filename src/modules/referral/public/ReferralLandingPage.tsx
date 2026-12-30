@@ -114,7 +114,7 @@ function ReferralLandingBody() {
               </span>
             </div>
 
-            <h1 className="sv-display rf-shimmer-text m-0">{campaign.heroHeadline}</h1>
+            <h1 className="rf-hero-title rf-shimmer-text m-0">{campaign.heroHeadline}</h1>
             <p className="sv-body text-ink-secondary m-0 max-w-2xl leading-relaxed">
               {campaign.heroSubtitle}
             </p>

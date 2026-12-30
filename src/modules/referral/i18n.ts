@@ -60,6 +60,7 @@ export interface ReferralDictionary {
   };
   register: {
     smsBadge: string;
+    loginSmsBadge: string;
     joinTitle: string;
     welcomeBackTitle: string;
     joinSubtitle: string;
@@ -69,8 +70,12 @@ export interface ReferralDictionary {
     inviteAttached: string;
     fullNameLabel: string;
     fullNamePlaceholder: string;
+    fullNameHelper: string;
     mobileLabel: string;
     mobilePlaceholder: string;
+    whatsappHelper: string;
+    loginHelper: string;
+    wakingUpBanner: string;
     consentPrefix: string;
     consentLink: string;
     consentSuffix: string;
@@ -223,7 +228,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       termsPrivacy: 'Terms & Privacy',
       shopvaultHome: 'ShopVault Home',
       stepsAriaLabel: 'Referral journey steps',
-      step1: 'Verify Mobile',
+      step1: 'Register',
       step2: 'Join Channel',
       step3: 'Send JOIN Code',
       step4: 'Earn Reward',
@@ -243,7 +248,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       manualApproval: 'Physical reward dispatch reviewed by admin',
       howItWorks: 'How it works',
       how1Title: 'Register with WhatsApp Number',
-      how1Desc: 'Register with your full name and WhatsApp number to unlock your unique link.',
+      how1Desc: 'No OTP needed — enter your full name and WhatsApp number to unlock your personal link.',
       how2Title: 'Join Channel & Send Code',
       how2Desc: 'Follow the WhatsApp Channel and send your unique code (e.g. JOIN QTR-82941) so we mark Contact Verified.',
       how3Title: 'Invite Genuine Friends',
@@ -262,18 +267,23 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       newMemberCta: 'New Member — Start Now',
     },
     register: {
-      smsBadge: 'Instant Mobile OTP via SMS',
+      smsBadge: 'No OTP needed — enter name & WhatsApp number',
+      loginSmsBadge: 'SMS OTP verification for Returning Sign In',
       joinTitle: 'Join Referral Campaign',
       welcomeBackTitle: 'Welcome Back',
-      joinSubtitle: 'Enter your name and 10-digit mobile number to unlock your personal referral link.',
-      loginSubtitle: 'Sign in using your registered 10-digit mobile number.',
+      joinSubtitle: 'Enter your full name and WhatsApp number to get your personal link instantly.',
+      loginSubtitle: 'Sign in with your registered mobile number via SMS OTP.',
       newMemberBtn: 'New Member — Start Now',
       returningBtn: 'Returning Sign In',
       inviteAttached: 'Referral invite attached:',
       fullNameLabel: 'Full Name',
       fullNamePlaceholder: 'Your full name',
+      fullNameHelper: 'Use the same name you have on WhatsApp.',
       mobileLabel: 'Mobile Number (10-digit Indian)',
       mobilePlaceholder: '9876543210',
+      whatsappHelper: 'Active WhatsApp number — no OTP required to register.',
+      loginHelper: 'An SMS OTP will be sent to this registered number.',
+      wakingUpBanner: 'Server is waking up — retrying automatically…',
       consentPrefix: 'I agree to the',
       consentLink: 'campaign rules and privacy notice',
       consentSuffix: ', including anti-fraud rules for duplicate and self-referred numbers.',
@@ -294,7 +304,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       toastOtpSent: 'SMS OTP sent to your mobile number.',
       toastVerified: 'Mobile verified! Welcome to the referral campaign.',
       errName: 'Please enter your full name.',
-      errMobile: 'Please enter a valid 10-digit Indian mobile number.',
+      errMobile: 'Please enter a valid WhatsApp number (10-digit Indian or E.164 like +63...).',
       errConsent: 'Please accept the campaign rules and privacy notice.',
       errOtpSend: 'Unable to send SMS OTP right now. Please try again.',
       errOtpDigits: 'Enter all 6 digits of your SMS OTP.',
@@ -385,8 +395,8 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       badge: 'Transparent Rules',
       title: 'Campaign Rules & Privacy Notice',
       subtitle: 'Clear SMS-only verification, honest WhatsApp Channel limits, and privacy-conscious data handling.',
-      smsTitle: 'SMS-Only OTP Verification',
-      smsBody: 'Registration and sign-in use Instant Mobile OTP via SMS for your 10-digit Indian mobile number. Each normalized mobile number may register only once per campaign.',
+      smsTitle: 'Instant Registration & Returning Sign-In',
+      smsBody: 'New member registration requires only your full name and WhatsApp number — no OTP needed. Returning Sign In uses SMS OTP to keep existing accounts protected on new devices. Each normalized WhatsApp number may register only once per campaign.',
       waTitle: 'WhatsApp Verification Honesty Disclosure',
       waBody: 'WhatsApp Channels do not provide a public API to verify individual follower/member identity or join/leave events. Contact Verified confirms that your unique code message was received from your registered WhatsApp number. Once Contact Verified, each referral counts immediately toward your target with no waiting period.',
       rulesTitle: 'Campaign Rules & Eligibility',
@@ -402,7 +412,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       codeLabel: 'Code:',
       inviteRecorded: 'Invite Recorded',
       invitedBy: 'Invited by {name}',
-      readyDesc: 'Your invite for {campaign} is ready. Verify your 10-digit mobile number via SMS OTP to activate your personal referral link.',
+      readyDesc: 'Your invite for {campaign} is ready. Enter your full name and WhatsApp number (no OTP needed) to activate your personal referral link.',
       continueBtn: 'Continue to Registration',
       unavailableTitle: 'Invite link unavailable',
       missingCode: 'Referral code is missing.',
@@ -427,7 +437,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       termsPrivacy: 'नियम और गोपनीयता',
       shopvaultHome: 'ShopVault होम',
       stepsAriaLabel: 'रेफ़रल प्रक्रिया के चरण',
-      step1: 'मोबाइल सत्यापित करें',
+      step1: 'रजिस्टर करें',
       step2: 'चैनल से जुड़ें',
       step3: 'JOIN कोड भेजें',
       step4: 'इनाम जीतें',
@@ -446,8 +456,8 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       retentionReview: 'सत्यापन पर तुरंत गिनती',
       manualApproval: 'इनाम भेजने का प्रबंधन एडमिन द्वारा',
       howItWorks: 'यह कैसे काम करता है',
-      how1Title: 'पंजीकरण और OTP सत्यापन',
-      how1Desc: 'अपना अनूठा रेफ़रल लिंक पाने के लिए नाम और WhatsApp नंबर से पंजीकरण करें।',
+      how1Title: 'WhatsApp नंबर से रजिस्टर करें',
+      how1Desc: 'OTP की ज़रूरत नहीं — अपना पूरा नाम और WhatsApp नंबर डालकर तुरंत लिंक पाएँ।',
       how2Title: 'चैनल जुड़ें और कोड भेजें',
       how2Desc: 'WhatsApp चैनल से जुड़ें और अपना विशिष्ट कोड (जैसे JOIN QTR-82941) भेजें ताकि आपका संपर्क सत्यापित हो सके।',
       how3Title: 'वास्तविक दोस्तों को आमंत्रित करें',
@@ -466,18 +476,23 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       newMemberCta: 'नए सदस्य — अभी शुरू करें',
     },
     register: {
-      smsBadge: 'SMS द्वारा तुरंत मोबाइल OTP',
+      smsBadge: 'OTP की ज़रूरत नहीं — नाम और WhatsApp नंबर दर्ज करें',
+      loginSmsBadge: 'पुराने सदस्य लॉगिन के लिए SMS OTP सत्यापन',
       joinTitle: 'रेफ़रल अभियान से जुड़ें',
       welcomeBackTitle: 'वापस स्वागत है',
-      joinSubtitle: 'अपना व्यक्तिगत रेफ़रल लिंक पाने के लिए नाम और 10 अंकों का मोबाइल नंबर दर्ज करें।',
-      loginSubtitle: 'अपने पंजीकृत 10 अंकों के मोबाइल नंबर से लॉगिन करें।',
+      joinSubtitle: 'अपना व्यक्तिगत रेफ़रल लिंक तुरंत पाने के लिए पूरा नाम और WhatsApp नंबर दर्ज करें।',
+      loginSubtitle: 'अपने पंजीकृत मोबाइल नंबर पर SMS OTP से लॉगिन करें।',
       newMemberBtn: 'नए सदस्य — अभी शुरू करें',
       returningBtn: 'पुराने सदस्य लॉगिन',
       inviteAttached: 'रेफ़रल आमंत्रण जुड़ा है:',
       fullNameLabel: 'पूरा नाम',
       fullNamePlaceholder: 'अपना पूरा नाम लिखें',
+      fullNameHelper: 'अपना पूरा नाम लिखें (जो WhatsApp पर उपयोग करते हैं)।',
       mobileLabel: 'मोबाइल नंबर (10 अंकों का भारतीय नंबर)',
       mobilePlaceholder: '9876543210',
+      whatsappHelper: 'अपना चालू WhatsApp नंबर दर्ज करें — OTP की ज़रूरत नहीं।',
+      loginHelper: 'डैशबोर्ड खोलने के लिए SMS OTP इसी नंबर पर भेजा जाएगा।',
+      wakingUpBanner: 'सर्वर शुरू हो रहा है — स्वतः फिर प्रयास हो रहा है…',
       consentPrefix: 'मैं',
       consentLink: 'अभियान के नियमों और गोपनीयता सूचना',
       consentSuffix: ' से सहमत हूँ, जिसमें डुप्लिकेट और स्व-रेफ़रल रोकने के नियम शामिल हैं।',
@@ -589,8 +604,8 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       badge: 'पारदर्शी नियम',
       title: 'अभियान के नियम और गोपनीयता सूचना',
       subtitle: 'स्पष्ट SMS-आधारित सत्यापन, WhatsApp चैनल सीमाओं की ईमानदार जानकारी और सुरक्षित डेटा प्रबंधन।',
-      smsTitle: 'केवल SMS OTP सत्यापन',
-      smsBody: 'पंजीकरण और लॉगिन के लिए आपके 10 अंकों के भारतीय मोबाइल नंबर पर SMS द्वारा OTP भेजा जाता है। प्रति अभियान प्रत्येक मोबाइल नंबर केवल एक बार पंजीकृत हो सकता है।',
+      smsTitle: 'आसान रजिस्ट्रेशन और सुरक्षित लॉगिन',
+      smsBody: 'नए सदस्य रजिस्ट्रेशन के लिए केवल पूरा नाम और WhatsApp नंबर चाहिए (OTP की ज़रूरत नहीं)। नए डिवाइस पर पुराने खाते में लॉगिन के लिए SMS OTP का उपयोग होता है। प्रति अभियान एक WhatsApp नंबर केवल एक बार पंजीकृत हो सकता है।',
       waTitle: 'WhatsApp सत्यापन की ईमानदार जानकारी',
       waBody: 'WhatsApp चैनल किसी सदस्य की व्यक्तिगत पहचान या चैनल से जुड़ने/छोड़ने की स्वचालित जांच के लिए सार्वजनिक API नहीं देते। "संपर्क सत्यापित" (Contact Verified) यह पुष्टि करता है कि आपका विशिष्ट कोड संदेश आपके पंजीकृत WhatsApp नंबर से प्राप्त हुआ है। संपर्क सत्यापित होते ही प्रत्येक रेफ़रल बिना किसी प्रतीक्षा अवधि के तुरंत आपके लक्ष्य में गिना जाता है।',
       rulesTitle: 'अभियान के नियम और पात्रता',
@@ -606,7 +621,7 @@ export const REFERRAL_DICTIONARIES: Record<ReferralLang, ReferralDictionary> = {
       codeLabel: 'कोड:',
       inviteRecorded: 'आमंत्रण दर्ज हुआ',
       invitedBy: '{name} द्वारा आमंत्रित',
-      readyDesc: '{campaign} के लिए आपका आमंत्रण तैयार है। अपना व्यक्तिगत रेफ़रल लिंक सक्रिय करने के लिए 10 अंकों के मोबाइल नंबर से SMS OTP सत्यापित करें।',
+      readyDesc: '{campaign} के लिए आपका आमंत्रण तैयार है। अपना व्यक्तिगत रेफ़रल लिंक सक्रिय करने के लिए नाम और WhatsApp नंबर दर्ज करें (OTP की ज़रूरत नहीं)।',
       continueBtn: 'पंजीकरण जारी रखें',
       unavailableTitle: 'आमंत्रण लिंक उपलब्ध नहीं है',
       missingCode: 'रेफ़रल कोड अनुपलब्ध है।',

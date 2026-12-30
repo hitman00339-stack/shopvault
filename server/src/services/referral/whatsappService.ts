@@ -88,6 +88,27 @@ function extractProvidedJoinToken(rawText: string): string {
   return cleaned || 'N/A';
 }
 
+function buildIncompleteJoinReply(
+  providedCode: string,
+  dashboardUrl: string,
+): string {
+  const hasPartial = Boolean(providedCode && providedCode !== 'N/A');
+  return [
+    '⚠️ *Incomplete JOIN Code*',
+    '',
+    'Hi *there*,',
+    hasPartial
+      ? `The JOIN code you sent (*${providedCode}*) looks incomplete.`
+      : 'It looks like your JOIN code is missing.',
+    '',
+    'Please copy and send your *full* JOIN code from your dashboard:',
+    dashboardUrl,
+    '',
+    '*Format Example:*',
+    '• *JOIN ABC-12345*',
+  ].join('\n');
+}
+
 function buildInvalidJoinReply(
   providedCode: string,
   dashboardUrl: string,
@@ -103,7 +124,8 @@ function buildInvalidJoinReply(
     'Please copy your exact JOIN code from your dashboard:',
     dashboardUrl,
     '',
-    'Format: *JOIN ABC-12345*',
+    '*Format Example:*',
+    '• *JOIN ABC-12345*',
   ].join('\n');
 }
 
@@ -116,27 +138,77 @@ function buildExpiredJoinReply(
     '⏳ *JOIN Code Expired*',
     '',
     `Hi *${displayName}*,`,
-    'This JOIN code has expired. Please open your referral dashboard to generate a fresh code:',
+    'This JOIN code has expired. Please open your referral dashboard to get a fresh code:',
     dashboardUrl,
     '',
-    'Format: *JOIN ABC-12345*',
+    '*Format Example:*',
+    '• *JOIN ABC-12345*',
   ].join('\n');
 }
 
 function buildUsedJoinReply(
   dashboardUrl: string,
   participantName?: string | null,
+  options?: { verifiedCode?: string | null; referralLink?: string | null },
 ): string {
   const displayName = formatParticipantDisplayName(participantName);
+  if (options?.verifiedCode && participantName) {
+    return [
+      '✅ *Already Verified!*',
+      '',
+      `Hi *${displayName}*,`,
+      `Your WhatsApp number is already Contact Verified for *${options.verifiedCode}*.`,
+      'No duplicate count was added — your progress is safely saved.',
+      ...(options.referralLink
+        ? ['', '🔗 *Your Referral Link:*', options.referralLink]
+        : []),
+      '',
+      '📊 *Track your progress:*',
+      dashboardUrl,
+    ].join('\n');
+  }
   return [
     'ℹ️ *JOIN Code Already Used*',
     '',
     `Hi *${displayName}*,`,
     'This JOIN code has already been used.',
     '',
-    'Track your progress on your referral dashboard:',
+    '📊 *Referral Dashboard:*',
     dashboardUrl,
   ].join('\n');
+}
+
+function buildHelpMenuReply(
+  dashboardUrl: string,
+  browseUrl: string,
+): string {
+  return [
+    '👋 *Welcome to ShopVault!*',
+    '',
+    'Hi there! Choose a quick command below:',
+    '',
+    '• *JOIN ABC-12345* — verify your WhatsApp for referrals',
+    '• *BUY <product or ASIN>* — get product details & image',
+    '• *MERA ORDER* — check your latest orders',
+    '• *INVOICE <order no>* — resend your PDF invoice',
+    '',
+    '📊 *Referral Dashboard:*',
+    dashboardUrl,
+    '',
+    '🛍️ *Browse Live Deals:*',
+    browseUrl,
+  ].join('\n');
+}
+
+const GREETING_OR_HELP_REGEX =
+  /^(?:hi+|hello+|hey+|helo+|hlo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|start|help|menu|commands?|info|bot|\?+)[!.,?\s]*$/i;
+
+function isGreetingOrHelpMessage(text: string): boolean {
+  const cleaned = String(text ?? '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]+/gu, '')
+    .trim();
+  if (!cleaned || cleaned.length > 32) return false;
+  return GREETING_OR_HELP_REGEX.test(cleaned);
 }
 
 function buildAlreadyRegisteredWhatsappReply(dashboardUrl: string): string {
@@ -187,7 +259,7 @@ export interface NormalizedIncomingMessage {
 
 export interface ProcessIncomingResult {
   matched: boolean;
-  kind: 'join' | 'product' | 'order' | 'confirmation' | 'support' | 'ai' | 'ignored';
+  kind: 'join' | 'help' | 'product' | 'order' | 'confirmation' | 'support' | 'ai' | 'ignored';
   reason?: string;
   participantId?: string;
   repliesSent: number;
@@ -677,7 +749,7 @@ function formatProductPriceLine(product: PublicProductCandidate): string {
   if (Number.isFinite(product.actualPrice) && product.actualPrice > 0) {
     parts.push(`MRP: ₹${product.actualPrice}`);
   }
-  return parts.length > 0 ? parts.join(' | ') : 'Price: Check link';
+  return parts.length > 0 ? parts.join(' · ') : 'Price: Check link';
 }
 
 function resolveSendableProductImageUrl(
@@ -1063,7 +1135,7 @@ export async function processIncomingWhatsappMessage(params: {
     };
 
     if (!code) {
-      return sendJoinFailureOnce('no-code', buildInvalidJoinReply(providedCode, dashboardUrl));
+      return sendJoinFailureOnce('no-code', buildIncompleteJoinReply(providedCode, dashboardUrl));
     }
 
     const participant = await prisma.referralParticipant.findUnique({
@@ -1094,9 +1166,17 @@ export async function processIncomingWhatsappMessage(params: {
       : null;
 
     if (participant.whatsappVerifyCodeUsedAt || participant.contactVerifiedAt) {
+      const existingRefCode = participant.referralCodes[0]?.code ?? '';
+      const existingRefLink = existingRefCode ? `${publicAppUrl}/r/${existingRefCode}` : null;
       return sendJoinFailureOnce(
         'code-already-used',
-        buildUsedJoinReply(dashboardUrl, safeKnownName),
+        buildUsedJoinReply(
+          dashboardUrl,
+          safeKnownName,
+          safeKnownName
+            ? { verifiedCode: code, referralLink: existingRefLink }
+            : undefined,
+        ),
         participant.id,
       );
     }
@@ -1492,6 +1572,30 @@ export async function processIncomingWhatsappMessage(params: {
       kind: 'product',
       reason: productRes.matchCount === 0 ? 'product-not-found' : undefined,
       repliesSent: productRes.repliesSent,
+    };
+  }
+
+  // Priority 5.5: Fast deterministic greeting / help menu (zero AI latency)
+  if (isGreetingOrHelpMessage(textBody)) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return {
+        matched: false,
+        kind: 'help',
+        reason: 'rate-limited',
+        repliesSent: 0,
+        rateLimited: true,
+      };
+    }
+    const helpRes = await sendWhatsAppText(
+      replyTarget,
+      buildHelpMenuReply(dashboardUrl, publicAppUrl),
+    );
+    return {
+      matched: true,
+      kind: 'help',
+      reason: 'help-menu-sent',
+      repliesSent: helpRes.ok ? 1 : 0,
     };
   }
 

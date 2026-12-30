@@ -558,7 +558,15 @@ function ReferralDashboardBody() {
         {/* My Referrals */}
         <section className="flex flex-col gap-3">
           <h2 className="sv-h2 text-ink m-0">{t.dashboard.myReferralsTitle}</h2>
-          {(referralsQuery.data?.items ?? []).length === 0 ? (
+          {referralsQuery.isError ? (
+            <div className="rf-glass-card p-6">
+              <EmptyState
+                title={t.dashboard.loadErrorTitle}
+                description={t.dashboard.loadErrorDesc}
+                action={{ label: t.dashboard.retry, onClick: () => void referralsQuery.refetch() }}
+              />
+            </div>
+          ) : (referralsQuery.data?.items ?? []).length === 0 ? (
             <div className="rf-glass-card p-6">
               <EmptyState
                 title={t.dashboard.noReferralsTitle}

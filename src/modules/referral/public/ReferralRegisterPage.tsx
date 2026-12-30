@@ -11,6 +11,7 @@ import {
   User,
 } from 'lucide-react';
 import { Button, Input, Toast } from '../../../components/ui';
+import { SERVER_RETRY_EVENT } from '../../../lib/apiClient';
 import {
   clearReferralSessionToken,
   clearStoredAttribution,
@@ -48,9 +49,23 @@ function ReferralRegisterBody() {
   const [cooldownSec, setCooldownSec] = useState(0);
 
   const [busy, setBusy] = useState(false);
+  const [wakingUp, setWakingUp] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+
+  useEffect(() => {
+    const requested = searchParams.get('mode') === 'login' ? 'login' : 'register';
+    setMode(requested);
+    setStep('details');
+    setErrorMsg(null);
+  }, [searchParams]);
+
+  useEffect(() => {
+    const onRetry = () => setWakingUp(true);
+    window.addEventListener(SERVER_RETRY_EVENT, onRetry);
+    return () => window.removeEventListener(SERVER_RETRY_EVENT, onRetry);
+  }, []);
 
   const attribution = getStoredAttribution();
   const otpValue = otpDigits.join('');
@@ -179,6 +194,7 @@ function ReferralRegisterBody() {
         setErrorMsg(err instanceof Error ? err.message : 'Registration could not be completed.');
       } finally {
         setBusy(false);
+        setWakingUp(false);
       }
       return;
     }
@@ -219,6 +235,7 @@ function ReferralRegisterBody() {
       setErrorMsg(err instanceof Error ? err.message : t.register.errOtpSend);
     } finally {
       setBusy(false);
+      setWakingUp(false);
     }
   };
 
@@ -266,6 +283,7 @@ function ReferralRegisterBody() {
       setErrorMsg(err instanceof Error ? err.message : t.register.errVerifyFailed);
     } finally {
       setBusy(false);
+      setWakingUp(false);
     }
   };
 
@@ -282,11 +300,15 @@ function ReferralRegisterBody() {
       <motion.header
         {...slideMotion}
         transition={{ type: 'spring', stiffness: 280, damping: 24 }}
-        className="flex flex-col items-center text-center gap-3"
+        className="flex flex-col items-center text-center gap-3 px-1"
       >
-        <span className="sv-chip rf-shimmer-badge font-bold inline-flex items-center gap-1.5 px-4 py-1.5">
-          <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>{t.register.smsBadge}</span>
+        <span className="sv-chip rf-shimmer-badge font-bold inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-center leading-snug max-w-full whitespace-normal">
+          {mode === 'register' ? (
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{mode === 'register' ? t.register.smsBadge : t.register.loginSmsBadge}</span>
         </span>
         <h1 className="sv-h1 rf-shimmer-text m-0">
           {mode === 'register' ? t.register.joinTitle : t.register.welcomeBackTitle}
@@ -335,14 +357,22 @@ function ReferralRegisterBody() {
       </div>
 
       {mode === 'register' && attribution.code && (
-        <div
-          className="p-3 rounded-[var(--r-md)] border border-line flex items-center justify-center gap-2"
-          style={{ backgroundColor: 'var(--success-soft)' }}
-        >
+        <div className="rf-referrer-banner p-3.5 flex items-center justify-center gap-2 text-center">
           <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
-          <span className="sv-label text-ink">
+          <span className="sv-label text-ink break-words">
             {t.register.inviteAttached} <strong>{attribution.code}</strong>
           </span>
+        </div>
+      )}
+
+      {wakingUp && busy && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rf-wake-banner p-3 flex items-center justify-center gap-2 sv-label text-center"
+        >
+          <span className="sv-spinner shrink-0" aria-hidden="true" />
+          <span>{t.register.wakingUpBanner}</span>
         </div>
       )}
 
@@ -368,6 +398,7 @@ function ReferralRegisterBody() {
                   {...slideMotion}
                   transition={{ duration: 0.24 }}
                   onSubmit={handlePrimarySubmit}
+                  noValidate
                   className="flex flex-col gap-4"
                 >
                   {mode === 'register' && (
@@ -382,7 +413,7 @@ function ReferralRegisterBody() {
                         required
                       />
                       <span className="sv-micro text-ink-tertiary">
-                        अपना पूरा नाम लिखें (जो WhatsApp पर उपयोग करते हैं)।
+                        {t.register.fullNameHelper}
                       </span>
                     </div>
                   )}
@@ -400,8 +431,8 @@ function ReferralRegisterBody() {
                     />
                     <span className="sv-micro text-ink-tertiary">
                       {mode === 'register'
-                        ? 'अपना चालू WhatsApp नंबर दर्ज करें — OTP की ज़रूरत नहीं।'
-                        : 'डैशबोर्ड खोलने के लिए SMS OTP इसी नंबर पर भेजा जाएगा।'}
+                        ? t.register.whatsappHelper
+                        : t.register.loginHelper}
                     </span>
                   </div>
 

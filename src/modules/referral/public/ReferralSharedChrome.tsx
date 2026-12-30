@@ -40,12 +40,14 @@ export function ReferralStepChips({
                   : ''
             }`.trim()}
           >
-            {isDone ? (
-              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <span className="tabular-nums">{step.num}.</span>
-            )}
-            <span>{step.label}</span>
+            <span className="rf-step-num" aria-hidden="true">
+              {isDone ? (
+                <Check className="w-3 h-3 shrink-0" />
+              ) : (
+                <span className="tabular-nums">{step.num}</span>
+              )}
+            </span>
+            <span className="rf-step-label">{step.label}</span>
           </li>
         );
       })}
@@ -98,11 +100,11 @@ function ReferralShellInner({ children }: { children: ReactNode }) {
       </div>
 
       <header className="rf-topbar">
-        <div className="rf-container py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="rf-container py-2.5 lg:py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4">
+          <div className="flex items-center justify-between gap-2 min-w-0 lg:shrink-0">
             <Link
               to="/referral"
-              className="inline-flex items-center gap-2 text-ink no-underline min-h-11 shrink-0"
+              className="inline-flex items-center gap-2 text-ink no-underline min-h-11 min-w-0 shrink-0"
               aria-label="ShopVault Referral Home"
             >
               <span className="hidden sm:inline-flex rf-sticker w-9 h-9 rounded-[var(--r-md)]">
@@ -116,15 +118,49 @@ function ReferralShellInner({ children }: { children: ReactNode }) {
               </span>
             </Link>
 
-            <Link
-              to="/referral/register"
-              className="sm:hidden rf-glow-btn inline-flex items-center justify-center px-3.5 rounded-full sv-label font-bold no-underline whitespace-nowrap shrink-0"
-            >
-              {t.chrome.joinNow}
-            </Link>
+            <div className="flex items-center gap-1.5 shrink-0 lg:hidden">
+              <button
+                type="button"
+                onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
+                aria-label={t.chrome.langSwitchLabel}
+                className="sm:hidden rf-lang-chip-mobile"
+              >
+                {lang === 'en' ? t.chrome.langHindi : t.chrome.langEnglish}
+              </button>
+
+              <div
+                className="hidden sm:inline-flex rf-lang-toggle"
+                role="group"
+                aria-label={t.chrome.langSwitchLabel}
+              >
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  aria-pressed={lang === 'en'}
+                  className={`rf-lang-btn ${lang === 'en' ? 'rf-lang-btn--active' : ''}`.trim()}
+                >
+                  {t.chrome.langEnglish}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('hi')}
+                  aria-pressed={lang === 'hi'}
+                  className={`rf-lang-btn ${lang === 'hi' ? 'rf-lang-btn--active' : ''}`.trim()}
+                >
+                  {t.chrome.langHindi}
+                </button>
+              </div>
+
+              <Link
+                to="/referral/register"
+                className="rf-glow-btn rf-header-cta inline-flex items-center justify-center px-3.5 sm:px-4 rounded-full sv-label font-bold no-underline whitespace-nowrap shrink-0"
+              >
+                {t.chrome.joinNow}
+              </Link>
+            </div>
           </div>
 
-          <nav aria-label="Referral navigation" className="rf-nav-strip">
+          <nav aria-label="Referral navigation" className="rf-nav-strip lg:justify-center">
             {navItems.map((item) => {
               const active = isNavActive(item.to, item.end);
               return (
@@ -149,9 +185,11 @@ function ReferralShellInner({ children }: { children: ReactNode }) {
                 </NavLink>
               );
             })}
+          </nav>
 
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
             <div
-              className="inline-flex rf-lang-toggle ml-1"
+              className="inline-flex rf-lang-toggle"
               role="group"
               aria-label={t.chrome.langSwitchLabel}
             >
@@ -175,11 +213,11 @@ function ReferralShellInner({ children }: { children: ReactNode }) {
 
             <Link
               to="/referral/register"
-              className="hidden sm:inline-flex rf-glow-btn items-center justify-center px-5 rounded-full sv-label font-semibold no-underline whitespace-nowrap shrink-0 ml-1"
+              className="rf-glow-btn rf-header-cta inline-flex items-center justify-center px-5 rounded-full sv-label font-semibold no-underline whitespace-nowrap shrink-0"
             >
               {t.chrome.participateNow}
             </Link>
-          </nav>
+          </div>
         </div>
       </header>
 

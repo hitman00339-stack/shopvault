@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { getRequestBaseUrl } from '../../utils/productImage';
+import { getLast10Digits } from '../../utils/referral/phone';
 import {
   sha256Hex,
   timingSafeEqualHex,
@@ -178,11 +179,13 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
       kind: string;
       matched: boolean;
       repliesSent: number;
+      durationMs: number;
       reason?: string;
       rateLimited?: boolean;
     }> = [];
 
     for (const msg of messages) {
+      const startedAt = Date.now();
       const outcome = await processIncomingWhatsappMessage({
         fromPhone: msg.fromPhone,
         replyTo: msg.replyTo,
@@ -190,11 +193,24 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
         messageId: msg.messageId,
         reqBaseUrl,
       });
+      const durationMs = Date.now() - startedAt;
+      const outcomeLabel =
+        outcome.reason ?? (outcome.matched ? 'matched' : 'unmatched');
+      const phoneLast4 = getLast10Digits(msg.fromPhone).slice(-4) || '????';
+      console.info('[whatsapp-webhook]', {
+        kind: outcome.kind,
+        outcome: outcomeLabel,
+        phoneLast4,
+        repliesSent: outcome.repliesSent,
+        durationMs,
+        ...(outcome.rateLimited ? { rateLimited: true } : {}),
+      });
       results.push({
         messageId: msg.messageId,
         kind: outcome.kind,
         matched: outcome.matched,
         repliesSent: outcome.repliesSent,
+        durationMs,
         ...(outcome.reason ? { reason: outcome.reason } : {}),
         ...(outcome.rateLimited ? { rateLimited: true } : {}),
       });

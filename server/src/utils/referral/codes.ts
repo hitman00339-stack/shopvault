@@ -34,7 +34,7 @@ export function generateWhatsappVerifyCode(): string {
 export function extractJoinCodeFromMessage(text: string | null | undefined): string | null {
   const raw = String(text ?? '').trim().toUpperCase();
   if (!raw) return null;
-  const joinMatch = raw.match(/\bJOIN\s+([A-Z]{3}-\d{5})\b/);
+  const joinMatch = raw.match(/\bJOIN[\s:,-]+([A-Z]{3}-\d{5})\b/);
   if (joinMatch?.[1]) return joinMatch[1];
   const bareMatch = raw.match(/\b([A-Z]{3}-\d{5})\b/);
   return bareMatch?.[1] ?? null;
