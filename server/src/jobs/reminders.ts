@@ -8,6 +8,7 @@ import { cleanupOldSupabaseUploads } from '../utils/supabaseStorage';
 import {
   buildMediatorReminderHindiMessage,
   getShortProductName,
+  isOmniDimVoiceDisabled,
   triggerAbandonedCartCall,
   triggerAdminExchangeAlertCall,
   triggerHindiVoiceCall,
@@ -328,20 +329,24 @@ export async function processMediatorTenDayReminders(): Promise<{
 
     // Keep existing voice call only on the first reminder to avoid daily call spam
     if (nextReminderCount === 1 && targetVoicePhone && cleanMedName) {
-      tasks.push(
-        triggerHindiVoiceCall(
-          targetVoicePhone,
-          buildMediatorReminderHindiMessage(shortProductName),
-          {
-            type: 'MEDIATOR_REMINDER',
-            orderId: order.id,
-            orderRef,
-            mediatorId: mediatorUser?.id,
-            mediatorName: mediatorDisplayName,
-            productName: shortProductName,
-          },
-        ),
-      );
+      if (isOmniDimVoiceDisabled()) {
+        console.info('OmniDimension voice call skipped (disabled/no balance)');
+      } else {
+        tasks.push(
+          triggerHindiVoiceCall(
+            targetVoicePhone,
+            buildMediatorReminderHindiMessage(shortProductName),
+            {
+              type: 'MEDIATOR_REMINDER',
+              orderId: order.id,
+              orderRef,
+              mediatorId: mediatorUser?.id,
+              mediatorName: mediatorDisplayName,
+              productName: shortProductName,
+            },
+          ).catch(() => false),
+        );
+      }
     }
 
     await Promise.allSettled(tasks);

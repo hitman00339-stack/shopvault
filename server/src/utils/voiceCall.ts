@@ -24,6 +24,21 @@ export function buildAbandonedCartHindiMessage(productName: string): string {
   return `नमस्ते, मैं ShopVault से बोल रहा हूँ। आपने 10 मिनट पहले ${shortName} देखा था लेकिन ऑर्डर नहीं किया। क्या आपको कोई दिक्कत आ रही है, या आप इसे खरीदना नहीं चाहते?`;
 }
 
+export function isOmniDimVoiceDisabled(): boolean {
+  return (
+    String(process.env.DISABLE_OMNIDIM_VOICE ?? '').trim().toLowerCase() === 'true' ||
+    !process.env.OMNIDIM_API_KEY?.trim()
+  );
+}
+
+export function isOmniDimPaymentRequiredError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const obj = err as { status?: unknown; statusCode?: unknown; message?: unknown; code?: unknown };
+  if (obj.status === 402 || obj.statusCode === 402) return true;
+  const msg = `${String(obj.code ?? '')} ${String(obj.message ?? '')}`;
+  return /\b402\b|payment_required|insufficient\s+(balance|credits|funds)/i.test(msg);
+}
+
 /**
  * Triggers an OmniDimension voice call in Hindi without crashing the caller on failure.
  */
@@ -32,6 +47,11 @@ export async function triggerHindiVoiceCall(
   messageContext: string,
   extraContext: Record<string, unknown> = {},
 ): Promise<boolean> {
+  if (isOmniDimVoiceDisabled()) {
+    console.info('OmniDimension voice call skipped (disabled/no balance)');
+    return false;
+  }
+
   if (!phoneNumber || !phoneNumber.replace(/\D/g, '')) {
     console.warn('Skipping Hindi voice call: missing phone number.');
     return false;
@@ -51,7 +71,11 @@ export async function triggerHindiVoiceCall(
     );
     return true;
   } catch (err) {
-    console.warn('triggerHindiVoiceCall handled error:', err);
+    if (isOmniDimPaymentRequiredError(err)) {
+      console.info('OmniDimension voice call skipped (disabled/no balance)');
+      return false;
+    }
+    console.warn('triggerHindiVoiceCall handled error:', err instanceof Error ? err.message : 'unknown');
     return false;
   }
 }

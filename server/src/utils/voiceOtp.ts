@@ -59,6 +59,16 @@ export async function dispatchVoiceCall(
   callContext: Record<string, unknown>,
   label: string,
 ): Promise<void> {
+  if (
+    String(process.env.DISABLE_OMNIDIM_VOICE ?? '').trim().toLowerCase() === 'true' ||
+    !process.env.OMNIDIM_API_KEY?.trim()
+  ) {
+    const err = new Error('OmniDimension voice call skipped (disabled/no balance)');
+    (err as Error & { status?: number; code?: string }).status = 503;
+    (err as Error & { status?: number; code?: string }).code = 'OMNIDIM_DISABLED';
+    throw err;
+  }
+
   try {
     const client = await getOmniDimClient();
     const formattedNumber = normalizePhoneForVoice(phoneNumber);
@@ -87,7 +97,15 @@ export async function dispatchVoiceCall(
       call_context: normalizedContext,
     });
   } catch (error) {
-    console.error(`Failed to dispatch OmniDimension ${label}:`, error);
+    const obj = error && typeof error === 'object' ? (error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown }) : null;
+    const msg = obj ? `${String(obj.code ?? '')} ${String(obj.message ?? '')}` : '';
+    const isPaymentErr =
+      obj?.status === 402 ||
+      obj?.statusCode === 402 ||
+      /\b402\b|payment_required|insufficient\s+(balance|credits|funds)/i.test(msg);
+    if (!isPaymentErr) {
+      console.error(`Failed to dispatch OmniDimension ${label}:`, error);
+    }
     throw error;
   }
 }
