@@ -455,3 +455,53 @@ export async function sendOverdueReviewReminderEmail(
     throw new Error(result.error.message || 'Failed to send overdue review reminder email.');
   }
 }
+
+export async function sendMediatorDailyDigestEmail(
+  recipientEmail: string,
+  params: {
+    mediatorName: string;
+    pendingCount: number;
+    items: Array<{
+      orderRef: string;
+      productName: string;
+      reviewerName?: string;
+      daysOverdue: number;
+    }>;
+    dashboardUrl: string;
+  },
+): Promise<void> {
+  const resend = getResendClient();
+  const topItems = params.items.slice(0, 5);
+  const extraCount = Math.max(0, params.pendingCount - topItems.length);
+  const metaRows = topItems.map((item) => ({
+    label: `Order #${item.orderRef} (${item.daysOverdue}d overdue)`,
+    value: item.reviewerName
+      ? `${item.productName} — ${item.reviewerName}`
+      : item.productName,
+  }));
+  if (extraCount > 0) {
+    metaRows.push({
+      label: 'More Pending',
+      value: `+${extraCount} additional deal(s)`,
+    });
+  }
+
+  const html = renderMinimalEmailLayout({
+    eyebrow: 'DAILY PENDING REVIEWS SUMMARY',
+    title: `${params.pendingCount} pending review(s) awaiting action`,
+    lead: `Hi ${params.mediatorName}, here is your daily summary of verified deals pending review or rating proof.`,
+    metaRows,
+    footer: `Open your pending reviews: ${params.dashboardUrl}`,
+  });
+
+  const result = await resend.emails.send({
+    from: `ShopVault Queue <${getFromEmail()}>`,
+    to: [recipientEmail],
+    subject: `ShopVault: ${params.pendingCount} pending review(s) awaiting action`,
+    html,
+  });
+
+  if (result.error) {
+    throw new Error(result.error.message || 'Failed to send mediator daily digest email.');
+  }
+}

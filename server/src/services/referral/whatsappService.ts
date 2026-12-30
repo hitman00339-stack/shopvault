@@ -37,16 +37,105 @@ const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
 const MAX_TRACKED_KEYS = 10_000;
 const DEFAULT_PUBLIC_APP_URL = 'https://shopvault-two.vercel.app';
-const INVALID_JOIN_NOT_FOUND_REPLY =
-  '❌ Invalid JOIN code. Please check your referral dashboard and send the exact JOIN code shown there.';
-const INVALID_JOIN_EXPIRED_REPLY =
-  '❌ This JOIN code has expired. Please open your referral dashboard to generate a fresh code.';
-const INVALID_JOIN_USED_REPLY =
-  '❌ This JOIN code has already been used.';
-const INVALID_JOIN_MISMATCH_REPLY =
-  '❌ This WhatsApp number does not match the mobile number registered for this JOIN code.';
-const HELP_FALLBACK_REPLY =
-  'Send JOIN <CODE> from your referral dashboard to verify, or BUY <product> to view product details.';
+
+function formatParticipantDisplayName(rawName: string | null | undefined): string {
+  const cleaned = String(rawName ?? '')
+    .replace(/[*_~`\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  return cleaned || 'there';
+}
+
+function extractProvidedJoinToken(rawText: string): string {
+  const raw = String(rawText ?? '').trim();
+  if (!raw) return 'N/A';
+  const afterJoin = raw.replace(/^[^A-Z0-9]*JOIN\b[:\s-]*/i, '').trim();
+  const firstToken = (afterJoin || raw).split(/\s+/)[0] ?? '';
+  const cleaned = firstToken
+    .replace(/[*_~`\r\n]+/g, '')
+    .replace(/^[.,;:!?()[\]{}]+|[.,;:!?()[\]{}]+$/g, '')
+    .trim()
+    .slice(0, 32);
+  return cleaned || 'N/A';
+}
+
+function buildInvalidJoinReply(
+  providedCode: string,
+  dashboardUrl: string,
+  participantName?: string | null,
+): string {
+  const displayName = formatParticipantDisplayName(participantName);
+  return [
+    '❌ *Invalid JOIN Code*',
+    '',
+    `Hi *${displayName}*,`,
+    `The JOIN code you sent (*${providedCode}*) is invalid or not found.`,
+    '',
+    'Please copy your exact JOIN code from your dashboard:',
+    dashboardUrl,
+    '',
+    'Format: *JOIN ABC-12345*',
+  ].join('\n');
+}
+
+function buildExpiredJoinReply(
+  dashboardUrl: string,
+  participantName?: string | null,
+): string {
+  const displayName = formatParticipantDisplayName(participantName);
+  return [
+    '⏳ *JOIN Code Expired*',
+    '',
+    `Hi *${displayName}*,`,
+    'This JOIN code has expired. Please open your referral dashboard to generate a fresh code:',
+    dashboardUrl,
+    '',
+    'Format: *JOIN ABC-12345*',
+  ].join('\n');
+}
+
+function buildUsedJoinReply(
+  dashboardUrl: string,
+  participantName?: string | null,
+): string {
+  const displayName = formatParticipantDisplayName(participantName);
+  return [
+    'ℹ️ *JOIN Code Already Used*',
+    '',
+    `Hi *${displayName}*,`,
+    'This JOIN code has already been used.',
+    '',
+    'Track your progress on your referral dashboard:',
+    dashboardUrl,
+  ].join('\n');
+}
+
+function buildMismatchJoinReply(dashboardUrl: string): string {
+  return [
+    '❌ *WhatsApp Number Mismatch*',
+    '',
+    'Hi *there*,',
+    'This WhatsApp number does not match the mobile number registered for this JOIN code.',
+    '',
+    'Please send it from your registered WhatsApp number or check your dashboard:',
+    dashboardUrl,
+    '',
+    'Format: *JOIN ABC-12345*',
+  ].join('\n');
+}
+
+function buildHelpFallbackReply(dashboardUrl: string): string {
+  return [
+    '👋 *ShopVault WhatsApp Assistant*',
+    '',
+    '• *Verify referral:* send *JOIN ABC-12345*',
+    '• *Check a deal:* send *BUY <product or ASIN>*',
+    '',
+    '📊 *Referral dashboard:*',
+    dashboardUrl,
+  ].join('\n');
+}
 
 export interface NormalizedIncomingMessage {
   provider: WhatsappProviderName;
@@ -574,11 +663,20 @@ export async function handleProductInquiry(params: {
   })) as PublicProductCandidate[];
 
   if (products.length === 0) {
-    await sendWhatsAppText(
+    const sendRes = await sendWhatsAppText(
       params.fromPhone,
-      `Sorry, we could not find a matching public product for "${parsed.value}". Browse live deals on ShopVault: ${publicAppUrl}`,
+      [
+        '🔎 *No Matching Product Found*',
+        '',
+        `Sorry, we could not find a public product matching *${parsed.value}*.`,
+        '',
+        'Browse live deals on ShopVault:',
+        publicAppUrl,
+        '',
+        'Try: *BUY <product name or ASIN>*',
+      ].join('\n'),
     );
-    return { handled: true, matchCount: 0, repliesSent: 1 };
+    return { handled: true, matchCount: 0, repliesSent: sendRes.ok ? 1 : 0 };
   }
 
   if (products.length === 1) {
@@ -586,10 +684,12 @@ export async function handleProductInquiry(params: {
     const orderLink = buildProductOrderLink(p, publicAppUrl);
     const shortDesc = cleanShortDescription(p.description, 140);
     const lines = [
-      p.name,
+      `*${p.name}*`,
       formatProductPriceLine(p),
       ...(shortDesc ? [shortDesc] : []),
-      `Order here: ${orderLink}`,
+      '',
+      '🛒 *Order here:*',
+      orderLink,
     ];
     const caption = lines.join('\n');
     const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
@@ -600,19 +700,19 @@ export async function handleProductInquiry(params: {
         return { handled: true, matchCount: 1, repliesSent: 1 };
       }
     }
-    await sendWhatsAppText(params.fromPhone, caption);
-    return { handled: true, matchCount: 1, repliesSent: 1 };
+    const textRes = await sendWhatsAppText(params.fromPhone, caption);
+    return { handled: true, matchCount: 1, repliesSent: textRes.ok ? 1 : 0 };
   }
 
   const listLines = products.map((p, idx) => {
     const orderLink = buildProductOrderLink(p, publicAppUrl);
-    return `${idx + 1}. ${p.name}\n${formatProductPriceLine(p)}\n${orderLink}`;
+    return `${idx + 1}. *${p.name}*\n${formatProductPriceLine(p)}\n${orderLink}`;
   });
-  await sendWhatsAppText(
+  const listRes = await sendWhatsAppText(
     params.fromPhone,
-    `Found ${products.length} matching products on ShopVault:\n\n${listLines.join('\n\n')}`,
+    `🛍️ *Found ${products.length} matching products on ShopVault:*\n\n${listLines.join('\n\n')}`,
   );
-  return { handled: true, matchCount: products.length, repliesSent: 1 };
+  return { handled: true, matchCount: products.length, repliesSent: listRes.ok ? 1 : 0 };
 }
 
 function isExplicitJoinAttempt(text: string): boolean {
@@ -648,9 +748,13 @@ export async function processIncomingWhatsappMessage(params: {
     return { matched: false, kind: 'ignored', reason: 'duplicate-message', repliesSent: 0 };
   }
 
+  const publicAppUrl = getPublicAppUrl();
+  const dashboardUrl = `${publicAppUrl}/referral/dashboard`;
+
   // Feature 2: JOIN verification flow (ALWAYS reply with clear reason)
   if (isExplicitJoinAttempt(textBody)) {
     const code = extractJoinCodeFromMessage(textBody);
+    const providedCode = code || extractProvidedJoinToken(textBody);
     const sendJoinFailureOnce = async (
       reason: 'no-code' | 'code-not-found' | 'code-expired' | 'code-already-used' | 'phone-mismatch',
       replyText: string,
@@ -668,7 +772,7 @@ export async function processIncomingWhatsappMessage(params: {
     };
 
     if (!code) {
-      return sendJoinFailureOnce('no-code', INVALID_JOIN_NOT_FOUND_REPLY);
+      return sendJoinFailureOnce('no-code', buildInvalidJoinReply(providedCode, dashboardUrl));
     }
 
     const participant = await prisma.referralParticipant.findUnique({
@@ -691,18 +795,30 @@ export async function processIncomingWhatsappMessage(params: {
     });
 
     if (!participant) {
-      return sendJoinFailureOnce('code-not-found', INVALID_JOIN_NOT_FOUND_REPLY);
+      return sendJoinFailureOnce('code-not-found', buildInvalidJoinReply(providedCode, dashboardUrl));
     }
 
+    const safeKnownName = phonesMatchByLast10(fromPhone, participant.normalizedPhone)
+      ? participant.fullName
+      : null;
+
     if (participant.whatsappVerifyCodeUsedAt || participant.contactVerifiedAt) {
-      return sendJoinFailureOnce('code-already-used', INVALID_JOIN_USED_REPLY, participant.id);
+      return sendJoinFailureOnce(
+        'code-already-used',
+        buildUsedJoinReply(dashboardUrl, safeKnownName),
+        participant.id,
+      );
     }
 
     if (
       participant.whatsappVerifyCodeExpiresAt &&
       participant.whatsappVerifyCodeExpiresAt.getTime() <= Date.now()
     ) {
-      return sendJoinFailureOnce('code-expired', INVALID_JOIN_EXPIRED_REPLY, participant.id);
+      return sendJoinFailureOnce(
+        'code-expired',
+        buildExpiredJoinReply(dashboardUrl, safeKnownName),
+        participant.id,
+      );
     }
 
     // Attempt to resolve @lid privacy ID to real phone via OpenWA contact API before matching
@@ -715,7 +831,7 @@ export async function processIncomingWhatsappMessage(params: {
     }
 
     if (!phonesMatchByLast10(matchPhone, participant.normalizedPhone)) {
-      return sendJoinFailureOnce('phone-mismatch', INVALID_JOIN_MISMATCH_REPLY, participant.id);
+      return sendJoinFailureOnce('phone-mismatch', buildMismatchJoinReply(dashboardUrl), participant.id);
     }
 
     const senderHash = hmacSha256(
@@ -790,7 +906,11 @@ export async function processIncomingWhatsappMessage(params: {
     markMessageProcessed(messageId);
 
     if (!didClaim) {
-      return sendJoinFailureOnce('code-already-used', INVALID_JOIN_USED_REPLY, participant.id);
+      return sendJoinFailureOnce(
+        'code-already-used',
+        buildUsedJoinReply(dashboardUrl, participant.fullName),
+        participant.id,
+      );
     }
 
     if (!consumePhoneReplyQuota(replyTarget)) {
@@ -803,18 +923,42 @@ export async function processIncomingWhatsappMessage(params: {
       };
     }
 
-    const publicAppUrl = getPublicAppUrl();
+    const displayName = formatParticipantDisplayName(participant.fullName);
     const refCode = participant.referralCodes[0]?.code ?? '';
     const referralLink = refCode
       ? `${publicAppUrl}/r/${refCode}`
-      : `${publicAppUrl}/referral/dashboard`;
+      : dashboardUrl;
     const targetCount = participant.campaign.targetReferrals || 20;
-    const channelSegment = participant.campaign.whatsappChannelUrl
-      ? ` | Join our WhatsApp Channel: ${participant.campaign.whatsappChannelUrl}`
-      : '';
+    const channelBlock = participant.campaign.whatsappChannelUrl
+      ? ['', '📢 *Join our WhatsApp Channel:*', participant.campaign.whatsappChannelUrl]
+      : [];
 
-    const approvalMsg = `✅ Contact Verified! Your referral code ${code} is matched and verified.`;
-    const welcomeMsg = `👋 Welcome to ShopVault Referral Campaign! Invite ${targetCount} genuine friends to win rewards. Your referral link: ${referralLink}${channelSegment} | Track dashboard: ${publicAppUrl}/referral/dashboard`;
+    const approvalMsg = [
+      '✅ *Contact Verified!*',
+      '',
+      `Hi *${displayName}*,`,
+      `Your WhatsApp number is verified for your referral code *${code}*.`,
+      ...(refCode ? [`Your personal referral code: *${refCode}*`] : []),
+    ].join('\n');
+
+    const welcomeMsg = [
+      `🎉 *Welcome to ShopVault Referral Campaign, ${displayName}!*`,
+      '',
+      `Invite ${targetCount} genuine friends to win exciting rewards.`,
+      '',
+      '🔗 *Your Referral Link:*',
+      referralLink,
+      ...channelBlock,
+      '',
+      '📊 *Track your progress & JOIN code:*',
+      dashboardUrl,
+      '',
+      '*How it works:*',
+      '1. Share your referral link with friends',
+      '2. Friends register & verify mobile via SMS OTP',
+      '3. Complete WhatsApp Contact Verification',
+      '4. Qualify after retention period & admin approval',
+    ].join('\n');
 
     const r1 = await sendWhatsAppText(replyTarget, approvalMsg);
     const r2 = await sendWhatsAppText(replyTarget, welcomeMsg);
@@ -860,7 +1004,7 @@ export async function processIncomingWhatsappMessage(params: {
   if (!consumePhoneReplyQuota(replyTarget)) {
     return { matched: false, kind: 'ignored', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
   }
-  const helpRes = await sendWhatsAppText(replyTarget, HELP_FALLBACK_REPLY);
+  const helpRes = await sendWhatsAppText(replyTarget, buildHelpFallbackReply(dashboardUrl));
   return { matched: false, kind: 'ignored', reason: 'help-sent', repliesSent: helpRes.ok ? 1 : 0 };
 }
 

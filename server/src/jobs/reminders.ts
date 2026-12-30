@@ -2,6 +2,7 @@ import { prisma } from '../prisma';
 import { sendWhatsAppText } from '../services/referral/whatsappSender';
 import {
   sendAdminExchangeOrderEmail,
+  sendMediatorDailyDigestEmail,
   sendOverdueReviewReminderEmail,
 } from '../utils/mailer';
 import { cleanupOldSupabaseUploads } from '../utils/supabaseStorage';
@@ -27,6 +28,31 @@ function getOverdueThresholdHours(): number {
 function getReminderCooldownHours(): number {
   const raw = Number(process.env.MEDIATOR_REMINDER_COOLDOWN_HOURS ?? 24);
   return Number.isFinite(raw) && raw > 0 ? raw : 24;
+}
+
+function isMediatorDailyDigestEnabled(): boolean {
+  const raw = String(process.env.MEDIATOR_DAILY_DIGEST_ENABLED ?? 'true')
+    .trim()
+    .toLowerCase();
+  return raw !== 'false' && raw !== '0';
+}
+
+function getMediatorDailyDigestCooldownHours(): number {
+  const raw = Number(process.env.MEDIATOR_DAILY_DIGEST_COOLDOWN_HOURS ?? 24);
+  return Number.isFinite(raw) && raw > 0 ? raw : 24;
+}
+
+function getPublicAppUrl(): string {
+  const raw = String(process.env.PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
+  return /^https?:\/\//i.test(raw) ? raw : 'https://shopvault-two.vercel.app';
+}
+
+function sanitizeWaBoldText(raw: string | null | undefined, maxLen: number): string {
+  return String(raw ?? '')
+    .replace(/[*_~`\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
 }
 
 export function isWithinEveningCallWindowIST(date = new Date()): boolean {
@@ -527,6 +553,183 @@ export async function cleanupBloatedRecords(): Promise<CleanupResult> {
   };
 }
 
+export async function processMediatorDailyDigests(): Promise<{
+  sentCount: number;
+  mediatorIds: string[];
+}> {
+  if (!isMediatorDailyDigestEnabled()) {
+    return { sentCount: 0, mediatorIds: [] };
+  }
+
+  const now = Date.now();
+  const thresholdMs = getOverdueThresholdHours() * ONE_HOUR_MS;
+  const tenDaysAgo = new Date(now - thresholdMs);
+  const cooldownMs = getMediatorDailyDigestCooldownHours() * ONE_HOUR_MS;
+  const cooldownCutoff = new Date(now - cooldownMs);
+  const dashboardUrl = `${getPublicAppUrl()}/mediator/overdue-reviews`;
+
+  const mediators = await prisma.user.findMany({
+    where: { role: { in: ['mediator', 'MEDIATOR'] } },
+    select: { id: true, name: true, email: true, phone: true },
+  });
+
+  const sentMediatorIds: string[] = [];
+
+  for (const mediator of mediators) {
+    try {
+      const recentDigest = await prisma.notification.findFirst({
+        where: {
+          userId: mediator.id,
+          type: 'DAILY_REVIEW_DIGEST',
+          createdAt: { gte: cooldownCutoff },
+        },
+        select: { id: true },
+      });
+      if (recentDigest) continue;
+
+      const cleanMedName = mediator.name.trim();
+      const pendingOrders = await prisma.order.findMany({
+        where: {
+          AND: [
+            { adminVerificationStatus: 'VERIFIED' },
+            { reviewSubmittedAt: null },
+            { createdAt: { lte: tenDaysAgo } },
+            {
+              OR: [
+                { finalReviewScreenshotUrl: null },
+                { finalReviewScreenshotUrl: '' },
+              ],
+            },
+            { reviewApprovalStatus: { in: ['NONE', ''] } },
+            {
+              OR: [
+                { userId: mediator.id },
+                ...(cleanMedName
+                  ? [
+                      {
+                        mediatorName: {
+                          equals: cleanMedName,
+                          mode: 'insensitive' as const,
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ],
+        },
+        include: {
+          product: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 100,
+      });
+
+      if (pendingOrders.length === 0) continue;
+
+      const pendingCount = pendingOrders.length;
+      const mediatorDisplayName = sanitizeWaBoldText(cleanMedName, 60) || 'Mediator';
+      const digestItems = pendingOrders.slice(0, 5).map((order) => {
+        const baseline = (order.createdAt ?? order.submittedAt).getTime();
+        const daysOverdue = Number.isFinite(baseline)
+          ? Math.max(1, Math.floor((now - (baseline + thresholdMs)) / (24 * ONE_HOUR_MS)))
+          : 1;
+        const orderRef = order.orderId || order.id.slice(-6);
+        const productName = sanitizeWaBoldText(
+          order.product?.name || 'ShopVault Deal',
+          48,
+        );
+        const reviewerName = sanitizeWaBoldText(order.reviewerProfileName, 32);
+        return { orderRef, productName, reviewerName, daysOverdue };
+      });
+      const extraCount = Math.max(0, pendingCount - digestItems.length);
+
+      const itemLines = digestItems.map((item) => {
+        const meta = item.reviewerName
+          ? `${item.productName} (${item.reviewerName})`
+          : item.productName;
+        return `• Order #${item.orderRef} — ${meta} — ${item.daysOverdue}d overdue`;
+      });
+      if (extraCount > 0) {
+        itemLines.push(`• ...and ${extraCount} more pending deal(s)`);
+      }
+
+      const waMsg = [
+        '📋 *Daily Pending Reviews Summary*',
+        '',
+        `Hi *${mediatorDisplayName}*,`,
+        `You have *${pendingCount}* pending review(s)/deal(s) awaiting action.`,
+        '',
+        ...itemLines,
+        '',
+        '👉 *Open your pending reviews:*',
+        dashboardUrl,
+      ].join('\n');
+
+      // Use User.phone only (never buyer Order.whatsappNumber); fallback to Email
+      const mediatorPhone = mediator.phone?.trim() || '';
+      let channel: 'WHATSAPP' | 'EMAIL' | 'NONE' = 'NONE';
+      let status: 'SENT' | 'FAILED' = 'FAILED';
+
+      if (mediatorPhone) {
+        const waRes = await sendWhatsAppText(mediatorPhone, waMsg);
+        if (waRes.ok) {
+          channel = 'WHATSAPP';
+          status = 'SENT';
+        }
+      }
+
+      if (status !== 'SENT' && mediator.email) {
+        try {
+          await sendMediatorDailyDigestEmail(mediator.email, {
+            mediatorName: mediatorDisplayName,
+            pendingCount,
+            items: digestItems,
+            dashboardUrl,
+          });
+          channel = 'EMAIL';
+          status = 'SENT';
+        } catch (err) {
+          console.warn('Mediator daily digest email fallback warning:', err);
+          channel = 'EMAIL';
+          status = 'FAILED';
+        }
+      }
+
+      await prisma.notification
+        .create({
+          data: {
+            userId: mediator.id,
+            title: `Daily Pending Reviews (${pendingCount})`,
+            message: `You have ${pendingCount} pending review(s) awaiting action. Open ${dashboardUrl} (${channel}/${status}).`,
+            type: 'DAILY_REVIEW_DIGEST',
+          },
+        })
+        .catch((err) => {
+          console.warn('Mediator daily digest notification warning:', err);
+        });
+
+      console.info('[mediator-daily-digest]', {
+        mediatorId: mediator.id,
+        pendingCount,
+        channel,
+        status,
+      });
+
+      if (status === 'SENT') {
+        sentMediatorIds.push(mediator.id);
+      }
+    } catch (err) {
+      console.warn(`Mediator daily digest warning for ${mediator.id}:`, err);
+    }
+  }
+
+  return {
+    sentCount: sentMediatorIds.length,
+    mediatorIds: sentMediatorIds,
+  };
+}
+
 let lastCleanupRunAt = 0;
 const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -534,6 +737,7 @@ export async function runScheduledReminders(): Promise<void> {
   await Promise.allSettled([
     processPendingAdminExchangeFollowups(),
     processMediatorTenDayReminders(),
+    processMediatorDailyDigests(),
     processAbandonedCarts(),
   ]);
   if (Date.now() - lastCleanupRunAt >= CLEANUP_INTERVAL_MS) {
