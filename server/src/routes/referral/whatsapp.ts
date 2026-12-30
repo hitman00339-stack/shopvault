@@ -13,16 +13,17 @@ import {
 
 const router = Router();
 
+function readHeader(req: Request, name: string): string {
+  const raw = req.headers[name.toLowerCase()];
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0].trim();
+  return '';
+}
+
 function extractOpenWaAuthToken(req: Request): string {
-  const apiKeyHeader =
-    typeof req.headers['x-api-key'] === 'string'
-      ? req.headers['x-api-key'].trim()
-      : '';
+  const apiKeyHeader = readHeader(req, 'x-api-key');
   if (apiKeyHeader) return apiKeyHeader;
-  const auth =
-    typeof req.headers.authorization === 'string'
-      ? req.headers.authorization.trim()
-      : '';
+  const auth = readHeader(req, 'authorization');
   if (/^Bearer\s+/i.test(auth)) {
     return auth.replace(/^Bearer\s+/i, '').trim();
   }
@@ -30,16 +31,15 @@ function extractOpenWaAuthToken(req: Request): string {
 }
 
 function extractOpenWaSignatureHeader(req: Request): string | undefined {
-  if (typeof req.headers['x-openwa-signature'] === 'string') {
-    return req.headers['x-openwa-signature'].trim();
-  }
-  if (typeof req.headers['x-webhook-signature'] === 'string') {
-    return req.headers['x-webhook-signature'].trim();
-  }
-  if (typeof req.headers['x-hub-signature-256'] === 'string') {
-    return req.headers['x-hub-signature-256'].trim();
-  }
-  return undefined;
+  const raw =
+    readHeader(req, 'x-openwa-signature') ||
+    readHeader(req, 'x-webhook-signature') ||
+    readHeader(req, 'x-hub-signature-256');
+  if (!raw) return undefined;
+  const match = raw.match(/^sha256\s*=\s*([a-f0-9]+)$/i);
+  if (match?.[1]) return `sha256=${match[1].toLowerCase()}`;
+  if (/^[a-f0-9]{64}$/i.test(raw)) return `sha256=${raw.toLowerCase()}`;
+  return raw;
 }
 
 // GET /api/referral/v1/whatsapp/webhook (Meta Cloud API verification handshake)
@@ -98,41 +98,48 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
       const providedToken = extractOpenWaAuthToken(req);
       const signature = extractOpenWaSignatureHeader(req);
 
-      let tokenValid = false;
-      let signatureValid = false;
+      const tokenValid =
+        Boolean(providedToken && expectedToken) &&
+        expectedToken !== undefined &&
+        timingSafeEqualHex(sha256Hex(providedToken), sha256Hex(expectedToken));
 
-      if (openwaWebhookSecret && signature) {
-        signatureValid = verifyMetaWebhookSignature(
-          rawBuffer,
-          signature,
-          openwaWebhookSecret,
-        );
-        if (!signatureValid) {
-          console.warn('[openwa-webhook] 401', { reason: 'invalid-signature' });
-          res.status(401).json({ error: 'Invalid OpenWA webhook signature.' });
-          return;
-        }
-      }
+      const signatureValid =
+        Boolean(openwaWebhookSecret && signature) &&
+        openwaWebhookSecret !== undefined &&
+        verifyMetaWebhookSignature(rawBuffer, signature, openwaWebhookSecret);
 
-      if (providedToken) {
-        tokenValid = expectedToken
-          ? timingSafeEqualHex(sha256Hex(providedToken), sha256Hex(expectedToken))
-          : false;
-        if (!tokenValid && !signatureValid) {
-          console.warn('[openwa-webhook] 401', {
-            reason: expectedToken ? 'token-mismatch' : 'missing-expected-key',
+      // CRITICAL AUTH POLICY:
+      // 1. Valid x-api-key / Bearer token is sufficient on its own — never reject solely because
+      //    x-openwa-signature is missing or mismatched (emit safe warning only, never log secrets).
+      if (tokenValid) {
+        if (openwaWebhookSecret && signature && !signatureValid) {
+          console.warn('[openwa-webhook] warning', {
+            reason: 'signature-mismatch-ignored-because-valid-api-key',
           });
-          res.status(401).json({ error: 'Invalid OpenWA webhook authorization.' });
-          return;
         }
-      }
-
-      // Accept either valid x-api-key (sufficient alone) OR valid HMAC signature
-      if (!tokenValid && !signatureValid) {
-        console.warn('[openwa-webhook] 401', {
-          reason: signature && !openwaWebhookSecret ? 'signature-secret-unset' : 'missing-auth',
+      } else if (signatureValid) {
+        // 2. Signature-only callers are accepted when HMAC over raw body matches OPENWA_WEBHOOK_SECRET.
+      } else {
+        // 3. Neither valid API key nor valid HMAC signature -> 401 with safe diagnostic reason.
+        const reason =
+          openwaWebhookSecret && signature
+            ? 'invalid-signature'
+            : providedToken
+              ? expectedToken
+                ? 'token-mismatch'
+                : 'missing-expected-key'
+              : signature && !openwaWebhookSecret
+                ? 'signature-secret-unset'
+                : 'missing-auth';
+        console.warn('[openwa-webhook] 401', { reason });
+        res.status(401).json({
+          error:
+            reason === 'invalid-signature'
+              ? 'Invalid OpenWA webhook signature.'
+              : reason === 'token-mismatch' || reason === 'missing-expected-key'
+                ? 'Invalid OpenWA webhook authorization.'
+                : 'Missing OpenWA webhook authorization.',
         });
-        res.status(401).json({ error: 'Missing OpenWA webhook authorization.' });
         return;
       }
     } else {
