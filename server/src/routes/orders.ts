@@ -26,7 +26,10 @@ import {
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
 import { parsePaginationParams } from '../utils/pagination';
-import { createAndSendOrderConfirmation } from '../services/referral/whatsappOrders';
+import {
+  createAndSendOrderConfirmation,
+  notifySellerForSpecialDealOrder,
+} from '../services/referral/whatsappOrders';
 
 const router = Router();
 const activeOrderSubmissions = new Set<string>();
@@ -936,21 +939,44 @@ router.post(
         console.warn('Admin order details email warning:', err);
       });
 
-      void createAndSendOrderConfirmation({
-        orderKind: 'ORDER',
-        orderRecordId: created.id,
-        orderNumber: created.orderId || created.id.slice(-6),
-        buyerPhone: created.whatsappNumber,
-        buyerName: created.forUserName || created.reviewerProfileName,
-        productName: productMeta?.name || 'ShopVault Deal',
-        productCode: productMeta?.productCode,
-        amazonAsin: productMeta?.amazonAsin,
-        unitPrice: created.orderAmount,
-        quantity: 1,
-        totalAmount: created.orderAmount,
-      }).catch((err) => {
-        console.warn('Order WhatsApp confirmation warning:', err);
-      });
+      if (isExchangeOrEmptyBox) {
+        // Website Empty Box / Exchange orders alert seller + short admin notification ONLY (never buyer WhatsApp / confirmation / PDF).
+        const specialCategory =
+          productMeta?.dealCategory === 'EMPTY_BOX' ? 'EMPTY_BOX' : 'EXCHANGE';
+        void notifySellerForSpecialDealOrder({
+          orderKind: 'ORDER',
+          orderRecordId: created.id,
+          orderNumber: created.orderId || created.id.slice(-6),
+          productId,
+          dealCategory: specialCategory,
+          buyerName: created.forUserName || created.reviewerProfileName,
+          buyerPhone: created.whatsappNumber,
+          quantity: 1,
+          orderAmount: created.orderAmount,
+        }).catch((err) => {
+          console.warn('Special deal seller WhatsApp alert warning:', err);
+        });
+      } else {
+        void createAndSendOrderConfirmation({
+          orderKind: 'ORDER',
+          orderRecordId: created.id,
+          orderNumber: created.orderId || created.id.slice(-6),
+          buyerPhone: created.whatsappNumber,
+          buyerName: created.forUserName || created.reviewerProfileName,
+          productName: productMeta?.name || 'ShopVault Deal',
+          productCode: productMeta?.productCode,
+          amazonAsin: productMeta?.amazonAsin,
+          dealCategory: productMeta?.dealCategory,
+          dealType: created.dealType,
+          dealModel: productMeta?.dealModel,
+          status: created.status,
+          unitPrice: created.orderAmount,
+          quantity: 1,
+          totalAmount: created.orderAmount,
+        }).catch((err) => {
+          console.warn('Order WhatsApp confirmation warning:', err);
+        });
+      }
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
       } finally {

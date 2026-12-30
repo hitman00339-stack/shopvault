@@ -4,6 +4,7 @@ import { normalizeAmazonAsin } from '../../utils/amazonLinkResolver';
 import {
   buildTextInvoiceSummary,
   generateInvoicePdfBuffer,
+  maskBuyerName,
   maskPhoneForPrivacy,
   type InvoicePdfInput,
 } from '../../utils/invoicePdf';
@@ -508,9 +509,158 @@ export async function handleIssueReportAndSellerAlert(params: {
   };
 }
 
+export function isSpecialDealCategory(
+  dealCategory?: string | null,
+): 'EMPTY_BOX' | 'EXCHANGE' | null {
+  const norm = String(dealCategory ?? '').trim().toUpperCase();
+  if (norm === 'EMPTY_BOX') return 'EMPTY_BOX';
+  if (norm === 'EXCHANGE') return 'EXCHANGE';
+  return null;
+}
+
+export function isExcludedConfirmationOrder(params: {
+  dealCategory?: string | null;
+  dealType?: string | null;
+  dealModel?: string | null;
+  status?: string | null;
+}): boolean {
+  if (isSpecialDealCategory(params.dealCategory)) return true;
+  const combined = [
+    params.dealCategory,
+    params.dealType,
+    params.dealModel,
+    params.status,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase();
+  return /(?:^|[\s_-])(?:EMPTY[\s_-]*BOX|EXCHANGE|RETURN|REFUND|CANCEL|DECLINE|ISSUE|COMPLAINT)/.test(
+    combined,
+  );
+}
+
+export function isOrderPlacementIntent(text: string): boolean {
+  const lower = String(text ?? '').toLowerCase().trim();
+  if (!lower) return false;
+  return /\b(?:place\s+(?:an?\s+)?order|book\s+(?:an?\s+)?order|create\s+(?:an?\s+)?order|order\s+for\s+me|take\s+my\s+order|checkout\s+on\s+whatsapp|buy\s+on\s+whatsapp|confirm\s+my\s+order\s+here)\b/.test(
+    lower,
+  );
+}
+
+export function buildWebsiteOrderOnlyReply(browseUrl: string): string {
+  return [
+    '🌐 *Place Orders on ShopVault Website*',
+    '',
+    'Orders are placed only on the ShopVault website — not on WhatsApp.',
+    '',
+    '• *Browse & order directly:*',
+    browseUrl,
+    '',
+    '• *Check a product first:* send *BUY <product name or Product Code>*',
+    '• *Track an order:* send *ORDER <order number>*',
+  ].join('\n');
+}
+
+/**
+ * Fires immediately (24/7, non-blocking) when a website order is placed for an
+ * EMPTY_BOX or EXCHANGE deal:
+ * - Sends a clean WhatsApp alert (with product thumbnail if available) to Brand.sellerWhatsappNumber.
+ * - Creates a short Admin Notification ("Seller notified" or "SELLER WHATSAPP MISSING for order <no>").
+ * - Sends ZERO WhatsApp messages to the buyer.
+ */
+export async function notifySellerForSpecialDealOrder(params: {
+  orderKind: 'ORDER' | 'DIRECT_ORDER';
+  orderRecordId: string;
+  orderNumber: string;
+  productId: string;
+  dealCategory: 'EMPTY_BOX' | 'EXCHANGE';
+  buyerName?: string | null;
+  buyerPhone?: string | null;
+  quantity: number;
+  orderAmount: number;
+  reqBaseUrl?: string;
+}): Promise<{ sellerNotified: boolean; adminsNotified: number; reason?: string }> {
+  const product = await prisma.product.findUnique({
+    where: { id: params.productId },
+    select: {
+      id: true,
+      name: true,
+      imageUrl: true,
+      productCode: true,
+      amazonAsin: true,
+      updatedAt: true,
+      brand: { select: { name: true, sellerWhatsappNumber: true } },
+    },
+  });
+
+  const dealLabel = params.dealCategory === 'EMPTY_BOX' ? 'EMPTY BOX' : 'EXCHANGE';
+  const dealTitle = params.dealCategory === 'EMPTY_BOX' ? 'Empty Box' : 'Exchange';
+  const headerIcon = params.dealCategory === 'EMPTY_BOX' ? '📦' : '🔄';
+  const productName = sanitizeWaText(product?.name, 70) || 'ShopVault Deal';
+  const uniqueRef =
+    product?.productCode?.trim() ||
+    normalizeAmazonAsin(product?.amazonAsin) ||
+    params.productId;
+  const maskedBuyerName = maskBuyerName(params.buyerName);
+  const maskedBuyerPhone = maskPhoneForPrivacy(params.buyerPhone);
+  const qty = Math.max(1, Math.floor(params.quantity || 1));
+  const amountStr = `₹${Number(params.orderAmount || 0).toFixed(2)}`;
+  const adminLink = `${getPublicAppUrl()}/admin/dashboard`;
+  const sellerPhone = product?.brand?.sellerWhatsappNumber?.trim() || '';
+
+  let sellerNotified = false;
+  let reason: string | undefined;
+
+  if (!sellerPhone) {
+    reason = 'seller-whatsapp-missing';
+  } else {
+    const sellerMsg = [
+      `${headerIcon} *New ${dealTitle} Order on ShopVault*`,
+      '',
+      `New ${dealTitle} order on ShopVault.`,
+      '',
+      `• *Order No:* ${params.orderNumber}`,
+      `• *Deal Type:* ${dealLabel}`,
+      `• *Product:* ${productName}`,
+      `• *Unique No:* ${uniqueRef}`,
+      `• *Qty / Amount:* ${qty} | ${amountStr}`,
+      `• *Buyer:* ${maskedBuyerName} (${maskedBuyerPhone})`,
+      '',
+      '🔗 *Admin Portal:*',
+      adminLink,
+    ].join('\n');
+
+    const thumbUrl = product ? resolveProductThumbnailUrl(product, params.reqBaseUrl) : null;
+    if (thumbUrl) {
+      const imgRes = await sendWhatsAppImage(sellerPhone, thumbUrl, sellerMsg);
+      sellerNotified = imgRes.ok;
+    }
+    if (!sellerNotified) {
+      const txtRes = await sendWhatsAppText(sellerPhone, sellerMsg);
+      sellerNotified = txtRes.ok;
+      if (!txtRes.ok) reason = 'seller-whatsapp-send-failed';
+    }
+  }
+
+  const adminsNotified = await notifyAdminsForWhatsappAlert({
+    title: sellerNotified
+      ? `New ${dealTitle} Order (#${params.orderNumber})`
+      : `SELLER WHATSAPP MISSING for order ${params.orderNumber}`,
+    message: sellerNotified
+      ? `${dealTitle} · ${productName} · #${params.orderNumber} · Seller notified.`
+      : `${dealTitle} · ${productName} · SELLER WHATSAPP MISSING for order ${params.orderNumber}.`,
+    type: sellerNotified
+      ? 'WHATSAPP_SELLER_ISSUE_ALERT'
+      : 'WHATSAPP_SELLER_ALERT_MISSING',
+  });
+
+  return { sellerNotified, adminsNotified, ...(reason ? { reason } : {}) };
+}
+
 /**
  * Records a pending WhatsApp order confirmation and sends the buyer a request
- * asking to reply *OK* or *ACCEPTED*. Safe/non-blocking for order creation routes.
+ * asking to reply *OK* or *ACCEPTED*. Strictly skips EMPTY_BOX / EXCHANGE / return /
+ * refund / cancelled / issue orders.
  */
 export async function createAndSendOrderConfirmation(params: {
   orderKind: 'ORDER' | 'DIRECT_ORDER';
@@ -521,13 +671,31 @@ export async function createAndSendOrderConfirmation(params: {
   productName: string;
   productCode?: string | null;
   amazonAsin?: string | null;
+  dealCategory?: string | null;
+  dealType?: string | null;
+  dealModel?: string | null;
+  status?: string | null;
   unitPrice: number;
   quantity: number;
   totalAmount: number;
-}): Promise<{ created: boolean; sent: boolean }> {
-  if (!isOrderConfirmEnabled()) return { created: false, sent: false };
+}): Promise<{ created: boolean; sent: boolean; skippedReason?: string }> {
+  if (!isOrderConfirmEnabled()) {
+    return { created: false, sent: false, skippedReason: 'disabled' };
+  }
+  if (
+    isExcludedConfirmationOrder({
+      dealCategory: params.dealCategory,
+      dealType: params.dealType,
+      dealModel: params.dealModel,
+      status: params.status,
+    })
+  ) {
+    return { created: false, sent: false, skippedReason: 'excluded-order-type' };
+  }
   const last10 = getLast10Digits(params.buyerPhone);
-  if (last10.length !== 10) return { created: false, sent: false };
+  if (last10.length !== 10) {
+    return { created: false, sent: false, skippedReason: 'invalid-phone' };
+  }
 
   const record = await prisma.whatsappOrderConfirmation.upsert({
     where: {

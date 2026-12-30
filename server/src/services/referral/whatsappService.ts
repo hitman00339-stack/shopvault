@@ -25,12 +25,14 @@ import {
   generateWhatsappAiReply,
 } from './whatsappAi';
 import {
+  buildWebsiteOrderOnlyReply,
   detectIssueOrSupportIntent,
   extractOrderNumberFromText,
   extractProductCodeFromText,
   handleCriticalSupportEscalation,
   handleIssueReportAndSellerAlert,
   handleOrderConfirmationReply,
+  isOrderPlacementIntent,
   lookupOrderStatusForWhatsapp,
   parseOrderConfirmationDecision,
 } from './whatsappOrders';
@@ -1149,6 +1151,24 @@ export async function processIncomingWhatsappMessage(params: {
           ? 'order-status-sent'
           : 'order-phone-mismatch',
       repliesSent: orderRes.repliesSent,
+    };
+  }
+
+  // Priority 4.5: WhatsApp is NOT an order-placement channel -> redirect to ShopVault website
+  if (isOrderPlacementIntent(textBody)) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return { matched: false, kind: 'product', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
+    }
+    const webRes = await sendWhatsAppText(
+      replyTarget,
+      buildWebsiteOrderOnlyReply(publicAppUrl),
+    );
+    return {
+      matched: true,
+      kind: 'product',
+      reason: 'website-order-only',
+      repliesSent: webRes.ok ? 1 : 0,
     };
   }
 
