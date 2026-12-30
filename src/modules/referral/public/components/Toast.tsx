@@ -27,7 +27,7 @@ export function Toast({
 
   return (
     <div className="rf-toast-wrap" aria-live={isDanger ? 'assertive' : 'polite'}>
-      <AnimatePresence>
+      <AnimatePresence mode="wait">
         {message && (
           <motion.div
             key={message}

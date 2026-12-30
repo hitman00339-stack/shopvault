@@ -149,7 +149,7 @@ export function ReturningSignIn({ onSuccess, onToast }: ReturningSignInProps) {
           <motion.button
             type="submit"
             disabled={busy || !phoneValid}
-            whileTap={reduceMotion || busy || !phoneValid ? undefined : { scale: 0.97 }}
+            whileTap={reduceMotion || busy || !phoneValid ? undefined : { scale: 0.96 }}
             whileHover={reduceMotion || busy || !phoneValid || !canHover ? undefined : { scale: 1.02 }}
             className="rf-btn rf-btn--primary rf-btn--block"
           >
@@ -200,7 +200,7 @@ export function ReturningSignIn({ onSuccess, onToast }: ReturningSignInProps) {
           <motion.button
             type="submit"
             disabled={busy || otpValue.length < 6}
-            whileTap={reduceMotion || busy ? undefined : { scale: 0.97 }}
+            whileTap={reduceMotion || busy ? undefined : { scale: 0.96 }}
             className="rf-btn rf-btn--primary rf-btn--block"
           >
             {busy && <span className="rf-spinner" aria-hidden="true" />}

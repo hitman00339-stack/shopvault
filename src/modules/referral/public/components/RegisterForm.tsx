@@ -157,7 +157,7 @@ export function RegisterForm({
         <motion.button
           type="submit"
           disabled={busy || !valid}
-          whileTap={reduceMotion || busy || !valid ? undefined : { scale: 0.97 }}
+          whileTap={reduceMotion || busy || !valid ? undefined : { scale: 0.96 }}
           whileHover={reduceMotion || busy || !valid || !canHover ? undefined : { scale: 1.02 }}
           className="rf-btn rf-btn--primary rf-btn--block"
         >

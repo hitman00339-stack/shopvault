@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
-import { CheckCircle2, Copy, LogOut, Users } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Gift, LogOut } from 'lucide-react';
 import { Skeleton } from '../../../components/ui';
 import {
   claimChannelJoin,
@@ -21,7 +21,7 @@ import { ReferralRow } from './components/ReferralRow';
 import { RewardCard } from './components/RewardCard';
 import { Toast } from './components/Toast';
 import { VerifyWhatsappBlock } from './components/VerifyWhatsappBlock';
-import { buildFadeUpContainer } from './referralMotion';
+import { buildFadeUpContainer, buildFadeUpItem } from './referralMotion';
 import { ReferralPublicShell } from './ReferralSharedChrome';
 
 function ReferralDashboardBody() {
@@ -31,6 +31,7 @@ function ReferralDashboardBody() {
   const hasToken = Boolean(getReferralSessionToken());
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const [emptyCopied, setEmptyCopied] = useState(false);
 
   const dashQuery = useQuery({
     queryKey: ['referral', 'dashboard'],
@@ -59,6 +60,12 @@ function ReferralDashboardBody() {
     queryClient.removeQueries({ queryKey: ['referral', 'dashboard'] });
     queryClient.removeQueries({ queryKey: ['referral', 'my-referrals'] });
   }, [isUnauthorized, queryClient]);
+
+  useEffect(() => {
+    if (!emptyCopied) return;
+    const t = window.setTimeout(() => setEmptyCopied(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [emptyCopied]);
 
   const showToast = (msg: string, tone: 'success' | 'danger' = 'success') => {
     setToastTone(tone);
@@ -92,10 +99,10 @@ function ReferralDashboardBody() {
   };
 
   const handleClaimJoin = async () => {
+    showToast('Opened WhatsApp');
     try {
       await claimChannelJoin();
       await queryClient.invalidateQueries({ queryKey: ['referral', 'dashboard'] });
-      showToast('Channel opened');
     } catch {
       // Keep non-blocking when channel opens in a new tab
     }
@@ -107,7 +114,7 @@ function ReferralDashboardBody() {
     } catch {
       // Continue opening WhatsApp
     }
-    showToast('Copied — send on WhatsApp');
+    showToast('Sent on WhatsApp');
     window.open(
       `https://wa.me/?text=${encodeURIComponent(codeText)}`,
       '_blank',
@@ -136,7 +143,7 @@ function ReferralDashboardBody() {
     if (!referralUrl || !data) return;
     void trackReferralShare().catch(() => {});
     const shareText = `Join ${data.campaign.title}: ${referralUrl}`;
-    showToast('Opening WhatsApp');
+    showToast('Opened WhatsApp');
     window.open(
       `https://wa.me/?text=${encodeURIComponent(shareText)}`,
       '_blank',
@@ -165,12 +172,21 @@ function ReferralDashboardBody() {
 
   const isVerified = Boolean(data.whatsapp.contactVerifiedAt);
   const referralItems = referralsQuery.data?.items ?? [];
+  const cardItem = buildFadeUpItem(reduceMotion);
 
   return (
     <>
-      <div className="flex flex-col gap-4 sm:gap-5">
+      <motion.div
+        variants={buildFadeUpContainer(reduceMotion, 0.06)}
+        initial="hidden"
+        animate="show"
+        className="flex flex-col gap-4 sm:gap-5"
+      >
         {/* 1) Header Row */}
-        <header className="flex flex-wrap items-center justify-between gap-2">
+        <motion.header
+          variants={cardItem}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
           <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <h1 className="rf-title-h1 truncate min-w-0">
               Hi, {data.participant.fullName}
@@ -178,52 +194,61 @@ function ReferralDashboardBody() {
             {isVerified ? (
               <span className="rf-chip rf-chip--accent shrink-0">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Verified ✅</span>
+                <span>Verified ✓</span>
               </span>
             ) : (
               <span className="rf-chip rf-chip--warning shrink-0">Pending</span>
             )}
           </div>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={reduceMotion ? undefined : { scale: 0.96 }}
             onClick={() => void handleLogout()}
             className="rf-btn rf-btn--ghost shrink-0"
           >
             <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Sign out</span>
-          </button>
-        </header>
+          </motion.button>
+        </motion.header>
 
         {(dashQuery.isError || referralsQuery.isError) && (
-          <ErrorBanner
-            onRetry={() => {
-              void dashQuery.refetch();
-              void referralsQuery.refetch();
-            }}
-          />
+          <motion.div variants={cardItem}>
+            <ErrorBanner
+              onRetry={() => {
+                void dashQuery.refetch();
+                void referralsQuery.refetch();
+              }}
+            />
+          </motion.div>
         )}
 
         {/* 2) Progress Card */}
-        <ProgressRing eligible={data.stats.eligible} target={data.stats.target} />
+        <motion.div variants={cardItem}>
+          <ProgressRing eligible={data.stats.eligible} target={data.stats.target} />
+        </motion.div>
 
         {/* 3) Dominant Primary Card: Verify on WhatsApp */}
-        <VerifyWhatsappBlock
-          whatsapp={data.whatsapp}
-          onClaimJoin={() => void handleClaimJoin()}
-          onCopyCode={(txt) => void handleCopy(txt, 'Code copied')}
-          onSendWhatsapp={(txt) => void handleSendWhatsapp(txt)}
-        />
+        <motion.div variants={cardItem}>
+          <VerifyWhatsappBlock
+            whatsapp={data.whatsapp}
+            onClaimJoin={() => void handleClaimJoin()}
+            onCopyCode={(txt) => void handleCopy(txt, 'Code copied')}
+            onSendWhatsapp={(txt) => void handleSendWhatsapp(txt)}
+          />
+        </motion.div>
 
         {/* 4) Referral Link Card */}
-        <ReferralLinkCard
-          referralUrl={referralUrl}
-          onCopyLink={() => void handleCopy(referralUrl, 'Link copied')}
-          onShareWhatsapp={handleShareWhatsapp}
-        />
+        <motion.div variants={cardItem}>
+          <ReferralLinkCard
+            referralUrl={referralUrl}
+            onCopyLink={() => void handleCopy(referralUrl, 'Link copied')}
+            onShareWhatsapp={handleShareWhatsapp}
+          />
+        </motion.div>
 
         {/* 5) Referrals List */}
-        <section className="flex flex-col gap-2.5">
+        <motion.section variants={cardItem} className="flex flex-col gap-2.5">
           <h2 className="rf-title-h2 tabular-nums">
             Your referrals ({referralItems.length})
           </h2>
@@ -238,19 +263,29 @@ function ReferralDashboardBody() {
             </div>
           ) : referralItems.length === 0 ? (
             <div className="rf-card flex flex-wrap items-center justify-between gap-3">
-              <span className="inline-flex items-center gap-2 rf-label text-ink-secondary min-w-0">
-                <Users className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+              <span className="inline-flex items-center gap-2.5 rf-label text-ink-secondary min-w-0">
+                <span className="rf-icon-tile rf-empty-float" aria-hidden="true">
+                  <Gift className="w-4 h-4" />
+                </span>
                 <span>Share your link to start earning</span>
               </span>
-              <button
+              <motion.button
                 type="button"
+                whileTap={reduceMotion ? undefined : { scale: 0.96 }}
                 disabled={!referralUrl}
-                onClick={() => void handleCopy(referralUrl, 'Link copied')}
+                onClick={() => {
+                  setEmptyCopied(true);
+                  void handleCopy(referralUrl, 'Link copied');
+                }}
                 className="rf-btn rf-btn--secondary shrink-0"
               >
-                <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Copy Link</span>
-              </button>
+                {emptyCopied ? (
+                  <Check className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{emptyCopied ? 'Copied ✓' : 'Copy Link'}</span>
+              </motion.button>
             </div>
           ) : (
             <motion.div
@@ -264,15 +299,17 @@ function ReferralDashboardBody() {
               ))}
             </motion.div>
           )}
-        </section>
+        </motion.section>
 
         {/* 6) Reward Card */}
-        <RewardCard
-          eligible={data.stats.eligible}
-          target={data.stats.target}
-          remaining={data.stats.remaining}
-        />
-      </div>
+        <motion.div variants={cardItem}>
+          <RewardCard
+            eligible={data.stats.eligible}
+            target={data.stats.target}
+            remaining={data.stats.remaining}
+          />
+        </motion.div>
+      </motion.div>
 
       <Toast message={toast} tone={toastTone} onDismiss={() => setToast(null)} />
     </>

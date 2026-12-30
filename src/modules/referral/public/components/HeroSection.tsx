@@ -50,7 +50,7 @@ export function HeroSection({
         {hasSession ? (
           <motion.button
             type="button"
-            whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+            whileTap={reduceMotion ? undefined : { scale: 0.96 }}
             whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
             onClick={onGoDashboard}
             className="rf-hero-btn-primary w-full sm:w-auto"
@@ -62,7 +62,7 @@ export function HeroSection({
           <>
             <motion.button
               type="button"
-              whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+              whileTap={reduceMotion ? undefined : { scale: 0.96 }}
               whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
               onClick={onStartNow}
               className="rf-hero-btn-primary w-full sm:w-auto"
@@ -73,7 +73,7 @@ export function HeroSection({
 
             <motion.button
               type="button"
-              whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+              whileTap={reduceMotion ? undefined : { scale: 0.96 }}
               whileHover={reduceMotion || !canHover ? undefined : { scale: 1.02 }}
               onClick={onReturning}
               className="rf-hero-btn-ghost w-full sm:w-auto"
