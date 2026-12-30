@@ -22,6 +22,9 @@ import {
 import { logReferralAdminAudit, logReferralStatusHistory } from './auditService';
 import { transitionReferralRecord } from './stateMachine';
 import {
+  generateWhatsappAiReply,
+} from './whatsappAi';
+import {
   getWhatsappSenderStatus,
   resolveOpenWaContactPhone,
   sendWhatsAppImage,
@@ -32,7 +35,7 @@ import {
 const VERIFY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEDUPE_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const INVALID_JOIN_COOLDOWN_MS = 10 * 60 * 1000;
-const HELP_REPLY_COOLDOWN_MS = 10 * 60 * 1000;
+const AI_REPLY_COOLDOWN_MS = 30 * 1000;
 const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
 const MAX_TRACKED_KEYS = 10_000;
@@ -125,18 +128,6 @@ function buildMismatchJoinReply(dashboardUrl: string): string {
   ].join('\n');
 }
 
-function buildHelpFallbackReply(dashboardUrl: string): string {
-  return [
-    '👋 *ShopVault WhatsApp Assistant*',
-    '',
-    '• *Verify referral:* send *JOIN ABC-12345*',
-    '• *Check a deal:* send *BUY <product or ASIN>*',
-    '',
-    '📊 *Referral dashboard:*',
-    dashboardUrl,
-  ].join('\n');
-}
-
 export interface NormalizedIncomingMessage {
   provider: WhatsappProviderName;
   messageId: string;
@@ -147,7 +138,7 @@ export interface NormalizedIncomingMessage {
 
 export interface ProcessIncomingResult {
   matched: boolean;
-  kind: 'join' | 'product' | 'ignored';
+  kind: 'join' | 'product' | 'ai' | 'ignored';
   reason?: string;
   participantId?: string;
   repliesSent: number;
@@ -478,19 +469,28 @@ export async function ensureParticipantWhatsappCode(participantId: string) {
 }
 
 interface ParsedProductInquiry {
-  kind: 'asin' | 'query';
+  kind: 'asin' | 'query' | 'ask-name';
   value: string;
   marketplace: AmazonMarketplace;
 }
+
+const VAGUE_PRODUCT_QUERY_REGEX =
+  /^(?:buy|product|products|deal|deals|price|prices|catalog|catalogue|shop|show\s+(?:me\s+)?(?:deals|products)|list\s+(?:deals|products)|any\s+(?:deals|products))[.!?]*$/i;
 
 function parseProductInquiry(text: string): ParsedProductInquiry | null {
   const trimmed = String(text ?? '').trim();
   if (!trimmed) return null;
 
-  const cmdMatch = trimmed.match(/^(?:BUY|PRODUCT)\s+(.+)$/i);
-  if (cmdMatch?.[1]) {
-    const query = cmdMatch[1].trim();
-    if (!query) return null;
+  if (VAGUE_PRODUCT_QUERY_REGEX.test(trimmed)) {
+    return { kind: 'ask-name', value: '', marketplace: 'amazon.in' };
+  }
+
+  const cmdMatch = trimmed.match(/^(?:BUY|PRODUCT)\b[\s:,-]*(.*)$/i);
+  if (cmdMatch) {
+    const query = (cmdMatch[1] ?? '').trim();
+    if (!query || VAGUE_PRODUCT_QUERY_REGEX.test(query)) {
+      return { kind: 'ask-name', value: '', marketplace: 'amazon.in' };
+    }
     const urlHit = extractAmazonAsinFromUrl(query);
     if (urlHit) {
       return { kind: 'asin', value: urlHit.asin, marketplace: urlHit.marketplace };
@@ -518,6 +518,30 @@ function parseProductInquiry(text: string): ParsedProductInquiry | null {
   }
 
   return null;
+}
+
+function getPublicProductUniqueRef(product: PublicProductCandidate): {
+  label: string;
+  value: string;
+} {
+  const asin = normalizeAmazonAsin(product.amazonAsin);
+  if (asin) return { label: 'ASIN', value: asin };
+  return { label: 'Product ID', value: product.id };
+}
+
+function buildAskProductNameReply(browseUrl: string): string {
+  return [
+    '🛍️ *Find a ShopVault Product*',
+    '',
+    'Please send the product name or unique number (ASIN / Product ID) so I can fetch the exact ShopVault product details and image.',
+    '',
+    '*Examples:*',
+    '• *BUY Wireless Earbuds*',
+    '• *BUY B0ABC12345*',
+    '',
+    '🌐 *Browse Deals:*',
+    browseUrl,
+  ].join('\n');
 }
 
 function cleanShortDescription(raw: string | null | undefined, maxLen = 140): string {
@@ -617,6 +641,14 @@ export async function handleProductInquiry(params: {
   }
 
   const publicAppUrl = getPublicAppUrl();
+  if (parsed.kind === 'ask-name') {
+    const askRes = await sendWhatsAppText(
+      params.fromPhone,
+      buildAskProductNameReply(publicAppUrl),
+    );
+    return { handled: true, matchCount: 0, repliesSent: askRes.ok ? 1 : 0 };
+  }
+
   const baseWhere = {
     isVisible: true,
     status: { in: ['active', 'ACTIVE'] },
@@ -663,17 +695,25 @@ export async function handleProductInquiry(params: {
   })) as PublicProductCandidate[];
 
   if (products.length === 0) {
+    const safeQuery = parsed.value
+      .replace(/[*_~`\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
     const sendRes = await sendWhatsAppText(
       params.fromPhone,
       [
         '🔎 *No Matching Product Found*',
         '',
-        `Sorry, we could not find a public product matching *${parsed.value}*.`,
+        `We could not find a public ShopVault product matching *${safeQuery}*.`,
         '',
-        'Browse live deals on ShopVault:',
+        'Please send the exact product name or unique number (ASIN / Product ID) so I can fetch the exact details and image.',
+        '',
+        '*Try:*',
+        '• *BUY <product name or ASIN>*',
+        '',
+        '🌐 *Browse Deals:*',
         publicAppUrl,
-        '',
-        'Try: *BUY <product name or ASIN>*',
       ].join('\n'),
     );
     return { handled: true, matchCount: 0, repliesSent: sendRes.ok ? 1 : 0 };
@@ -682,13 +722,21 @@ export async function handleProductInquiry(params: {
   if (products.length === 1) {
     const p = products[0];
     const orderLink = buildProductOrderLink(p, publicAppUrl);
+    const uniqueRef = getPublicProductUniqueRef(p);
     const shortDesc = cleanShortDescription(p.description, 140);
+    const stockLine =
+      Number.isFinite(p.available) && p.available > 0
+        ? `• *Available:* ${p.available} unit(s)`
+        : '• *Available:* Currently out of stock';
     const lines = [
-      `*${p.name}*`,
-      formatProductPriceLine(p),
-      ...(shortDesc ? [shortDesc] : []),
+      `🛍️ *${p.name}*`,
       '',
-      '🛒 *Order here:*',
+      `• *Unique No (${uniqueRef.label}):* ${uniqueRef.value}`,
+      `• *${formatProductPriceLine(p)}*`,
+      stockLine,
+      ...(shortDesc ? ['', shortDesc] : []),
+      '',
+      '🛒 *Order Link:*',
       orderLink,
     ];
     const caption = lines.join('\n');
@@ -704,13 +752,32 @@ export async function handleProductInquiry(params: {
     return { handled: true, matchCount: 1, repliesSent: textRes.ok ? 1 : 0 };
   }
 
+  const firstRef = getPublicProductUniqueRef(products[0]);
   const listLines = products.map((p, idx) => {
-    const orderLink = buildProductOrderLink(p, publicAppUrl);
-    return `${idx + 1}. *${p.name}*\n${formatProductPriceLine(p)}\n${orderLink}`;
+    const ref = getPublicProductUniqueRef(p);
+    const shortTitle =
+      p.name.length > 70 ? `${p.name.slice(0, 69).trim()}…` : p.name;
+    return [
+      `${idx + 1}. *${shortTitle}*`,
+      `• *${ref.label}:* ${ref.value}`,
+      `• ${formatProductPriceLine(p)}`,
+    ].join('\n');
   });
   const listRes = await sendWhatsAppText(
     params.fromPhone,
-    `🛍️ *Found ${products.length} matching products on ShopVault:*\n\n${listLines.join('\n\n')}`,
+    [
+      `🛍️ *Matching ShopVault Products (${products.length})*`,
+      '',
+      'Reply with the unique number or full product name for the image and full details:',
+      '',
+      listLines.join('\n\n'),
+      '',
+      '*Example:*',
+      `• *BUY ${firstRef.value}*`,
+      '',
+      '🌐 *Browse Deals:*',
+      publicAppUrl,
+    ].join('\n'),
   );
   return { handled: true, matchCount: products.length, repliesSent: listRes.ok ? 1 : 0 };
 }
@@ -996,16 +1063,26 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Helpful reply for plain personal-chat text (cooldown-guarded to avoid spam loops)
+  // Feature 4: AI conversation reply (with deterministic fallback) for general personal-chat text
   markMessageProcessed(messageId);
-  if (!shouldSendCooldownReply(replyTarget, 'help', HELP_REPLY_COOLDOWN_MS)) {
-    return { matched: false, kind: 'ignored', reason: 'help-cooldown', repliesSent: 0 };
+  if (!shouldSendCooldownReply(replyTarget, 'ai', AI_REPLY_COOLDOWN_MS)) {
+    return { matched: false, kind: 'ignored', reason: 'ai-cooldown', repliesSent: 0 };
   }
   if (!consumePhoneReplyQuota(replyTarget)) {
     return { matched: false, kind: 'ignored', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
   }
-  const helpRes = await sendWhatsAppText(replyTarget, buildHelpFallbackReply(dashboardUrl));
-  return { matched: false, kind: 'ignored', reason: 'help-sent', repliesSent: helpRes.ok ? 1 : 0 };
+  const aiRes = await generateWhatsappAiReply({
+    userText: textBody,
+    dashboardUrl,
+    browseUrl: publicAppUrl,
+  });
+  const sendRes = await sendWhatsAppText(replyTarget, aiRes.reply);
+  return {
+    matched: aiRes.ok,
+    kind: 'ai',
+    reason: aiRes.ok ? `ai-${aiRes.provider}` : `ai-fallback-${aiRes.reason ?? 'unknown'}`,
+    repliesSent: sendRes.ok ? 1 : 0,
+  };
 }
 
 /**
