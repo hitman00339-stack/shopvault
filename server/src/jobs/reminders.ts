@@ -248,18 +248,30 @@ export async function processMediatorTenDayReminders(): Promise<{
     // 1. Send reminder to responsible mediator: WhatsApp first -> Email fallback
     let reminderChannel: 'WHATSAPP' | 'EMAIL' | 'NONE' = 'NONE';
     let reminderStatus: 'SENT' | 'FAILED' = 'FAILED';
+    let waTimelocked = false;
 
     if (mediatorPhone) {
+      const overdueUrl = `${getPublicAppUrl()}/mediator/overdue-reviews`;
       const waMsg = [
-        `⏰ ShopVault Overdue Review Reminder (${daysOverdue}d overdue)`,
-        `Order #${orderRef} — ${productName}`,
-        `Reviewer: ${order.reviewerProfileName}`,
-        `Review/rating proof is still pending past the deadline. Please submit or follow up in Pending Reviews.`,
+        '⏰ *Overdue Review Reminder*',
+        '',
+        `Hi *${sanitizeWaBoldText(mediatorDisplayName, 60) || 'Mediator'}*,`,
+        'A review proof is still pending past the deadline:',
+        '',
+        `• *Order No:* ${orderRef}`,
+        `• *Product:* ${sanitizeWaBoldText(productName, 60)}`,
+        `• *Reviewer:* ${sanitizeWaBoldText(order.reviewerProfileName, 40) || 'N/A'}`,
+        `• *Overdue By:* ${daysOverdue} day(s)`,
+        '',
+        '👉 *Open Pending Reviews:*',
+        overdueUrl,
       ].join('\n');
       const waRes = await sendWhatsAppText(mediatorPhone, waMsg);
       if (waRes.ok) {
         reminderChannel = 'WHATSAPP';
         reminderStatus = 'SENT';
+      } else if (waRes.timelocked) {
+        waTimelocked = true;
       }
     }
 
@@ -280,6 +292,18 @@ export async function processMediatorTenDayReminders(): Promise<{
         reminderChannel = 'EMAIL';
         reminderStatus = 'FAILED';
       }
+    }
+
+    if (waTimelocked && reminderStatus !== 'SENT') {
+      // Keep mediatorReminderSentAt/count intact for retry after cooldown
+      // and avoid duplicate in-app notifications during cooldown ticks.
+      console.info('[mediator-reminder]', {
+        orderId: order.id,
+        daysOverdue,
+        channel: reminderChannel,
+        status: 'DEFERRED_TIMELOCK',
+      });
+      continue;
     }
 
     await prisma.order.update({
@@ -671,12 +695,15 @@ export async function processMediatorDailyDigests(): Promise<{
       const mediatorPhone = mediator.phone?.trim() || '';
       let channel: 'WHATSAPP' | 'EMAIL' | 'NONE' = 'NONE';
       let status: 'SENT' | 'FAILED' = 'FAILED';
+      let waTimelocked = false;
 
       if (mediatorPhone) {
         const waRes = await sendWhatsAppText(mediatorPhone, waMsg);
         if (waRes.ok) {
           channel = 'WHATSAPP';
           status = 'SENT';
+        } else if (waRes.timelocked) {
+          waTimelocked = true;
         }
       }
 
@@ -695,6 +722,17 @@ export async function processMediatorDailyDigests(): Promise<{
           channel = 'EMAIL';
           status = 'FAILED';
         }
+      }
+
+      if (status !== 'SENT' && waTimelocked) {
+        // Leave DAILY_REVIEW_DIGEST suppression row unwritten so the digest retries after cooldown.
+        console.info('[mediator-daily-digest]', {
+          mediatorId: mediator.id,
+          pendingCount,
+          channel,
+          status: 'DEFERRED_TIMELOCK',
+        });
+        continue;
       }
 
       await prisma.notification

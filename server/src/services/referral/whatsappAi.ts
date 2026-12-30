@@ -1,3 +1,5 @@
+import { normalizeWhatsappMarkdown } from './whatsappSender';
+
 export type WhatsappAiProvider = 'openai' | 'gemini' | 'fallback';
 
 export interface WhatsappAiReplyResult {
@@ -117,7 +119,7 @@ function sanitizeAiReply(
   if (secretToRedact) {
     text = text.split(secretToRedact).join('[REDACTED]');
   }
-  text = text.replace(/\n{3,}/g, '\n\n').trim();
+  text = normalizeWhatsappMarkdown(text);
 
   // Safety guard: never allow AI to fabricate verification claims or forbidden labels
   if (

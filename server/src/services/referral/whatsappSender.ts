@@ -8,7 +8,14 @@ export interface WhatsAppSendResult {
   status?: number;
   messageId?: string;
   error?: string;
+  timelocked?: boolean;
 }
+
+export type TimelockAlertHandler = (info: {
+  provider: WhatsappProviderName;
+  cooldownHours: number;
+  reason: string;
+}) => Promise<unknown> | unknown;
 
 export interface WhatsAppSenderStatus {
   provider: WhatsappProviderName | null;
@@ -21,8 +28,126 @@ const SEND_TIMEOUT_MS = 7000;
 const CONTACT_LOOKUP_TIMEOUT_MS = 3000;
 const MAX_TEXT_LEN = 4096;
 const MAX_CAPTION_LEN = 1024;
+const DEFAULT_TIMELOCK_COOLDOWN_HOURS = 6;
+const MAX_TIMELOCK_ENTRIES = 500;
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const TIMELOCK_REASON_REGEX =
+  /new\s+chats?\s+blocked|reach[\s_-]*out[\s_-]*timelock|timelock|temporarily\s+restricted|account\s+restricted|chat\s+limit/i;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 let warnedTruncatedSessionId = false;
+const timelockCooldowns = new Map<string, number>();
+let lastTimelockAdminAlertAt = 0;
+let timelockAlertHandler: TimelockAlertHandler | null = null;
+
+function getTimelockCooldownHours(): number {
+  const raw = Number(
+    process.env.WHATSAPP_TIMELOCK_COOLDOWN_HOURS ?? DEFAULT_TIMELOCK_COOLDOWN_HOURS,
+  );
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TIMELOCK_COOLDOWN_HOURS;
+}
+
+export function isTimelockReason(text: string): boolean {
+  return TIMELOCK_REASON_REGEX.test(String(text ?? ''));
+}
+
+/**
+ * Normalizes generic Markdown into WhatsApp-compatible formatting:
+ * - Converts # / ## / ### headings to *Heading*
+ * - Converts **bold** / ***bold*** to *bold*
+ * - Normalizes CRLF and collapses 3+ blank lines
+ */
+export function normalizeWhatsappMarkdown(raw: string): string {
+  let text = String(raw ?? '').replace(/\r\n/g, '\n');
+  text = text.replace(/^#{1,3}[ \t]+(.+)$/gm, (_m, heading: string) => {
+    const clean = heading.replace(/^\*+|\*+$/g, '').trim();
+    return clean ? `*${clean}*` : '';
+  });
+  text = text.replace(/\*{3,}([^*\n]+?)\*{3,}/g, '*$1*');
+  text = text.replace(/\*\*([^*\n]+?)\*\*/g, '*$1*');
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text.trim();
+}
+
+export function setWhatsappTimelockAlertHandler(
+  handler: TimelockAlertHandler | null,
+): void {
+  timelockAlertHandler = handler;
+}
+
+function getRecipientTimelockKey(rawRecipient: string): string | null {
+  const trimmed = String(rawRecipient ?? '').trim();
+  if (!trimmed) return null;
+  const lidMatch = trimmed.match(/^([0-9]+)@lid$/i);
+  if (lidMatch?.[1]) return `${lidMatch[1]}@lid`;
+  const stripped = trimmed.replace(/@(c\.us|s\.whatsapp\.net)$/i, '');
+  const normalized = normalizeOutboundPhone(stripped);
+  const digits = (normalized ?? stripped).replace(/\D/g, '');
+  return digits || null;
+}
+
+function pruneExpiredTimelocks(now: number): void {
+  for (const [key, expiresAt] of timelockCooldowns.entries()) {
+    if (expiresAt <= now) {
+      timelockCooldowns.delete(key);
+    }
+  }
+}
+
+export function isRecipientTimelocked(rawRecipient: string, now = Date.now()): boolean {
+  const key = getRecipientTimelockKey(rawRecipient);
+  if (!key) return false;
+  const expiresAt = timelockCooldowns.get(key);
+  if (!expiresAt) return false;
+  if (expiresAt <= now) {
+    timelockCooldowns.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function recordRecipientTimelock(
+  rawRecipient: string,
+  provider: WhatsappProviderName,
+  reason: string,
+): void {
+  const key = getRecipientTimelockKey(rawRecipient);
+  if (!key) return;
+  const now = Date.now();
+  const cooldownHours = getTimelockCooldownHours();
+  const cooldownMs = cooldownHours * ONE_HOUR_MS;
+  pruneExpiredTimelocks(now);
+  const alreadyCooling = (timelockCooldowns.get(key) ?? 0) > now;
+  if (!timelockCooldowns.has(key) && timelockCooldowns.size >= MAX_TIMELOCK_ENTRIES) {
+    const oldestKey = timelockCooldowns.keys().next().value;
+    if (oldestKey) timelockCooldowns.delete(oldestKey);
+  }
+  timelockCooldowns.set(key, now + cooldownMs);
+
+  if (!alreadyCooling) {
+    // Log strictly redacted one-liner: never include phone, chatId, or secrets.
+    console.warn('[whatsapp-timelock] skipped new-chat send (restricted)');
+  }
+
+  if (timelockAlertHandler && now - lastTimelockAdminAlertAt >= cooldownMs) {
+    lastTimelockAdminAlertAt = now;
+    void Promise.resolve(
+      timelockAlertHandler({
+        provider,
+        cooldownHours,
+        reason: reason.slice(0, 120),
+      }),
+    ).catch((err) => {
+      console.warn('[whatsapp-timelock-alert-failed]', {
+        reason: err instanceof Error ? err.message.slice(0, 80) : 'unknown',
+      });
+    });
+  }
+}
+
+export function __resetWhatsappTimelockForTests(): void {
+  timelockCooldowns.clear();
+  lastTimelockAdminAlertAt = 0;
+}
 
 function getSelectedProvider(): WhatsappProviderName | null {
   const raw = String(process.env.WHATSAPP_PROVIDER ?? '')
@@ -131,6 +256,7 @@ async function postJsonWithTimeout(
   body: Record<string, unknown>,
   provider: WhatsappProviderName,
   secretToRedact?: string,
+  timelockRecipient?: string,
 ): Promise<WhatsAppSendResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
@@ -150,16 +276,26 @@ async function postJsonWithTimeout(
         `HTTP ${res.status}`,
         secretToRedact,
       );
-      console.warn('[whatsapp-send-failed]', {
-        provider,
-        status: res.status,
-        reason,
-      });
+      const timelocked = isTimelockReason(reason) || isTimelockReason(text.slice(0, 2000));
+      if (timelocked && timelockRecipient) {
+        recordRecipientTimelock(
+          timelockRecipient,
+          provider,
+          isTimelockReason(reason) ? reason : 'New chats blocked (reachout_timelock)',
+        );
+      } else {
+        console.warn('[whatsapp-send-failed]', {
+          provider,
+          status: res.status,
+          reason,
+        });
+      }
       return {
         ok: false,
         provider,
         status: res.status,
         error: `WhatsApp ${provider} send failed (${reason}).`,
+        ...(timelocked ? { timelocked: true } : {}),
       };
     }
 
@@ -169,16 +305,26 @@ async function postJsonWithTimeout(
         'success=false',
         secretToRedact,
       );
-      console.warn('[whatsapp-send-failed]', {
-        provider,
-        status: res.status,
-        reason,
-      });
+      const timelocked = isTimelockReason(reason) || isTimelockReason(text.slice(0, 2000));
+      if (timelocked && timelockRecipient) {
+        recordRecipientTimelock(
+          timelockRecipient,
+          provider,
+          isTimelockReason(reason) ? reason : 'New chats blocked (reachout_timelock)',
+        );
+      } else {
+        console.warn('[whatsapp-send-failed]', {
+          provider,
+          status: res.status,
+          reason,
+        });
+      }
       return {
         ok: false,
         provider,
         status: res.status,
         error: `WhatsApp openwa send failed (${reason}).`,
+        ...(timelocked ? { timelocked: true } : {}),
       };
     }
 
@@ -229,6 +375,14 @@ async function sendMetaPayload(
       error: 'Meta WhatsApp sender is not configured.',
     };
   }
+  if (isRecipientTimelocked(toPhone)) {
+    return {
+      ok: false,
+      provider: 'meta',
+      timelocked: true,
+      error: 'WhatsApp recipient is temporarily timelocked (cooldown active).',
+    };
+  }
   const url = `https://graph.facebook.com/${getGraphVersion()}/${encodeURIComponent(phoneNumberId)}/messages`;
   // Never log accessToken or OTP/sensitive bodies
   return postJsonWithTimeout(
@@ -243,12 +397,15 @@ async function sendMetaPayload(
       ...messagePayload,
     },
     'meta',
+    accessToken,
+    toPhone,
   );
 }
 
 async function sendOpenWaPayload(
   endpoint: 'send-text' | 'send-image' | 'send-document',
   body: Record<string, unknown>,
+  timelockRecipient?: string,
 ): Promise<WhatsAppSendResult> {
   const baseUrl = process.env.OPENWA_BASE_URL?.trim().replace(/\/+$/, '');
   const apiKey = process.env.OPENWA_API_KEY?.trim();
@@ -262,6 +419,14 @@ async function sendOpenWaPayload(
       ok: false,
       provider: 'openwa',
       error: 'OpenWA sender is not configured.',
+    };
+  }
+  if (timelockRecipient && isRecipientTimelocked(timelockRecipient)) {
+    return {
+      ok: false,
+      provider: 'openwa',
+      timelocked: true,
+      error: 'WhatsApp recipient is temporarily timelocked (cooldown active).',
     };
   }
   if (!warnedTruncatedSessionId && !UUID_REGEX.test(sessionId)) {
@@ -283,6 +448,7 @@ async function sendOpenWaPayload(
     body,
     'openwa',
     apiKey,
+    timelockRecipient,
   );
 }
 
@@ -358,7 +524,7 @@ export async function sendWhatsAppText(
     };
   }
 
-  const bodyText = String(text ?? '').trim().slice(0, MAX_TEXT_LEN);
+  const bodyText = normalizeWhatsappMarkdown(text).slice(0, MAX_TEXT_LEN);
   if (!bodyText) {
     return {
       ok: false,
@@ -395,10 +561,14 @@ export async function sendWhatsAppText(
     };
   }
 
-  return sendOpenWaPayload('send-text', {
+  return sendOpenWaPayload(
+    'send-text',
+    {
+      chatId,
+      text: bodyText,
+    },
     chatId,
-    text: bodyText,
-  });
+  );
 }
 
 export async function sendWhatsAppImage(
@@ -416,7 +586,7 @@ export async function sendWhatsAppImage(
   }
 
   const cleanLink = String(imageUrl ?? '').trim();
-  const cleanCaption = String(caption ?? '').trim().slice(0, MAX_CAPTION_LEN);
+  const cleanCaption = normalizeWhatsappMarkdown(caption).slice(0, MAX_CAPTION_LEN);
   if (!/^https?:\/\//i.test(cleanLink)) {
     return {
       ok: false,
@@ -456,11 +626,15 @@ export async function sendWhatsAppImage(
     };
   }
 
-  return sendOpenWaPayload('send-image', {
+  return sendOpenWaPayload(
+    'send-image',
+    {
+      chatId,
+      url: cleanLink,
+      caption: cleanCaption,
+    },
     chatId,
-    url: cleanLink,
-    caption: cleanCaption,
-  });
+  );
 }
 
 /**
@@ -489,7 +663,7 @@ export async function sendWhatsAppDocument(
 
   const filename = String(options.filename ?? 'document.pdf').trim().slice(0, 120) || 'document.pdf';
   const mimetype = String(options.mimetype ?? 'application/pdf').trim() || 'application/pdf';
-  const caption = String(options.caption ?? '').trim().slice(0, MAX_CAPTION_LEN);
+  const caption = normalizeWhatsappMarkdown(options.caption ?? '').slice(0, MAX_CAPTION_LEN);
   const cleanUrl = String(options.url ?? '').trim();
   const cleanBase64 = String(options.base64 ?? '').trim();
 
@@ -556,5 +730,5 @@ export async function sendWhatsAppDocument(
     body.url = cleanUrl;
   }
 
-  return sendOpenWaPayload('send-document', body);
+  return sendOpenWaPayload('send-document', body, chatId);
 }

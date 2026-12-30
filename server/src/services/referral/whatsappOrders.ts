@@ -17,9 +17,11 @@ import {
   phonesMatchStrictOrIndianLast10,
 } from '../../utils/referral/phone';
 import {
+  isRecipientTimelocked,
   sendWhatsAppDocument,
   sendWhatsAppImage,
   sendWhatsAppText,
+  setWhatsappTimelockAlertHandler,
 } from './whatsappSender';
 
 const DEFAULT_PUBLIC_APP_URL = 'https://shopvault-two.vercel.app';
@@ -113,6 +115,14 @@ export async function notifyAdminsForWhatsappAlert(params: {
     return 0;
   }
 }
+
+setWhatsappTimelockAlertHandler(({ provider, cooldownHours, reason }) => {
+  void notifyAdminsForWhatsappAlert({
+    title: 'WhatsApp Temporarily Limited (Timelock)',
+    message: `Outbound ${provider} messaging hit a new-chat timelock (${reason}). New-chat sends are paused per recipient for ${cooldownHours}h; pending confirmations, reminders, and digests remain queued for retry.`,
+    type: 'WHATSAPP_SUPPORT_ESCALATION',
+  });
+});
 
 export function extractOrderNumberFromText(text: string): string | null {
   const raw = String(text ?? '').trim();
@@ -743,6 +753,9 @@ export async function createAndSendOrderConfirmation(params: {
   ].join('\n');
 
   const sendRes = await sendWhatsAppText(params.buyerPhone, msg);
+  if (sendRes.timelocked) {
+    return { created: Boolean(record?.id), sent: false, skippedReason: 'timelocked' };
+  }
   return { created: Boolean(record?.id), sent: sendRes.ok };
 }
 
@@ -930,6 +943,7 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
       'Please reply *OK* or *ACCEPTED* to confirm and receive your invoice PDF.',
     ].join('\n');
 
+    const wasCooling = isRecipientTimelocked(row.buyerPhone);
     const res = await sendWhatsAppText(row.buyerPhone, msg);
     if (res.ok) {
       await prisma.whatsappOrderConfirmation.update({
@@ -937,6 +951,10 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
         data: { reminderSentAt: new Date() },
       });
       remindedIds.push(row.id);
+    } else if (res.timelocked && !wasCooling) {
+      // Stop hammering OpenWA for the rest of this tick on a fresh timelock;
+      // keep reminderSentAt null so pending rows retry after cooldown.
+      break;
     }
   }
 
