@@ -15,9 +15,7 @@ import {
   EyeOff,
   Lock,
   Mail,
-  MessageCircle,
   Moon,
-  PhoneCall,
   ShieldCheck,
   Sun,
   Zap,
@@ -33,12 +31,6 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIGNUP_ROLES: Array<{ id: 'USER' | 'MEDIATOR'; label: string }> = [
   { id: 'USER', label: 'Member' },
   { id: 'MEDIATOR', label: 'Mediator' },
-];
-
-const SIGNUP_OTP_METHODS: Array<{ id: 'whatsapp' | 'email' | 'voice'; label: string }> = [
-  { id: 'whatsapp', label: 'WhatsApp' },
-  { id: 'email', label: 'Email' },
-  { id: 'voice', label: 'Voice' },
 ];
 
 interface SignupLocationState {
@@ -67,9 +59,6 @@ export function SignupPage() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [otp, setOtp] = useState('');
-  const [otpMethod, setOtpMethod] = useState<'whatsapp' | 'email' | 'voice'>('whatsapp');
-  const [deliveredChannel, setDeliveredChannel] = useState<'whatsapp' | 'email' | 'voice'>('whatsapp');
-  const [fallbackUsed, setFallbackUsed] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
 
   const [submitted, setSubmitted] = useState(false);
@@ -112,11 +101,7 @@ export function SignupPage() {
 
   const otpError =
     otpSubmitted && otp.trim().length !== 6
-      ? deliveredChannel === 'voice'
-        ? 'Enter the 6-digit verification code from your voice call.'
-        : deliveredChannel === 'whatsapp'
-          ? 'Enter the 6-digit verification code sent to your WhatsApp.'
-          : 'Enter the 6-digit verification code sent to your email.'
+      ? 'Enter the 6-digit verification code sent to your email.'
       : undefined;
 
   const applyCaughtError = (err: unknown, fallback: string) => {
@@ -142,10 +127,7 @@ export function SignupPage() {
     setApiError(message);
   };
 
-  const dispatchSignupOtp = async (
-    overrideMethod?: 'whatsapp' | 'email' | 'voice',
-  ): Promise<boolean> => {
-    const requested = overrideMethod ?? otpMethod;
+  const dispatchSignupOtp = async (): Promise<boolean> => {
     setApiError(undefined);
     setWakeUpNotice(undefined);
     setAccountExistsBanner(false);
@@ -156,12 +138,9 @@ export function SignupPage() {
         phone: cleanPhoneDigits,
         name: name.trim(),
         role: role === 'MEDIATOR' ? 'mediator' : 'user',
-        method: requested,
+        method: 'email',
         type: 'signup',
       });
-      const actualChannel = res.channelUsed ?? res.method ?? requested;
-      setDeliveredChannel(actualChannel);
-      setFallbackUsed(res.fallbackFrom === 'whatsapp' && actualChannel === 'email');
       setToastMessage(res.message);
       setResendSeconds(res.cooldownSec || 30);
       return true;
@@ -230,7 +209,6 @@ export function SignupPage() {
   };
 
   const roleIndex = SIGNUP_ROLES.findIndex((r) => r.id === role);
-  const otpMethodIndex = SIGNUP_OTP_METHODS.findIndex((m) => m.id === otpMethod);
 
   const cardMotion = shouldReduceMotion
     ? { initial: { opacity: 0 }, animate: { opacity: 1 } }
@@ -267,8 +245,8 @@ export function SignupPage() {
             Join the quiet place for loud deals.
           </h1>
           <p className="sv-body opacity-90 m-0">
-            Verify once on WhatsApp (with instant Email fallback) to join
-            ShopVault as a Member or apply as a Mediator.
+            Verify once via Email OTP to join ShopVault as a Member or apply as
+            a Mediator.
           </p>
         </div>
 
@@ -492,7 +470,7 @@ export function SignupPage() {
                     type="tel"
                     inputMode="numeric"
                     autoComplete="tel"
-                    label="Mobile / WhatsApp Number"
+                    label="Mobile Number"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="10-digit Indian mobile number"
@@ -500,53 +478,18 @@ export function SignupPage() {
                     required
                   />
 
-                  {/* Primary WhatsApp OTP Indicator */}
+                  {/* Primary Email OTP Indicator */}
                   <div
                     className="p-3 rounded-[var(--r-md)] border border-line flex items-center gap-2.5"
                     style={{ backgroundColor: 'var(--success-soft)' }}
                   >
-                    <MessageCircle
+                    <Mail
                       className="w-4 h-4 text-accent shrink-0"
                       aria-hidden="true"
                     />
                     <span className="sv-micro text-ink leading-relaxed">
-                      <strong>OTP will be sent on WhatsApp</strong> (auto-falls back to Email if unavailable).
+                      <strong>OTP will be sent to your Email</strong> (valid for 10 minutes).
                     </span>
-                  </div>
-
-                  {/* OTP Delivery Method Pill Segmented Toggle: WhatsApp | Email | Voice */}
-                  <div className="flex flex-col gap-1.5">
-                    <span className="sv-label text-ink">Verification Method</span>
-                    <div
-                      role="group"
-                      aria-label="OTP verification method"
-                      className="sv-segmented-control"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="sv-segmented-slider"
-                        style={{
-                          width: 'calc((100% - var(--space-8)) / 3)',
-                          transform: `translateX(${otpMethodIndex * 100}%)`,
-                        }}
-                      />
-                      {SIGNUP_OTP_METHODS.map((item) => {
-                        const selected = otpMethod === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setOtpMethod(item.id)}
-                            aria-pressed={selected}
-                            className={`sv-segmented-option ${
-                              selected ? 'sv-segmented-option--active' : ''
-                            }`.trim()}
-                          >
-                            {item.label}
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
 
                   <Input
@@ -625,54 +568,19 @@ export function SignupPage() {
                       <span>Edit details</span>
                     </button>
                   </div>
-                  <h2 className="sv-h1 font-bold text-ink">
-                    {deliveredChannel === 'voice'
-                      ? 'Answer your voice call'
-                      : deliveredChannel === 'whatsapp'
-                        ? 'Verify your WhatsApp'
-                        : 'Verify your email'}
-                  </h2>
+                  <h2 className="sv-h1 font-bold text-ink">Verify your email</h2>
                   <p className="sv-label text-ink-secondary m-0">
-                    {deliveredChannel === 'voice' ? (
-                      <>
-                        You will receive an automated call on{' '}
-                        <strong className="text-ink">{phone.trim()}</strong>{' '}
-                        with your code.
-                      </>
-                    ) : deliveredChannel === 'whatsapp' ? (
-                      <>
-                        We sent a 6-digit code to your WhatsApp{' '}
-                        <strong className="text-ink">{phone.trim()}</strong>.
-                        Valid for 5 minutes.
-                      </>
-                    ) : (
-                      <>
-                        {fallbackUsed
-                          ? 'WhatsApp OTP was unavailable — we sent your 6-digit code to '
-                          : 'We sent a 6-digit code to '}
-                        <strong className="text-ink">{email.trim()}</strong>.
-                      </>
-                    )}
+                    We sent a 6-digit code to{' '}
+                    <strong className="text-ink">{email.trim()}</strong>. Valid
+                    for 10 minutes.
                   </p>
                 </header>
 
                 <div className="bg-canvas p-3 rounded-[var(--r-sm)] border border-line flex items-center gap-2.5">
-                  {deliveredChannel === 'voice' ? (
-                    <PhoneCall
-                      className="w-4 h-4 text-accent shrink-0"
-                      aria-hidden="true"
-                    />
-                  ) : deliveredChannel === 'whatsapp' ? (
-                    <MessageCircle
-                      className="w-4 h-4 text-accent shrink-0"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Mail
-                      className="w-4 h-4 text-accent shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
+                  <Mail
+                    className="w-4 h-4 text-accent shrink-0"
+                    aria-hidden="true"
+                  />
                   <span className="sv-label text-ink-secondary truncate">
                     {role === 'MEDIATOR'
                       ? 'Details locked · Mediator (Admin approval required)'
@@ -724,41 +632,21 @@ export function SignupPage() {
                       : 'Verify & Create Account'}
                   </Button>
 
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="sv-label text-ink-secondary">
-                        Didn&apos;t receive the code?
-                      </span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={resendSeconds > 0 || submitting}
-                        onClick={() => void dispatchSignupOtp(deliveredChannel)}
-                      >
-                        {resendSeconds > 0
-                          ? `Resend in ${resendSeconds}s`
-                          : 'Resend OTP'}
-                      </Button>
-                    </div>
-                    {deliveredChannel !== 'email' && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="md"
-                        fullWidth
-                        disabled={resendSeconds > 0 || submitting}
-                        leftIcon={<Mail className="w-4 h-4" aria-hidden="true" />}
-                        onClick={() => {
-                          setOtpMethod('email');
-                          void dispatchSignupOtp('email');
-                        }}
-                      >
-                        {resendSeconds > 0
-                          ? `Send OTP on Email in ${resendSeconds}s`
-                          : 'Send OTP on Email instead'}
-                      </Button>
-                    )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="sv-label text-ink-secondary">
+                      Didn&apos;t receive the code?
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={resendSeconds > 0 || submitting}
+                      onClick={() => void dispatchSignupOtp()}
+                    >
+                      {resendSeconds > 0
+                        ? `Resend in ${resendSeconds}s`
+                        : 'Resend OTP'}
+                    </Button>
                   </div>
                 </form>
               </motion.div>

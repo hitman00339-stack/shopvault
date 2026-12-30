@@ -332,7 +332,7 @@ export async function verifySignupOtp(input: {
 export async function sendOtp(input: {
   email: string;
   phone?: string;
-  method: 'whatsapp' | 'email' | 'voice';
+  method?: 'email' | 'voice' | 'whatsapp';
   name?: string;
   role?: 'user' | 'mediator';
   type: 'signup' | 'login' | 'reset';
@@ -356,7 +356,7 @@ export async function sendOtp(input: {
     body: JSON.stringify({
       email: input.email.trim(),
       phone: input.phone?.trim(),
-      method: input.method,
+      method: input.method ?? 'email',
       name: input.name?.trim(),
       role: input.role,
       type: input.type,

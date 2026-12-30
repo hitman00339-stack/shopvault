@@ -17,6 +17,7 @@ import { sendVoiceOtp } from '../utils/voiceOtp';
 
 const router = Router();
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_WHATSAPP_TTL_MS = 5 * 60 * 1000;
 const OTP_LEGACY_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
@@ -166,21 +167,21 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
     const flowType: 'signup' | 'login' | 'reset' =
       type === 'signup' ? 'signup' : type === 'reset' ? 'reset' : 'login';
     const otpMethod: 'whatsapp' | 'email' | 'voice' =
-      method === 'voice'
-        ? 'voice'
-        : method === 'email'
-          ? 'email'
+      flowType === 'signup'
+        ? method === 'voice'
+          ? 'voice'
+          : 'email'
+        : method === 'voice'
+          ? 'voice'
           : method === 'whatsapp'
             ? 'whatsapp'
-            : flowType === 'signup'
-              ? 'whatsapp'
-              : 'email';
+            : 'email';
     const requestedRole =
       String(role ?? '').trim().toUpperCase() === 'MEDIATOR'
         ? 'MEDIATOR'
         : 'user';
 
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !EMAIL_REGEX.test(cleanEmail)) {
       res.status(400).json({ error: 'Valid email address is required.' });
       return;
     }
@@ -195,7 +196,7 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
         return;
       }
       if (cleanPhone.replace(/\D/g, '').length < 10) {
-        res.status(400).json({ error: 'A valid 10-digit mobile/WhatsApp number is required.' });
+        res.status(400).json({ error: 'A valid 10-digit mobile number is required.' });
         return;
       }
       if (existing && existing.isVerified && existing.password) {
@@ -248,7 +249,7 @@ router.post('/send-otp', async (req, res: Response): Promise<void> => {
     const otp = generateSixDigitOtp();
     const otpHash = hashAuthOtp(cleanEmail, otp);
     const ttlMs =
-      otpMethod === 'whatsapp' || flowType === 'signup'
+      otpMethod === 'whatsapp'
         ? OTP_WHATSAPP_TTL_MS
         : OTP_LEGACY_TTL_MS;
     const otpExpiresAt = new Date(Date.now() + ttlMs);
