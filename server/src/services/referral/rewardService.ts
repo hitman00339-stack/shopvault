@@ -2,6 +2,7 @@ import { prisma } from '../../prisma';
 import { logReferralAdminAudit } from './auditService';
 
 const ELIGIBLE_STATES = [
+  'CONTACT_VERIFIED',
   'ELIGIBLE',
   'REWARD_APPROVED',
   'REWARD_DISPATCHED',
@@ -16,7 +17,11 @@ export async function getParticipantEligibleCount(
     where: {
       campaignId,
       referrerParticipantId: participantId,
-      state: { in: ELIGIBLE_STATES },
+      state: { not: 'FRAUD_REJECTED' },
+      OR: [
+        { contactVerifiedAt: { not: null } },
+        { state: { in: ELIGIBLE_STATES } },
+      ],
     },
   });
 }
@@ -44,7 +49,11 @@ export async function approveOrRejectRewardClaim(params: {
       where: {
         campaignId: params.campaignId,
         referrerParticipantId: params.participantId,
-        state: { in: ELIGIBLE_STATES },
+        state: { not: 'FRAUD_REJECTED' },
+        OR: [
+          { contactVerifiedAt: { not: null } },
+          { state: { in: ELIGIBLE_STATES } },
+        ],
       },
     });
 

@@ -16,6 +16,7 @@ import { parsePaginationParams } from '../../utils/pagination';
 const router = Router();
 
 const ELIGIBLE_STATES = new Set([
+  'CONTACT_VERIFIED',
   'ELIGIBLE',
   'REWARD_APPROVED',
   'REWARD_DISPATCHED',
@@ -149,10 +150,10 @@ router.get('/dashboard', requireReferralSession, async (req: ReferralAuthenticat
       if (r.otpVerifiedAt) otpVerifiedCount += 1;
       if (r.joinClaimedAt) joinClaimsCount += 1;
       if (r.contactVerifiedAt) contactVerifiedCount += 1;
-      if (ELIGIBLE_STATES.has(r.state)) {
-        eligibleCount += 1;
-      } else if (r.state === 'FRAUD_REJECTED') {
+      if (r.state === 'FRAUD_REJECTED') {
         rejectedCount += 1;
+      } else if (r.contactVerifiedAt || ELIGIBLE_STATES.has(r.state)) {
+        eligibleCount += 1;
       } else {
         pendingCount += 1;
       }
@@ -308,7 +309,11 @@ router.get('/reward-status', requireReferralSession, async (req: ReferralAuthent
         where: {
           campaignId: auth.campaignId,
           referrerParticipantId: auth.participantId,
-          state: { in: Array.from(ELIGIBLE_STATES) },
+          state: { not: 'FRAUD_REJECTED' },
+          OR: [
+            { contactVerifiedAt: { not: null } },
+            { state: { in: Array.from(ELIGIBLE_STATES) } },
+          ],
         },
       }),
       prisma.referralRewardClaim.findMany({

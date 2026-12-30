@@ -87,7 +87,7 @@ function ReferralLandingBody() {
     },
     {
       step: '04',
-      title: interpolate(t.landing.how4Title, { days: campaign.retentionDays }),
+      title: t.landing.how4Title,
       desc: t.landing.how4Desc,
       Icon: Gift,
     },
@@ -154,7 +154,7 @@ function ReferralLandingBody() {
               </span>
               <span className="sv-label text-ink-secondary inline-flex items-center gap-2 tabular-nums">
                 <ShieldCheck className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
-                {interpolate(t.landing.retentionReview, { days: campaign.retentionDays })}
+                {t.landing.retentionReview}
               </span>
               <span className="sv-label text-ink-secondary inline-flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />

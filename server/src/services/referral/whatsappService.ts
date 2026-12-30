@@ -50,6 +50,7 @@ const DEDUPE_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const REFERRER_NOTIFY_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 const INVALID_JOIN_COOLDOWN_MS = 10 * 60 * 1000;
 const REFERRER_ELIGIBLE_STATES = [
+  'CONTACT_VERIFIED',
   'ELIGIBLE',
   'REWARD_APPROVED',
   'REWARD_DISPATCHED',
@@ -917,7 +918,11 @@ async function notifyReferrerOnContactVerified(params: {
         where: {
           campaignId: params.campaignId,
           referrerParticipantId: referrer.id,
-          state: { in: REFERRER_ELIGIBLE_STATES },
+          state: { not: 'FRAUD_REJECTED' },
+          OR: [
+            { contactVerifiedAt: { not: null } },
+            { state: { in: REFERRER_ELIGIBLE_STATES } },
+          ],
         },
       }),
       prisma.referralRecord.count({
@@ -1171,24 +1176,22 @@ export async function processIncomingWhatsappMessage(params: {
 
       if (
         referral &&
-        !['FRAUD_REJECTED', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
+        !['FRAUD_REJECTED', 'ELIGIBLE', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
           referral.state,
         )
       ) {
-        const retentionEndsAt = new Date(
-          now.getTime() + participant.campaign.retentionDays * 24 * 60 * 60 * 1000,
-        );
         await transitionReferralRecord(tx, {
           referralId: referral.id,
-          toState: 'CONTACT_VERIFIED',
+          toState: 'ELIGIBLE',
           actorType: 'WHATSAPP_WEBHOOK',
           actorId: messageId.slice(0, 128),
-          note: 'Contact Verified via WhatsApp unique code webhook.',
+          note: 'Contact Verified via WhatsApp unique code webhook — counted immediately as eligible.',
           extraData: {
+            contactVerifiedAt: referral.contactVerifiedAt ?? now,
+            eligibleAt: referral.eligibleAt ?? now,
             contactVerifiedMethod: 'WHATSAPP_WEBHOOK',
             whatsappWebhookMessageId: messageId.slice(0, 128),
             whatsappSenderHash: senderHash,
-            retentionEndsAt: referral.retentionEndsAt ?? retentionEndsAt,
           },
         });
       }
@@ -1261,9 +1264,9 @@ export async function processIncomingWhatsappMessage(params: {
       '',
       '*How it works:*',
       '1. Share your referral link with friends',
-      '2. Friends register & verify mobile via SMS OTP',
-      '3. Complete WhatsApp Contact Verification',
-      '4. Qualify after retention period & admin approval',
+      '2. Friends register with their WhatsApp number',
+      '3. Friends send JOIN <CODE> from their WhatsApp',
+      `4. Each Contact Verified friend counts immediately toward your ${targetCount} target!`,
     ].join('\n');
 
     const r1 = await sendWhatsAppText(replyTarget, approvalMsg);
@@ -1545,22 +1548,20 @@ export async function manualVerifyParticipantContact(params: {
     });
     if (
       referral &&
-      !['FRAUD_REJECTED', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
+      !['FRAUD_REJECTED', 'ELIGIBLE', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'].includes(
         referral.state,
       )
     ) {
-      const retentionEndsAt = new Date(
-        now.getTime() + participant.campaign.retentionDays * 24 * 60 * 60 * 1000,
-      );
       await transitionReferralRecord(tx, {
         referralId: referral.id,
-        toState: 'CONTACT_VERIFIED',
+        toState: 'ELIGIBLE',
         actorType: 'ADMIN',
         actorId: params.adminUserId,
-        note: `Admin manual Contact Verified: ${cleanNote}`,
+        note: `Admin manual Contact Verified — counted immediately as eligible: ${cleanNote}`,
         extraData: {
+          contactVerifiedAt: referral.contactVerifiedAt ?? now,
+          eligibleAt: referral.eligibleAt ?? now,
           contactVerifiedMethod: 'ADMIN_MANUAL',
-          retentionEndsAt: referral.retentionEndsAt ?? retentionEndsAt,
         },
       });
     }

@@ -350,7 +350,7 @@ function ReferralDashboardBody() {
                   <div className="rf-progress-fill" style={{ width: `${pct}%` }} />
                 </div>
                 <p className="sv-micro text-ink-secondary m-0 leading-relaxed">
-                  {interpolate(t.dashboard.progressNote, { days: data.campaign.retentionDays })}
+                  {t.dashboard.progressNote}
                 </p>
               </div>
             </div>

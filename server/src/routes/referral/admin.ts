@@ -53,7 +53,15 @@ router.get('/admin/overview', async (_req: AuthenticatedRequest, res: Response):
       prisma.referralParticipant.count({ where: { contactVerifiedAt: { not: null } } }),
       prisma.referralRecord.count(),
       prisma.referralRecord.count({ where: { state: 'FRAUD_REVIEW' } }),
-      prisma.referralRecord.count({ where: { state: 'ELIGIBLE' } }),
+      prisma.referralRecord.count({
+        where: {
+          state: { not: 'FRAUD_REJECTED' },
+          OR: [
+            { contactVerifiedAt: { not: null } },
+            { state: { in: ['CONTACT_VERIFIED', 'ELIGIBLE', 'REWARD_APPROVED', 'REWARD_DISPATCHED', 'REWARD_DELIVERED'] } },
+          ],
+        },
+      }),
       prisma.referralRewardClaim.count({ where: { status: 'PENDING_APPROVAL' } }),
     ]);
 
@@ -129,7 +137,7 @@ router.post('/admin/campaigns', async (req: AuthenticatedRequest, res: Response)
       heroHeadline: cleanStr(body.heroHeadline, 120) || 'INVITE 20. WIN REWARDS.',
       heroSubtitle:
         cleanStr(body.heroSubtitle, 400) ||
-        'Invite genuine people, complete WhatsApp code verification, and qualify after the retention period.',
+        'Invite genuine friends, complete WhatsApp code verification, and each verified friend counts immediately.',
       description: cleanStr(body.description, 4000) || '',
       rulesText: cleanStr(body.rulesText, 8000) || '',
       faqJson: Array.isArray(body.faq) ? body.faq : undefined,
