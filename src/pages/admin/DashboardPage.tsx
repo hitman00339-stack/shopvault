@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { getLiveSiteOrigin } from '../../lib/constants';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   useInfiniteQuery,
@@ -974,13 +975,7 @@ export function DashboardPage() {
         statusFilter: 'All Done',
         query: allDoneQuery.trim(),
       });
-      const isLocalHost =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const origin = isLocalHost
-        ? window.location.origin
-        : 'https://shopvault-two.vercel.app';
+      const origin = getLiveSiteOrigin();
       const shareUrl = `${origin}/shared/ledger/${created.id}`;
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);

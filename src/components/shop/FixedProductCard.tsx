@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { ShoppingBag } from 'lucide-react';
 import { DualImageCrossfade, MorphingCTA, TiltCard } from '../motion';
 import { Card, Chip } from '../ui';
@@ -50,6 +51,7 @@ export function FixedProductCard<T extends FixedProductCardItem>({
     <TiltCard disabled={isOutOfStock} cursorMode="view" className="h-full w-full min-w-0">
       <Card
         className={`sv-product-card sv-product-card--qc h-full min-w-0 ${className}`.trim()}
+        data-product-id={product.id}
         media={
           <div
             className="sv-product-media"
@@ -70,12 +72,23 @@ export function FixedProductCard<T extends FixedProductCardItem>({
       >
         <div className="flex flex-col gap-2 flex-1 min-w-0">
           <h3
-            onClick={onInspect ? () => onInspect(product) : undefined}
-            className={`sv-product-title text-ink line-clamp-2 m-0 ${
-              onInspect ? 'cursor-pointer' : ''
-            }`.trim()}
+            className="sv-product-title text-ink line-clamp-2 m-0"
           >
-            {product.name}
+            {onInspect ? (
+              <span
+                onClick={() => onInspect(product)}
+                className="cursor-pointer hover:text-accent"
+              >
+                {product.name}
+              </span>
+            ) : (
+              <Link
+                to={`/product/${encodeURIComponent(product.id)}`}
+                className="text-inherit no-underline hover:text-accent"
+              >
+                {product.name}
+              </Link>
+            )}
           </h3>
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">

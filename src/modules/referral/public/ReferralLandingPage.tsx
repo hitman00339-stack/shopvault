@@ -133,6 +133,13 @@ function ReferralLandingBody() {
                 </Link>
               </motion.div>
 
+              <Link
+                to="/referral/register?mode=login"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-[var(--r-md)] border border-line bg-surface text-ink sv-label font-semibold no-underline rf-card-glow-hover"
+              >
+                <span>Returning Sign In</span>
+              </Link>
+
               {campaign.whatsappChannelUrl && (
                 <a
                   href={campaign.whatsappChannelUrl}

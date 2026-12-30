@@ -1,4 +1,5 @@
 import { prisma } from '../prisma';
+import { getPublicAppUrl } from '../utils/appUrl';
 import { sendWhatsAppText } from '../services/referral/whatsappSender';
 import { processPendingOrderConfirmationReminders } from '../services/referral/whatsappOrders';
 import {
@@ -41,11 +42,6 @@ function isMediatorDailyDigestEnabled(): boolean {
 function getMediatorDailyDigestCooldownHours(): number {
   const raw = Number(process.env.MEDIATOR_DAILY_DIGEST_COOLDOWN_HOURS ?? 24);
   return Number.isFinite(raw) && raw > 0 ? raw : 24;
-}
-
-function getPublicAppUrl(): string {
-  const raw = String(process.env.PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
-  return /^https?:\/\//i.test(raw) ? raw : 'https://shopvault-two.vercel.app';
 }
 
 function sanitizeWaBoldText(raw: string | null | undefined, maxLen: number): string {

@@ -1,4 +1,5 @@
 import { prisma } from '../../prisma';
+import { getPublicAppUrl } from '../../utils/appUrl';
 import {
   buildCanonicalAmazonProductUrl,
   extractAmazonAsinFromUrl,
@@ -60,7 +61,6 @@ const AI_REPLY_COOLDOWN_MS = 30 * 1000;
 const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
 const MAX_TRACKED_KEYS = 10_000;
-const DEFAULT_PUBLIC_APP_URL = 'https://shopvault-two.vercel.app';
 
 function formatParticipantDisplayName(rawName: string | null | undefined): string {
   const cleaned = String(rawName ?? '')
@@ -222,11 +222,6 @@ export function __resetWhatsappRuntimeStateForTests(): void {
   invalidJoinCooldowns.clear();
   notifiedReferrerPairs.clear();
   phoneReplyBuckets.clear();
-}
-
-function getPublicAppUrl(): string {
-  const raw = String(process.env.PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
-  return /^https?:\/\//i.test(raw) ? raw : DEFAULT_PUBLIC_APP_URL;
 }
 
 function recordBoundedMap(
@@ -792,6 +787,7 @@ export async function handleProductInquiry(params: {
   if (products.length === 1) {
     const p = products[0];
     const orderLink = buildProductOrderLink(p, publicAppUrl);
+    const productPageLink = `${publicAppUrl}/product/${encodeURIComponent(p.id)}`;
     const uniqueRef = getPublicProductUniqueRef(p);
     const shortDesc = cleanShortDescription(p.description, 140);
     const stockLine =
@@ -808,6 +804,7 @@ export async function handleProductInquiry(params: {
       '',
       '🛒 *Order Link:*',
       orderLink,
+      ...(orderLink !== productPageLink ? ['', '🔗 *Product Page:*', productPageLink] : []),
     ];
     const caption = lines.join('\n');
     const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
@@ -1014,6 +1011,11 @@ export async function processIncomingWhatsappMessage(params: {
       replyText: string,
       participantId?: string,
     ): Promise<ProcessIncomingResult> => {
+      console.info('[referral-join-webhook]', {
+        outcome: reason,
+        hasCode: Boolean(code),
+        phoneLast4: getLast10Digits(fromPhone).slice(-4) || '????',
+      });
       markMessageProcessed(messageId);
       if (!shouldSendCooldownReply(replyTarget, reason, INVALID_JOIN_COOLDOWN_MS)) {
         return { matched: false, kind: 'join', reason, participantId, repliesSent: 0 };
@@ -1271,6 +1273,12 @@ export async function processIncomingWhatsappMessage(params: {
 
     const r1 = await sendWhatsAppText(replyTarget, approvalMsg);
     const r2 = await sendWhatsAppText(replyTarget, welcomeMsg);
+    console.info('[referral-join-webhook]', {
+      outcome: 'verified',
+      code,
+      phoneLast4: getLast10Digits(matchPhone).slice(-4) || '????',
+      repliesSent: (r1.ok ? 1 : 0) + (r2.ok ? 1 : 0),
+    });
 
     // Non-blocking progress notification to referrer (deduped + rate-limited, masked name only)
     void notifyReferrerOnContactVerified({

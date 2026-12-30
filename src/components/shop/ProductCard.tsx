@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import { Clock, ExternalLink, Heart } from 'lucide-react';
 import { Button, Card, Chip } from '../ui';
@@ -149,6 +150,7 @@ export function ProductCard({
       >
       <Card
         className={`sv-product-card sv-product-card--qc h-full ${className}`.trim()}
+        data-product-id={product.id}
         media={
           <div
             className="sv-product-media"
@@ -222,7 +224,14 @@ export function ProductCard({
             <span className="sv-type-chip">{dealTypeLabel}</span>
           </div>
 
-          <h3 className="sv-product-title text-ink">{product.name}</h3>
+          <h3 className="sv-product-title text-ink">
+            <Link
+              to={`/product/${encodeURIComponent(product.id)}`}
+              className="text-inherit no-underline hover:text-accent"
+            >
+              {product.name}
+            </Link>
+          </h3>
 
           {product.category && (
             <span className="sv-micro text-ink-tertiary truncate">

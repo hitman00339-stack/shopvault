@@ -10,7 +10,24 @@ export const PRODUCT_CATEGORIES = [
 
 export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
 
-export const SHOPVAULT_SITE_URL = 'https://shopvault-two.vercel.app/';
+export const DEFAULT_PUBLIC_SITE_ORIGIN = 'https://shopvault.earnpk.in';
+export const SHOPVAULT_SITE_URL = `${DEFAULT_PUBLIC_SITE_ORIGIN}/`;
+
+/**
+ * Returns the active browser origin so share/referral links always match
+ * whichever domain the visitor is currently on (shopvault.earnpk.in,
+ * shopvault-two.vercel.app, or localhost during dev).
+ */
+export function getLiveSiteOrigin(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return DEFAULT_PUBLIC_SITE_ORIGIN;
+}
+
+export function buildProductShareUrl(productId: string): string {
+  return `${getLiveSiteOrigin()}/product/${encodeURIComponent(productId)}`;
+}
 
 export const DEFAULT_TELEGRAM_CHANNEL_URL =
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env

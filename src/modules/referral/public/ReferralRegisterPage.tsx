@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -31,9 +31,11 @@ const OTP_LENGTH = 6;
 
 function ReferralRegisterBody() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { t } = useReferralI18n();
   const shouldReduceMotion = useReducedMotion();
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+  const initialMode = searchParams.get('mode') === 'login' ? 'login' : 'register';
+  const [mode, setMode] = useState<'register' | 'login'>(initialMode);
   const [step, setStep] = useState<'details' | 'otp' | 'complete'>('details');
 
   const [fullName, setFullName] = useState('');
@@ -369,27 +371,39 @@ function ReferralRegisterBody() {
                   className="flex flex-col gap-4"
                 >
                   {mode === 'register' && (
+                    <div className="flex flex-col gap-1">
+                      <Input
+                        label={t.register.fullNameLabel}
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder={t.register.fullNamePlaceholder}
+                        autoComplete="name"
+                        leftIcon={<User className="w-4 h-4" aria-hidden="true" />}
+                        required
+                      />
+                      <span className="sv-micro text-ink-tertiary">
+                        अपना पूरा नाम लिखें (जो WhatsApp पर उपयोग करते हैं)।
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-1">
                     <Input
-                      label={t.register.fullNameLabel}
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder={t.register.fullNamePlaceholder}
-                      autoComplete="name"
-                      leftIcon={<User className="w-4 h-4" aria-hidden="true" />}
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      label={mode === 'register' ? 'WhatsApp Number (India or +63...)' : t.register.mobileLabel}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder={mode === 'register' ? '9876543210 or +639123456789' : t.register.mobilePlaceholder}
+                      leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
                       required
                     />
-                  )}
-                  <Input
-                    type="tel"
-                    inputMode="tel"
-                    autoComplete="tel"
-                    label={mode === 'register' ? 'WhatsApp Number (India or +63...)' : t.register.mobileLabel}
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder={mode === 'register' ? '9876543210 or +639123456789' : t.register.mobilePlaceholder}
-                    leftIcon={<Phone className="w-4 h-4" aria-hidden="true" />}
-                    required
-                  />
+                    <span className="sv-micro text-ink-tertiary">
+                      {mode === 'register'
+                        ? 'अपना चालू WhatsApp नंबर दर्ज करें — OTP की ज़रूरत नहीं।'
+                        : 'डैशबोर्ड खोलने के लिए SMS OTP इसी नंबर पर भेजा जाएगा।'}
+                    </span>
+                  </div>
 
                   {mode === 'register' && (
                     <label className="flex items-start gap-3 cursor-pointer min-h-11 pt-1">

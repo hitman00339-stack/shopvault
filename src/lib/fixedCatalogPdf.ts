@@ -44,11 +44,16 @@ export interface FixedCatalogPdfOptions {
   logoImage?: PdfEmbeddedImage | null;
 }
 
+import {
+  DEFAULT_PUBLIC_SITE_ORIGIN,
+  getLiveSiteOrigin,
+} from './constants';
+
 function getSiteOrigin(siteUrl: string): string {
   try {
     return new URL(siteUrl).origin;
   } catch {
-    return 'https://shopvault-two.vercel.app';
+    return getLiveSiteOrigin();
   }
 }
 
@@ -818,7 +823,7 @@ export async function buildFixedCatalogPdfDocument(
   doc.setFontSize(8.5);
   doc.setTextColor(214, 242, 226);
   doc.text(
-    `${formatHostLabel(siteUrl, 'shopvault-two.vercel.app')}  |  Order direct`,
+    `${formatHostLabel(siteUrl, new URL(DEFAULT_PUBLIC_SITE_ORIGIN).host)}  |  Order direct`,
     webX + 18,
     ctaRowY + 42,
   );

@@ -9,6 +9,7 @@ import {
   type AuthPayload,
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
+import { getPublicAppUrl } from '../utils/appUrl';
 import { generateUniqueProductCode } from '../services/referral/whatsappOrders';
 import { parsePaginationParams } from '../utils/pagination';
 import {
@@ -173,6 +174,7 @@ function serializeProduct(
 
   const base = {
     id: p.id,
+    publicUrl: `${getPublicAppUrl()}/product/${encodeURIComponent(p.id)}`,
     name: p.name,
     imageUrl: resolvePublicImagePath(p.id, p.imageUrl, p.updatedAt),
     description: p.description ?? '',

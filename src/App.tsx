@@ -48,6 +48,11 @@ const PublicFixedProductPage = lazy(() =>
     default: m.PublicFixedProductPage,
   })),
 );
+const PublicProductDetailPage = lazy(() =>
+  import('./pages/public/PublicProductDetailPage').then((m) => ({
+    default: m.PublicProductDetailPage,
+  })),
+);
 const FixedCatalogPage = lazy(() =>
   import('./pages/admin/FixedCatalogPage').then((m) => ({
     default: m.FixedCatalogPage,
@@ -180,6 +185,14 @@ export function App() {
             element={
               <Suspense fallback={<RouteSkeletonFallback />}>
                 <SharedFixedCatalogPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/product/:id"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <PublicProductDetailPage />
               </Suspense>
             }
           />

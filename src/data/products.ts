@@ -87,6 +87,7 @@ export interface ProductMediatorCommission {
 
 export interface Product {
   id: string;
+  publicUrl?: string;
   name: string;
   imageUrl: string;
   description?: string;

@@ -1,3 +1,5 @@
+import { getPublicAppUrl } from './appUrl';
+
 export interface InvoicePdfInput {
   invoiceNumber: string;
   invoiceDate: Date;
@@ -65,7 +67,7 @@ export function generateInvoicePdfBuffer(input: InvoicePdfInput): Buffer {
   const supportLine =
     input.supportContact?.trim() ||
     process.env.SUPPORT_WHATSAPP_CONTACT?.trim() ||
-    'https://shopvault-two.vercel.app/user/support';
+    `${getPublicAppUrl()}/user/support`;
   const maskedBuyer = maskBuyerName(input.buyerName);
   const maskedPhone = maskPhoneForPrivacy(input.buyerPhone);
 
@@ -162,7 +164,7 @@ export function buildTextInvoiceSummary(input: InvoicePdfInput): string {
   const dateStr = input.invoiceDate.toISOString().slice(0, 10);
   const supportUrl =
     process.env.SUPPORT_WHATSAPP_CONTACT?.trim() ||
-    `${(process.env.PUBLIC_APP_URL?.trim() || 'https://shopvault-two.vercel.app').replace(/\/+$/, '')}/user/support`;
+    `${getPublicAppUrl()}/user/support`;
   return [
     '🧾 *ShopVault Order Invoice Summary*',
     '',

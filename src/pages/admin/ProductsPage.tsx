@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
+import { getLiveSiteOrigin } from '../../lib/constants';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   useInfiniteQuery,
@@ -174,13 +175,7 @@ export function ProductsPage() {
       const created = await createSharedFixedCatalog({
         title: 'ShopVault Fixed Catalog',
       });
-      const isLocal =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const origin = isLocal
-        ? window.location.origin
-        : 'https://shopvault-two.vercel.app';
+      const origin = getLiveSiteOrigin();
       const url = `${origin}/shared/fixed-catalog/${created.shareId}`;
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(url);
@@ -231,13 +226,7 @@ export function ProductsPage() {
     setSharingSpecial(true);
     try {
       const created = await createSharedSpecialCatalog();
-      const isLocal =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const origin = isLocal
-        ? window.location.origin
-        : 'https://shopvault-two.vercel.app';
+      const origin = getLiveSiteOrigin();
       const url = `${origin}/shared/special/${created.shareId}`;
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(url);

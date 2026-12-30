@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { prisma } from '../../prisma';
+import { getPublicAppUrl } from '../../utils/appUrl';
 import { normalizeAmazonAsin } from '../../utils/amazonLinkResolver';
 import {
   buildTextInvoiceSummary,
@@ -24,7 +25,6 @@ import {
   setWhatsappTimelockAlertHandler,
 } from './whatsappSender';
 
-const DEFAULT_PUBLIC_APP_URL = 'https://shopvault-two.vercel.app';
 const PRODUCT_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -38,11 +38,6 @@ export type IssueIntentKind =
   | 'refund'
   | 'complaint'
   | 'human_support';
-
-function getPublicAppUrl(): string {
-  const raw = String(process.env.PUBLIC_APP_URL ?? '').trim().replace(/\/+$/, '');
-  return /^https?:\/\//i.test(raw) ? raw : DEFAULT_PUBLIC_APP_URL;
-}
 
 function isOrderConfirmEnabled(): boolean {
   const raw = String(process.env.WHATSAPP_ORDER_CONFIRM_ENABLED ?? 'true')

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { getLiveSiteOrigin } from '../../lib/constants';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -411,13 +412,7 @@ export function MediatorDetailModal({
     setSharing(true);
     try {
       const created = await createSharedMediatorLink(mediatorId);
-      const isLocalHost =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const origin = isLocalHost
-        ? window.location.origin
-        : 'https://shopvault-two.vercel.app';
+      const origin = getLiveSiteOrigin();
       const generatedUrl = `${origin}/shared/mediator/${created.shareId}`;
       setShareUrl(generatedUrl);
 

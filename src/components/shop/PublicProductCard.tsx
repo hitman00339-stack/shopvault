@@ -83,6 +83,7 @@ export function PublicProductCard({
     <TiltCard disabled={isSoldOut} cursorMode="view" className="h-full">
       <Card
         className={`sv-product-card sv-product-card--qc h-full ${className}`.trim()}
+        data-product-id={product.id}
         media={
           <div className="sv-product-media" data-cursor="view">
             <DualImageCrossfade src={product.imageUrl} alt={product.name} />
@@ -131,7 +132,14 @@ export function PublicProductCard({
             {isLoggedIn && <span className="sv-type-chip">{dealTypeLabel}</span>}
           </div>
 
-          <h3 className="sv-product-title text-ink">{product.name}</h3>
+          <h3 className="sv-product-title text-ink">
+            <Link
+              to={`/product/${encodeURIComponent(product.id)}`}
+              className="text-inherit no-underline hover:text-accent"
+            >
+              {product.name}
+            </Link>
+          </h3>
 
           {product.category && (
             <span className="sv-micro text-ink-tertiary truncate">

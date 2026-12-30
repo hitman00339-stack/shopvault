@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getLiveSiteOrigin } from '../../lib/constants';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   useInfiniteQuery,
@@ -182,13 +183,7 @@ export function FixedCatalogPage() {
       const created = await createSharedFixedCatalog({
         title: 'ShopVault Fixed Catalog',
       });
-      const isLocal =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const origin = isLocal
-        ? window.location.origin
-        : 'https://shopvault-two.vercel.app';
+      const origin = getLiveSiteOrigin();
       const url = `${origin}${created.url}`;
       setLastShareUrl(url);
       if (navigator.clipboard?.writeText) {

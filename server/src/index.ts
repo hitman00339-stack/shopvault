@@ -27,6 +27,7 @@ import utilsRouter from './routes/utils';
 import referralRouter from './routes/referral';
 import { ensureAdminExists } from './seed';
 import { prisma } from './prisma';
+import { getPublicAppUrl } from './utils/appUrl';
 import { startReminderScheduler } from './jobs/reminders';
 
 dotenv.config();
@@ -175,6 +176,7 @@ process.on('unhandledRejection', (reason) => {
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`ShopVault API listening on port ${PORT}`);
+  console.info('[startup] Public app URL:', getPublicAppUrl());
   startReminderScheduler();
   ensureAdminExists().catch((err) => {
     console.error('Startup admin check error:', err);

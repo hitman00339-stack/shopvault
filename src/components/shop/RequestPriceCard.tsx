@@ -141,6 +141,7 @@ export function RequestPriceCard({
       >
         <Card
           className="sv-product-card sv-product-card--qc h-full min-w-0"
+          data-product-id={product.id}
           media={
             <div
               className="sv-product-media"
@@ -169,7 +170,14 @@ export function RequestPriceCard({
           }
         >
           <div className="flex flex-col gap-2 flex-1 min-w-0">
-            <h3 className="sv-product-title text-ink">{product.name}</h3>
+            <h3 className="sv-product-title text-ink">
+              <Link
+                to={`/product/${encodeURIComponent(product.id)}`}
+                className="text-inherit no-underline hover:text-accent"
+              >
+                {product.name}
+              </Link>
+            </h3>
 
             {categoryLabel && (
               <span className="sv-micro text-ink-tertiary truncate sm:hidden">

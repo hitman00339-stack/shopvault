@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
+import { getLiveSiteOrigin } from '../../lib/constants';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -208,13 +209,7 @@ export function SharedFixedCatalogPage() {
     if (downloadingPdf || !catalog || catalog.products.length === 0) return;
     setDownloadingPdf(true);
     try {
-      const isLocal =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1');
-      const liveSharedUrl = isLocal
-        ? window.location.href
-        : `https://shopvault-two.vercel.app/shared/fixed-catalog/${encodeURIComponent(shareId)}`;
+      const liveSharedUrl = `${getLiveSiteOrigin()}/shared/fixed-catalog/${encodeURIComponent(shareId)}`;
       const { downloadFixedCatalogPdf } = await import(
         '../../lib/fixedCatalogPdf'
       );
