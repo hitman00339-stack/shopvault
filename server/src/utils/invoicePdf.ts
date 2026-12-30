@@ -16,6 +16,7 @@ export interface InvoicePdfInput {
   fees?: number;
   status: string;
   supportContact?: string | null;
+  invoiceUrl?: string | null;
 }
 
 function escapePdfText(raw: string | null | undefined): string {
@@ -30,7 +31,7 @@ function escapePdfText(raw: string | null | undefined): string {
 
 function formatInrPlain(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
-  return `INR ${safe.toFixed(2)}`;
+  return `Rs. ${safe.toFixed(2)}`;
 }
 
 export function maskPhoneForPrivacy(rawPhone: string | null | undefined): string {
@@ -165,6 +166,8 @@ export function buildTextInvoiceSummary(input: InvoicePdfInput): string {
   const supportUrl =
     process.env.SUPPORT_WHATSAPP_CONTACT?.trim() ||
     `${getPublicAppUrl()}/user/support`;
+  const fees = Number.isFinite(input.fees) ? Math.max(0, Number(input.fees)) : 0;
+  const totalAmount = Number.isFinite(input.totalAmount) ? Math.max(0, input.totalAmount) : 0;
   return [
     '🧾 *ShopVault Order Invoice Summary*',
     '',
@@ -174,8 +177,10 @@ export function buildTextInvoiceSummary(input: InvoicePdfInput): string {
     `• *Product:* ${input.productName}`,
     `• *Unique No:* ${uniqueRef}`,
     `• *Qty:* ${Math.max(1, Math.floor(Number(input.quantity) || 1))}`,
-    `• *Total:* ₹${Number(input.totalAmount || 0).toFixed(2)}`,
+    ...(fees > 0 ? [`• *Deal / Platform Fee:* ₹${fees.toFixed(2)}`] : []),
+    `• *Total:* ₹${totalAmount.toFixed(2)}`,
     `• *Status:* ${input.status}`,
+    ...(input.invoiceUrl ? ['', '📄 *Invoice PDF:*', input.invoiceUrl] : []),
     '',
     '💬 *Support:*',
     supportUrl,

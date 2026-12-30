@@ -13,6 +13,7 @@ import {
   resolveAbsoluteAssetUrl,
   resolveProductImageUrl,
 } from '../../utils/productImage';
+import { uploadPdfToSupabase } from '../../utils/supabaseStorage';
 import {
   getLast10Digits,
   phonesMatchStrictOrIndianLast10,
@@ -44,6 +45,34 @@ function isOrderConfirmEnabled(): boolean {
     .trim()
     .toLowerCase();
   return raw !== 'false' && raw !== '0';
+}
+
+function isInvoiceAutoSendEnabled(): boolean {
+  const raw = String(process.env.WHATSAPP_INVOICE_AUTO_SEND ?? 'false')
+    .trim()
+    .toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
+function isSellerNotifyAllOrdersEnabled(): boolean {
+  const raw = String(process.env.WHATSAPP_NOTIFY_SELLER_ALL_ORDERS ?? 'true')
+    .trim()
+    .toLowerCase();
+  return raw !== 'false' && raw !== '0';
+}
+
+const NO_ID_ORDER_QUERY_REGEX =
+  /^(?:mera\s+order(?:\s+kaha\s+hai)?|order\s+status(?:\s+batao)?|track\s+(?:my\s+order|karo)|my\s+orders?|order\s+list)[.!?]*$/i;
+
+export function isNoIdOrderListQuery(text: string): boolean {
+  return NO_ID_ORDER_QUERY_REGEX.test(String(text ?? '').trim());
+}
+
+export function parseInvoiceResendCommand(text: string): string | null {
+  const match = String(text ?? '')
+    .trim()
+    .match(/^INVOICE\s+([A-Z0-9-]{6,32})$/i);
+  return match?.[1] ? match[1].trim().toUpperCase() : null;
 }
 
 function getOrderConfirmReminderHours(): number {
@@ -220,10 +249,14 @@ export async function lookupOrderStatusForWhatsapp(params: {
   orderNumber: string;
   senderPhone: string;
   replyTo: string;
+  includeHindiHint?: boolean;
 }): Promise<{ found: boolean; authorized: boolean; repliesSent: number }> {
   const publicAppUrl = getPublicAppUrl();
   const supportUrl = `${publicAppUrl}/user/support`;
   const cleanOrderNo = params.orderNumber.trim();
+  const hindiIntro = params.includeHindiHint
+    ? ['आपका ऑर्डर स्टेटस नीचे है:', '']
+    : [];
 
   const mismatchMsg = [
     '🔒 *Order Verification Required*',
@@ -260,11 +293,16 @@ export async function lookupOrderStatusForWhatsapp(params: {
       const r = await sendWhatsAppText(params.replyTo, mismatchMsg);
       return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0 };
     }
+    const conf = await prisma.whatsappOrderConfirmation.findFirst({
+      where: { orderKind: 'DIRECT_ORDER', orderRecordId: directOrder.id },
+      select: { invoiceSentAt: true, invoiceUrl: true },
+    });
     const uniqueRef =
       directOrder.product?.productCode ||
       directOrder.product?.amazonAsin ||
       directOrder.productId;
     const msg = [
+      ...hindiIntro,
       '📦 *ShopVault Order Status*',
       '',
       `• *Order No:* ${directOrder.orderNumber}`,
@@ -273,6 +311,14 @@ export async function lookupOrderStatusForWhatsapp(params: {
       `• *Qty:* ${directOrder.quantity} | *Total:* ₹${directOrder.totalAmount.toFixed(2)}`,
       `• *Status:* ${directOrder.status}`,
       `• *Ordered:* ${directOrder.createdAt.toISOString().slice(0, 10)}`,
+      ...(conf?.invoiceSentAt
+        ? [
+            '• *Invoice:* Sent on WhatsApp',
+            ...(conf.invoiceUrl ? [`• *Invoice PDF:* ${conf.invoiceUrl}`] : []),
+            '',
+            `Reply *INVOICE ${directOrder.orderNumber}* to resend invoice PDF.`,
+          ]
+        : []),
       '',
       '📊 *My Orders:*',
       `${publicAppUrl}/user/orders`,
@@ -325,26 +371,147 @@ export async function lookupOrderStatusForWhatsapp(params: {
     return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0 };
   }
 
+  const conf = await prisma.whatsappOrderConfirmation.findFirst({
+    where: { orderKind: 'ORDER', orderRecordId: order.id },
+    select: { invoiceSentAt: true, invoiceUrl: true },
+  });
+  const displayOrderNo = order.orderId || order.id.slice(-6);
   const uniqueRef =
     order.product?.productCode ||
     order.product?.amazonAsin ||
     order.productId;
   const msg = [
+    ...hindiIntro,
     '📦 *ShopVault Order Status*',
     '',
-    `• *Order No:* ${order.orderId || order.id.slice(-6)}`,
+    `• *Order No:* ${displayOrderNo}`,
     `• *Product:* ${sanitizeWaText(order.product?.name, 60)}`,
     `• *Unique No:* ${uniqueRef}`,
     `• *Amount:* ₹${Number(order.orderAmount || 0).toFixed(2)}`,
     `• *Order Status:* ${order.status}`,
     `• *Verification:* ${order.adminVerificationStatus}`,
     `• *Ordered:* ${order.orderDate || order.createdAt.toISOString().slice(0, 10)}`,
+    ...(conf?.invoiceSentAt
+      ? [
+          '• *Invoice:* Sent on WhatsApp',
+          ...(conf.invoiceUrl ? [`• *Invoice PDF:* ${conf.invoiceUrl}`] : []),
+          '',
+          `Reply *INVOICE ${displayOrderNo}* to resend invoice PDF.`,
+        ]
+      : []),
     '',
     '📊 *My Orders:*',
     `${publicAppUrl}/user/orders`,
   ].join('\n');
   const r = await sendWhatsAppText(params.replyTo, msg);
   return { found: true, authorized: true, repliesSent: r.ok ? 1 : 0 };
+}
+
+/**
+ * Looks up up to 3 latest orders belonging to the sender's WhatsApp phone
+ * across DirectOrder.phone, Order.whatsappNumber, Order.forUserPhone, and User.phone.
+ */
+export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
+  senderPhone: string;
+  replyTo: string;
+  includeHindiHint?: boolean;
+}): Promise<{ count: number; repliesSent: number }> {
+  const publicAppUrl = getPublicAppUrl();
+  const last10 = getLast10Digits(params.senderPhone);
+  if (last10.length !== 10) {
+    const r = await sendWhatsAppText(
+      params.replyTo,
+      [
+        '🔎 *No Orders Found*',
+        '',
+        'No orders found for this WhatsApp number.',
+        '',
+        '📊 *View All Orders:*',
+        `${publicAppUrl}/user/orders`,
+      ].join('\n'),
+    );
+    return { count: 0, repliesSent: r.ok ? 1 : 0 };
+  }
+
+  const [directRows, orderRows] = await Promise.all([
+    prisma.directOrder.findMany({
+      where: {
+        OR: [
+          { phone: { endsWith: last10 } },
+          { user: { phone: { endsWith: last10 } } },
+        ],
+      },
+      include: { product: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 3,
+    }),
+    prisma.order.findMany({
+      where: {
+        OR: [
+          { whatsappNumber: { endsWith: last10 } },
+          { forUserPhone: { endsWith: last10 } },
+          { user: { phone: { endsWith: last10 } } },
+        ],
+      },
+      include: { product: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 3,
+    }),
+  ]);
+
+  const combined = [
+    ...directRows.map((d) => ({
+      orderNo: d.orderNumber,
+      productName: sanitizeWaText(d.product?.name, 48) || 'ShopVault Product',
+      status: d.status,
+      date: d.createdAt.toISOString().slice(0, 10),
+      sortMs: d.createdAt.getTime(),
+    })),
+    ...orderRows.map((o) => ({
+      orderNo: o.orderId || o.id.slice(-6),
+      productName: sanitizeWaText(o.product?.name, 48) || 'ShopVault Deal',
+      status: o.status,
+      date: o.orderDate || o.createdAt.toISOString().slice(0, 10),
+      sortMs: o.createdAt.getTime(),
+    })),
+  ]
+    .sort((a, b) => b.sortMs - a.sortMs)
+    .slice(0, 3);
+
+  if (combined.length === 0) {
+    const r = await sendWhatsAppText(
+      params.replyTo,
+      [
+        '🔎 *No Orders Found*',
+        '',
+        'No orders found for this WhatsApp number.',
+        '',
+        'If you ordered with another number, send *ORDER <order number>* from that number.',
+        '',
+        '📊 *View All Orders:*',
+        `${publicAppUrl}/user/orders`,
+      ].join('\n'),
+    );
+    return { count: 0, repliesSent: r.ok ? 1 : 0 };
+  }
+
+  const lines = combined.map(
+    (item, idx) =>
+      `${idx + 1}. *#${item.orderNo}* — ${item.productName}\n   • *Status:* ${item.status} | *Date:* ${item.date}`,
+  );
+  const msg = [
+    ...(params.includeHindiHint ? ['आपका ऑर्डर स्टेटस नीचे है:', ''] : []),
+    `📦 *Your Latest ShopVault Orders (${combined.length})*`,
+    '',
+    lines.join('\n\n'),
+    '',
+    `Reply *INVOICE <order no>* to resend invoice PDF.`,
+    '',
+    '📊 *View all:*',
+    `${publicAppUrl}/user/orders`,
+  ].join('\n');
+  const r = await sendWhatsAppText(params.replyTo, msg);
+  return { count: combined.length, repliesSent: r.ok ? 1 : 0 };
 }
 
 function resolveProductThumbnailUrl(
@@ -408,9 +575,14 @@ export async function handleIssueReportAndSellerAlert(params: {
             brand: { select: { name: true, sellerWhatsappNumber: true } },
           },
         },
+        user: { select: { phone: true } },
       },
     });
-    if (directOrder && phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.phone)) {
+    const directAllowed =
+      directOrder &&
+      (phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.phone) ||
+        Boolean(directOrder.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, directOrder.user.phone)));
+    if (directOrder && directAllowed) {
       matchedProduct = directOrder.product;
       resolvedOrderLabel = directOrder.orderNumber;
     } else {
@@ -428,10 +600,16 @@ export async function handleIssueReportAndSellerAlert(params: {
               brand: { select: { name: true, sellerWhatsappNumber: true } },
             },
           },
+          user: { select: { phone: true } },
         },
         orderBy: { createdAt: 'desc' },
       });
-      if (order && phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber)) {
+      const orderAllowed =
+        order &&
+        (phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber) ||
+          Boolean(order.forUserPhone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.forUserPhone)) ||
+          Boolean(order.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.user.phone)));
+      if (order && orderAllowed) {
         matchedProduct = order.product;
         resolvedOrderLabel = order.orderId || order.id.slice(-6);
       }
@@ -581,13 +759,19 @@ export async function notifySellerForSpecialDealOrder(params: {
   orderRecordId: string;
   orderNumber: string;
   productId: string;
-  dealCategory: 'EMPTY_BOX' | 'EXCHANGE';
+  dealCategory: 'EMPTY_BOX' | 'EXCHANGE' | 'STANDARD' | 'FIXED';
   buyerName?: string | null;
   buyerPhone?: string | null;
   quantity: number;
   orderAmount: number;
   reqBaseUrl?: string;
 }): Promise<{ sellerNotified: boolean; adminsNotified: number; reason?: string }> {
+  const isSpecial =
+    params.dealCategory === 'EMPTY_BOX' || params.dealCategory === 'EXCHANGE';
+  if (!isSpecial && !isSellerNotifyAllOrdersEnabled()) {
+    return { sellerNotified: false, adminsNotified: 0, reason: 'disabled-for-standard' };
+  }
+
   const product = await prisma.product.findUnique({
     where: { id: params.productId },
     select: {
@@ -601,9 +785,29 @@ export async function notifySellerForSpecialDealOrder(params: {
     },
   });
 
-  const dealLabel = params.dealCategory === 'EMPTY_BOX' ? 'EMPTY BOX' : 'EXCHANGE';
-  const dealTitle = params.dealCategory === 'EMPTY_BOX' ? 'Empty Box' : 'Exchange';
-  const headerIcon = params.dealCategory === 'EMPTY_BOX' ? '📦' : '🔄';
+  const dealLabel =
+    params.dealCategory === 'EMPTY_BOX'
+      ? 'EMPTY BOX'
+      : params.dealCategory === 'EXCHANGE'
+        ? 'EXCHANGE'
+        : params.dealCategory === 'FIXED'
+          ? 'FIXED STORE'
+          : 'STANDARD';
+  const dealTitle =
+    params.dealCategory === 'EMPTY_BOX'
+      ? 'Empty Box'
+      : params.dealCategory === 'EXCHANGE'
+        ? 'Exchange'
+        : '';
+  const headerIcon =
+    params.dealCategory === 'EMPTY_BOX'
+      ? '📦'
+      : params.dealCategory === 'EXCHANGE'
+        ? '🔄'
+        : '🛒';
+  const heading = isSpecial
+    ? `${headerIcon} *New ${dealTitle} Order on ShopVault*`
+    : `${headerIcon} *New Order on ShopVault*`;
   const productName = sanitizeWaText(product?.name, 70) || 'ShopVault Deal';
   const uniqueRef =
     product?.productCode?.trim() ||
@@ -613,19 +817,19 @@ export async function notifySellerForSpecialDealOrder(params: {
   const maskedBuyerPhone = maskPhoneForPrivacy(params.buyerPhone);
   const qty = Math.max(1, Math.floor(params.quantity || 1));
   const amountStr = `₹${Number(params.orderAmount || 0).toFixed(2)}`;
-  const adminLink = `${getPublicAppUrl()}/admin/dashboard`;
+  const productDetailsLink = `${getPublicAppUrl()}/product/${encodeURIComponent(params.productId)}`;
+  const sellerSupportLink = `${getPublicAppUrl()}/user/support`;
   const sellerPhone = product?.brand?.sellerWhatsappNumber?.trim() || '';
 
   let sellerNotified = false;
+  let failureDetail = '';
   let reason: string | undefined;
 
   if (!sellerPhone) {
     reason = 'seller-whatsapp-missing';
   } else {
     const sellerMsg = [
-      `${headerIcon} *New ${dealTitle} Order on ShopVault*`,
-      '',
-      `New ${dealTitle} order on ShopVault.`,
+      heading,
       '',
       `• *Order No:* ${params.orderNumber}`,
       `• *Deal Type:* ${dealLabel}`,
@@ -634,29 +838,43 @@ export async function notifySellerForSpecialDealOrder(params: {
       `• *Qty / Amount:* ${qty} | ${amountStr}`,
       `• *Buyer:* ${maskedBuyerName} (${maskedBuyerPhone})`,
       '',
-      '🔗 *Admin Portal:*',
-      adminLink,
+      '🔗 *Product Details:*',
+      productDetailsLink,
+      '💬 *Support:*',
+      sellerSupportLink,
     ].join('\n');
 
     const thumbUrl = product ? resolveProductThumbnailUrl(product, params.reqBaseUrl) : null;
     if (thumbUrl) {
       const imgRes = await sendWhatsAppImage(sellerPhone, thumbUrl, sellerMsg);
       sellerNotified = imgRes.ok;
+      if (!imgRes.ok) failureDetail = imgRes.timelocked ? 'timelocked' : (imgRes.error || 'image-send-failed');
     }
     if (!sellerNotified) {
       const txtRes = await sendWhatsAppText(sellerPhone, sellerMsg);
       sellerNotified = txtRes.ok;
-      if (!txtRes.ok) reason = 'seller-whatsapp-send-failed';
+      if (!txtRes.ok) {
+        failureDetail = txtRes.timelocked ? 'timelocked' : (txtRes.error || 'text-send-failed');
+        reason = 'seller-whatsapp-send-failed';
+      }
     }
   }
 
+  const shortDealLabel = isSpecial ? dealTitle : dealLabel;
+  const adminTitle = sellerNotified
+    ? `New ${shortDealLabel} Order (#${params.orderNumber})`
+    : !sellerPhone
+      ? `SELLER WHATSAPP MISSING for order ${params.orderNumber}`
+      : `SELLER WHATSAPP NOT DELIVERED (${failureDetail.slice(0, 40) || 'send failed'})`;
+  const adminMessage = sellerNotified
+    ? `${shortDealLabel} · ${productName} · #${params.orderNumber} · Seller notified.`
+    : !sellerPhone
+      ? `${shortDealLabel} · ${productName} · SELLER WHATSAPP MISSING for order ${params.orderNumber}.`
+      : `${shortDealLabel} · ${productName} · #${params.orderNumber} · Seller WA exists but delivery failed (${failureDetail.slice(0, 80)}).`;
+
   const adminsNotified = await notifyAdminsForWhatsappAlert({
-    title: sellerNotified
-      ? `New ${dealTitle} Order (#${params.orderNumber})`
-      : `SELLER WHATSAPP MISSING for order ${params.orderNumber}`,
-    message: sellerNotified
-      ? `${dealTitle} · ${productName} · #${params.orderNumber} · Seller notified.`
-      : `${dealTitle} · ${productName} · SELLER WHATSAPP MISSING for order ${params.orderNumber}.`,
+    title: adminTitle,
+    message: adminMessage,
     type: sellerNotified
       ? 'WHATSAPP_SELLER_ISSUE_ALERT'
       : 'WHATSAPP_SELLER_ALERT_MISSING',
@@ -686,6 +904,7 @@ export async function createAndSendOrderConfirmation(params: {
   unitPrice: number;
   quantity: number;
   totalAmount: number;
+  fees?: number;
 }): Promise<{ created: boolean; sent: boolean; skippedReason?: string }> {
   if (!isOrderConfirmEnabled()) {
     return { created: false, sent: false, skippedReason: 'disabled' };
@@ -730,8 +949,26 @@ export async function createAndSendOrderConfirmation(params: {
     update: {},
   });
 
+  const autoSend = isInvoiceAutoSendEnabled();
   const displayName = sanitizeWaText(params.buyerName, 40) || 'there';
   const uniqueRef = params.productCode?.trim() || params.amazonAsin?.trim() || 'N/A';
+  const fees = Number.isFinite(params.fees) ? Math.max(0, Number(params.fees)) : 0;
+
+  if (autoSend) {
+    const invStatus = await sendOrderInvoiceAsync(
+      {
+        ...record,
+        fees,
+      },
+      params.buyerPhone,
+    );
+    return {
+      created: Boolean(record?.id),
+      sent: invStatus !== 'FAILED',
+      ...(invStatus === 'FAILED' ? { skippedReason: 'invoice-send-failed' } : {}),
+    };
+  }
+
   const msg = [
     '✅ *Confirm Your ShopVault Order*',
     '',
@@ -742,6 +979,7 @@ export async function createAndSendOrderConfirmation(params: {
     `• *Product:* ${sanitizeWaText(params.productName, 60)}`,
     `• *Unique No:* ${uniqueRef}`,
     `• *Qty:* ${Math.max(1, Math.floor(params.quantity || 1))}`,
+    ...(fees > 0 ? [`• *Deal / Platform Fee:* ₹${fees.toFixed(2)}`] : []),
     `• *Total:* ₹${Number(params.totalAmount || 0).toFixed(2)}`,
     '',
     'Reply *OK* or *ACCEPTED* to confirm and receive your invoice PDF.',
@@ -749,6 +987,12 @@ export async function createAndSendOrderConfirmation(params: {
 
   const sendRes = await sendWhatsAppText(params.buyerPhone, msg);
   if (sendRes.timelocked) {
+    console.warn('[whatsapp-order-confirmation] timelocked; kept pending for retry');
+    await notifyAdminsForWhatsappAlert({
+      title: `Order Confirmation Timelocked (#${params.orderNumber})`,
+      message: `Buyer confirmation WhatsApp for Order #${params.orderNumber} hit OpenWA timelock. Kept PENDING for retry (not a missing seller issue).`,
+      type: 'WHATSAPP_SUPPORT_ESCALATION',
+    });
     return { created: Boolean(record?.id), sent: false, skippedReason: 'timelocked' };
   }
   return { created: Boolean(record?.id), sent: sendRes.ok };
@@ -781,7 +1025,9 @@ async function sendOrderInvoiceAsync(record: {
   unitPrice: number;
   quantity: number;
   totalAmount: number;
+  fees?: number;
 }, replyTo: string): Promise<'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED'> {
+  const fees = Number.isFinite(record.fees) ? Math.max(0, Number(record.fees)) : 0;
   const invoiceInput: InvoicePdfInput = {
     invoiceNumber: `INV-${record.orderNumber.slice(-10).replace(/[^A-Z0-9-]/gi, '').toUpperCase() || record.id.slice(-6).toUpperCase()}`,
     invoiceDate: new Date(),
@@ -795,15 +1041,34 @@ async function sendOrderInvoiceAsync(record: {
     quantity: record.quantity,
     unitPrice: record.unitPrice,
     totalAmount: record.totalAmount,
+    ...(fees > 0 ? { fees } : {}),
     status: 'CONFIRMED',
   };
 
   let status: 'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED' = 'FAILED';
+  let invoiceUrl: string | null = null;
   try {
     const pdfBuf = generateInvoicePdfBuffer(invoiceInput);
     const filename = `ShopVault-Invoice-${record.orderNumber.replace(/[^A-Za-z0-9_-]/g, '')}.pdf`;
+
+    // Persist invoice PDF to Supabase Storage bucket shopvault-invoices (non-fatal fallback)
+    try {
+      invoiceUrl = await uploadPdfToSupabase(pdfBuf, filename);
+      invoiceInput.invoiceUrl = invoiceUrl;
+    } catch (uploadErr) {
+      console.warn('[whatsapp-invoice-upload-failed]', {
+        orderNumber: record.orderNumber,
+        reason: uploadErr instanceof Error ? uploadErr.message.slice(0, 80) : 'unknown',
+      });
+    }
+
+    const provider = String(process.env.WHATSAPP_PROVIDER ?? '').trim().toLowerCase();
     const docRes = await sendWhatsAppDocument(replyTo, {
-      base64: pdfBuf.toString('base64'),
+      ...(provider === 'meta' && invoiceUrl
+        ? { url: invoiceUrl }
+        : invoiceUrl
+          ? { url: invoiceUrl, base64: pdfBuf.toString('base64') }
+          : { base64: pdfBuf.toString('base64') }),
       mimetype: 'application/pdf',
       filename,
       caption: `Invoice for Order #${record.orderNumber}`,
@@ -829,11 +1094,184 @@ async function sendOrderInvoiceAsync(record: {
       data: {
         invoiceSentAt: new Date(),
         invoiceStatus: status,
+        ...(invoiceUrl ? { invoiceUrl } : {}),
       },
     })
     .catch(() => {});
 
   return status;
+}
+
+/**
+ * Allows a verified buyer to resend their own invoice PDF via `INVOICE <ORDER_NO>`.
+ */
+export async function resendInvoiceByOrderNumberForWhatsapp(params: {
+  orderNumber: string;
+  senderPhone: string;
+  replyTo: string;
+}): Promise<{ found: boolean; authorized: boolean; repliesSent: number; reason: string }> {
+  const cleanOrderNo = params.orderNumber.trim();
+  const publicAppUrl = getPublicAppUrl();
+  const supportUrl = `${publicAppUrl}/user/support`;
+
+  const direct = await prisma.directOrder.findUnique({
+    where: { orderNumber: cleanOrderNo.toUpperCase() },
+    include: {
+      product: { select: { name: true, productCode: true, amazonAsin: true } },
+      user: { select: { phone: true } },
+    },
+  });
+
+  if (direct) {
+    const allowed =
+      phonesMatchStrictOrIndianLast10(params.senderPhone, direct.phone) ||
+      Boolean(direct.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, direct.user.phone));
+    if (!allowed) {
+      const r = await sendWhatsAppText(
+        params.replyTo,
+        `🔒 *Order Verification Required*\n\nUnable to verify this invoice request from this WhatsApp number.\n\n💬 *Support:*\n${supportUrl}`,
+      );
+      return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0, reason: 'invoice-phone-mismatch' };
+    }
+    const conf = await prisma.whatsappOrderConfirmation.upsert({
+      where: { orderKind_orderRecordId: { orderKind: 'DIRECT_ORDER', orderRecordId: direct.id } },
+      create: {
+        orderKind: 'DIRECT_ORDER',
+        orderRecordId: direct.id,
+        orderNumber: direct.orderNumber,
+        buyerPhone: direct.phone,
+        buyerName: direct.customerName,
+        productName: direct.product?.name?.slice(0, 120) || 'ShopVault Product',
+        productCode: direct.product?.productCode ?? null,
+        amazonAsin: direct.product?.amazonAsin ?? null,
+        unitPrice: direct.unitPrice,
+        quantity: direct.quantity,
+        totalAmount: direct.totalAmount,
+        status: 'CONFIRMED',
+      },
+      update: {},
+    });
+    const st = await sendOrderInvoiceAsync(conf, params.replyTo);
+    return { found: true, authorized: true, repliesSent: st === 'FAILED' ? 0 : 1, reason: `invoice-${st.toLowerCase()}` };
+  }
+
+  const order = await prisma.order.findFirst({
+    where: { orderId: { equals: cleanOrderNo, mode: 'insensitive' } },
+    include: {
+      product: { select: { name: true, productCode: true, amazonAsin: true, dealFee: true } },
+      user: { select: { phone: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  if (!order) {
+    const r = await sendWhatsAppText(
+      params.replyTo,
+      `🔎 *Order Not Found*\n\nNo order matched *${sanitizeWaText(cleanOrderNo, 32)}* for invoice resend.\n\n💬 *Support:*\n${supportUrl}`,
+    );
+    return { found: false, authorized: false, repliesSent: r.ok ? 1 : 0, reason: 'invoice-order-not-found' };
+  }
+
+  const allowed =
+    phonesMatchStrictOrIndianLast10(params.senderPhone, order.whatsappNumber) ||
+    Boolean(order.forUserPhone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.forUserPhone)) ||
+    Boolean(order.user?.phone && phonesMatchStrictOrIndianLast10(params.senderPhone, order.user.phone));
+  if (!allowed) {
+    const r = await sendWhatsAppText(
+      params.replyTo,
+      `🔒 *Order Verification Required*\n\nUnable to verify this invoice request from this WhatsApp number.\n\n💬 *Support:*\n${supportUrl}`,
+    );
+    return { found: true, authorized: false, repliesSent: r.ok ? 1 : 0, reason: 'invoice-phone-mismatch' };
+  }
+
+  const orderNo = order.orderId || order.id.slice(-6);
+  const conf = await prisma.whatsappOrderConfirmation.upsert({
+    where: { orderKind_orderRecordId: { orderKind: 'ORDER', orderRecordId: order.id } },
+    create: {
+      orderKind: 'ORDER',
+      orderRecordId: order.id,
+      orderNumber: orderNo,
+      buyerPhone: order.whatsappNumber,
+      buyerName: order.forUserName || order.reviewerProfileName,
+      productName: order.product?.name?.slice(0, 120) || 'ShopVault Deal',
+      productCode: order.product?.productCode ?? null,
+      amazonAsin: order.product?.amazonAsin ?? null,
+      unitPrice: order.orderAmount,
+      quantity: 1,
+      totalAmount: order.orderAmount,
+      status: 'CONFIRMED',
+    },
+    update: {},
+  });
+  const st = await sendOrderInvoiceAsync({ ...conf, fees: order.dealFee || order.product?.dealFee || 0 }, params.replyTo);
+  return { found: true, authorized: true, repliesSent: st === 'FAILED' ? 0 : 1, reason: `invoice-${st.toLowerCase()}` };
+}
+
+/**
+ * Admin-initiated invoice resend endpoint helper (`POST /api/admin/orders/:id/resend-invoice`).
+ */
+export async function resendInvoiceForAdminOrderId(orderRecordId: string): Promise<{
+  ok: boolean;
+  statusCode: number;
+  invoiceStatus?: string;
+  error?: string;
+}> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderRecordId },
+    include: { product: { select: { name: true, productCode: true, amazonAsin: true, dealFee: true } } },
+  });
+  if (order) {
+    const orderNo = order.orderId || order.id.slice(-6);
+    const conf = await prisma.whatsappOrderConfirmation.upsert({
+      where: { orderKind_orderRecordId: { orderKind: 'ORDER', orderRecordId: order.id } },
+      create: {
+        orderKind: 'ORDER',
+        orderRecordId: order.id,
+        orderNumber: orderNo,
+        buyerPhone: order.whatsappNumber,
+        buyerName: order.forUserName || order.reviewerProfileName,
+        productName: order.product?.name?.slice(0, 120) || 'ShopVault Deal',
+        productCode: order.product?.productCode ?? null,
+        amazonAsin: order.product?.amazonAsin ?? null,
+        unitPrice: order.orderAmount,
+        quantity: 1,
+        totalAmount: order.orderAmount,
+        status: 'CONFIRMED',
+      },
+      update: {},
+    });
+    const st = await sendOrderInvoiceAsync({ ...conf, fees: order.dealFee || order.product?.dealFee || 0 }, conf.buyerPhone);
+    return { ok: st !== 'FAILED', statusCode: st === 'FAILED' ? 502 : 200, invoiceStatus: st };
+  }
+
+  const direct = await prisma.directOrder.findUnique({
+    where: { id: orderRecordId },
+    include: { product: { select: { name: true, productCode: true, amazonAsin: true } } },
+  });
+  if (direct) {
+    const conf = await prisma.whatsappOrderConfirmation.upsert({
+      where: { orderKind_orderRecordId: { orderKind: 'DIRECT_ORDER', orderRecordId: direct.id } },
+      create: {
+        orderKind: 'DIRECT_ORDER',
+        orderRecordId: direct.id,
+        orderNumber: direct.orderNumber,
+        buyerPhone: direct.phone,
+        buyerName: direct.customerName,
+        productName: direct.product?.name?.slice(0, 120) || 'ShopVault Product',
+        productCode: direct.product?.productCode ?? null,
+        amazonAsin: direct.product?.amazonAsin ?? null,
+        unitPrice: direct.unitPrice,
+        quantity: direct.quantity,
+        totalAmount: direct.totalAmount,
+        status: 'CONFIRMED',
+      },
+      update: {},
+    });
+    const st = await sendOrderInvoiceAsync(conf, conf.buyerPhone);
+    return { ok: st !== 'FAILED', statusCode: st === 'FAILED' ? 502 : 200, invoiceStatus: st };
+  }
+
+  return { ok: false, statusCode: 404, error: 'Order not found.' };
 }
 
 /**

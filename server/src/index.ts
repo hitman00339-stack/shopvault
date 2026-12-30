@@ -28,6 +28,8 @@ import referralRouter from './routes/referral';
 import { ensureAdminExists } from './seed';
 import { prisma } from './prisma';
 import { getPublicAppUrl } from './utils/appUrl';
+import { authenticate, requireRole } from './middleware/auth';
+import { resendInvoiceForAdminOrderId } from './services/referral/whatsappOrders';
 import { startReminderScheduler } from './jobs/reminders';
 
 dotenv.config();
@@ -134,6 +136,23 @@ app.use('/api/referral/v1', referralRouter);
 app.use('/api/fixed-catalog', fixedCatalogRouter);
 app.use('/api/admin', fixedCatalogAdminRouter);
 app.use('/api/admin', adminRouter);
+app.post(
+  '/api/admin/orders/:id/resend-invoice',
+  authenticate,
+  requireRole('admin'),
+  async (req, res) => {
+    try {
+      const result = await resendInvoiceForAdminOrderId(String(req.params.id ?? '').trim());
+      if (!result.ok) {
+        res.status(result.statusCode).json({ error: result.error || 'Failed to resend invoice.', invoiceStatus: result.invoiceStatus });
+        return;
+      }
+      res.status(200).json({ ok: true, invoiceStatus: result.invoiceStatus });
+    } catch {
+      res.status(500).json({ error: 'Failed to resend invoice.' });
+    }
+  },
+);
 
 // Catch-all 404 handler (before global error handler)
 app.use((req, res) => {

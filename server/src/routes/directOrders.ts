@@ -8,7 +8,7 @@ import {
   type AuthenticatedRequest,
   type AuthPayload,
 } from '../middleware/auth';
-import { resolveProductImageUrl } from '../utils/productImage';
+import { getRequestBaseUrl, resolveProductImageUrl } from '../utils/productImage';
 import { parsePaginationParams } from '../utils/pagination';
 import {
   createAndSendOrderConfirmation,
@@ -352,22 +352,24 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       }
     })();
 
+    const reqBaseUrl = getRequestBaseUrl(req);
     const specialCategory = isSpecialDealCategory(created.product.dealCategory);
-    if (specialCategory) {
-      void notifySellerForSpecialDealOrder({
-        orderKind: 'DIRECT_ORDER',
-        orderRecordId: created.id,
-        orderNumber: created.orderNumber,
-        productId: created.product.id,
-        dealCategory: specialCategory,
-        buyerName: created.customerName,
-        buyerPhone: created.phone,
-        quantity: created.quantity,
-        orderAmount: created.totalAmount,
-      }).catch((err) => {
-        console.warn('Direct order seller WhatsApp alert warning:', err);
-      });
-    } else {
+    void notifySellerForSpecialDealOrder({
+      orderKind: 'DIRECT_ORDER',
+      orderRecordId: created.id,
+      orderNumber: created.orderNumber,
+      productId: created.product.id,
+      dealCategory: specialCategory ?? 'FIXED',
+      buyerName: created.customerName,
+      buyerPhone: created.phone,
+      quantity: created.quantity,
+      orderAmount: created.totalAmount,
+      reqBaseUrl,
+    }).catch((err) => {
+      console.warn('Direct order seller WhatsApp alert warning:', err);
+    });
+
+    if (!specialCategory) {
       void createAndSendOrderConfirmation({
         orderKind: 'DIRECT_ORDER',
         orderRecordId: created.id,

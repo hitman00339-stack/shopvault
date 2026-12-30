@@ -34,9 +34,13 @@ import {
   handleCriticalSupportEscalation,
   handleIssueReportAndSellerAlert,
   handleOrderConfirmationReply,
+  isNoIdOrderListQuery,
   isOrderPlacementIntent,
+  lookupLatestOrdersByPhoneForWhatsapp,
   lookupOrderStatusForWhatsapp,
+  parseInvoiceResendCommand,
   parseOrderConfirmationDecision,
+  resendInvoiceByOrderNumberForWhatsapp,
 } from './whatsappOrders';
 import {
   getWhatsappSenderStatus,
@@ -515,8 +519,15 @@ interface ParsedProductInquiry {
   marketplace: AmazonMarketplace;
 }
 
+const HINDI_PRODUCT_QUERY_REGEX =
+  /\b(?:dikhao|dikha|kya|kitne|ka\s+hai|rate|batao|bata|sasta|chahiye|mera)\b/i;
+
 const VAGUE_PRODUCT_QUERY_REGEX =
-  /^(?:buy|product|products|deal|deals|price|prices|catalog|catalogue|shop|show\s+(?:me\s+)?(?:deals|products)|list\s+(?:deals|products)|any\s+(?:deals|products))[.!?]*$/i;
+  /^(?:buy|product|products|deal|deals|price|prices|catalog|catalogue|shop|show\s+(?:me\s+)?(?:deals|products)|list\s+(?:deals|products)|any\s+(?:deals|products)|deals?\s+dikhao|products?\s+dikhao|kya\s+price\s+hai|price\s+kya\s+hai|kitne\s+ka\s+hai|kya\s+rate\s+hai|rate\s+kya\s+hai)[.!?]*$/i;
+
+function isHindiOrHinglishQuery(text: string): boolean {
+  return HINDI_PRODUCT_QUERY_REGEX.test(String(text ?? '').trim());
+}
 
 function parseProductInquiry(text: string): ParsedProductInquiry | null {
   const trimmed = String(text ?? '').trim();
@@ -617,6 +628,8 @@ interface PublicProductCandidate {
   productCode: string | null;
   actualPrice: number;
   offerPrice: number;
+  dealFee: number | null;
+  dealModel: string | null;
   pricingMode: string;
   catalogType: string;
   available: number;
@@ -631,7 +644,7 @@ function buildProductOrderLink(
 ): string {
   const isFixed = (product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
   if (isFixed) {
-    return `${publicAppUrl}/fixed-product/${product.id}`;
+    return `${publicAppUrl}/fixed-product/${encodeURIComponent(product.id)}`;
   }
 
   const storedAsin = normalizeAmazonAsin(product.amazonAsin);
@@ -648,14 +661,17 @@ function buildProductOrderLink(
     return buildCanonicalAmazonProductUrl(extracted.asin, extracted.marketplace);
   }
 
-  return `${publicAppUrl}/user/deal/${product.id}`;
+  return `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
 }
 
 function formatProductPriceLine(product: PublicProductCandidate): string {
   const isRequest = (product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
   if (isRequest) return 'Price: Price on Request';
   const parts: string[] = [];
-  if (Number.isFinite(product.offerPrice) && product.offerPrice > 0) {
+  const isCommission = (product.dealModel ?? '').toUpperCase() === 'COMMISSION';
+  if (isCommission && Number.isFinite(product.dealFee) && Number(product.dealFee) > 0) {
+    parts.push(`Deal Fee: ₹${Number(product.dealFee)}`);
+  } else if (Number.isFinite(product.offerPrice) && product.offerPrice > 0) {
     parts.push(`Offer: ₹${product.offerPrice}`);
   }
   if (Number.isFinite(product.actualPrice) && product.actualPrice > 0) {
@@ -696,10 +712,12 @@ export async function handleProductInquiry(params: {
   }
 
   const publicAppUrl = getPublicAppUrl();
+  const isHindi = isHindiOrHinglishQuery(params.textBody);
   if (parsed.kind === 'ask-name') {
+    const promptBody = buildAskProductNameReply(publicAppUrl);
     const askRes = await sendWhatsAppText(
       params.fromPhone,
-      buildAskProductNameReply(publicAppUrl),
+      isHindi ? `यहाँ से आप प्रोडक्ट खोज सकते हैं:\n\n${promptBody}` : promptBody,
     );
     return { handled: true, matchCount: 0, repliesSent: askRes.ok ? 1 : 0 };
   }
@@ -750,6 +768,8 @@ export async function handleProductInquiry(params: {
       productCode: true,
       actualPrice: true,
       offerPrice: true,
+      dealFee: true,
+      dealModel: true,
       pricingMode: true,
       catalogType: true,
       available: true,
@@ -788,6 +808,13 @@ export async function handleProductInquiry(params: {
     const p = products[0];
     const orderLink = buildProductOrderLink(p, publicAppUrl);
     const productPageLink = `${publicAppUrl}/product/${encodeURIComponent(p.id)}`;
+    const isFixed = (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
+    const isRequest = (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
+    const hasDealFee = !isRequest && Number.isFinite(p.dealFee) && Number(p.dealFee) > 0;
+    const secondaryDealLink =
+      !isFixed && orderLink === productPageLink
+        ? `${publicAppUrl}/user/deal/${encodeURIComponent(p.id)}`
+        : null;
     const uniqueRef = getPublicProductUniqueRef(p);
     const shortDesc = cleanShortDescription(p.description, 140);
     const stockLine =
@@ -795,16 +822,19 @@ export async function handleProductInquiry(params: {
         ? `• *Available:* ${p.available} unit(s)`
         : '• *Available:* Currently out of stock';
     const lines = [
+      ...(isHindi ? ['यहाँ आपका चुना हुआ प्रोडक्ट है:', ''] : []),
       `🛍️ *${p.name}*`,
       '',
       `• *Unique No (${uniqueRef.label}):* ${uniqueRef.value}`,
       `• *${formatProductPriceLine(p)}*`,
+      ...(hasDealFee ? [`• *Deal Fee:* ₹${Number(p.dealFee)}`] : []),
       stockLine,
       ...(shortDesc ? ['', shortDesc] : []),
       '',
-      '🛒 *Order Link:*',
+      orderLink === productPageLink ? '🔗 *Product Page:*' : '🛒 *Order Link:*',
       orderLink,
       ...(orderLink !== productPageLink ? ['', '🔗 *Product Page:*', productPageLink] : []),
+      ...(secondaryDealLink ? ['', '🛒 *Claim Deal (Login):*', secondaryDealLink] : []),
     ];
     const caption = lines.join('\n');
     const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
@@ -822,17 +852,22 @@ export async function handleProductInquiry(params: {
   const firstRef = getPublicProductUniqueRef(products[0]);
   const listLines = products.map((p, idx) => {
     const ref = getPublicProductUniqueRef(p);
+    const isRequest = (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
+    const hasDealFee = !isRequest && Number.isFinite(p.dealFee) && Number(p.dealFee) > 0;
     const shortTitle =
       p.name.length > 70 ? `${p.name.slice(0, 69).trim()}…` : p.name;
     return [
       `${idx + 1}. *${shortTitle}*`,
       `• *${ref.label}:* ${ref.value}`,
       `• ${formatProductPriceLine(p)}`,
+      ...(hasDealFee ? [`• *Deal Fee:* ₹${Number(p.dealFee)}`] : []),
+      `• ${publicAppUrl}/product/${encodeURIComponent(p.id)}`,
     ].join('\n');
   });
   const listRes = await sendWhatsAppText(
     params.fromPhone,
     [
+      ...(isHindi ? ['यहाँ मिलते-जुलते प्रोडक्ट्स हैं:', ''] : []),
       `🛍️ *Matching ShopVault Products (${products.length})*`,
       '',
       'Reply with the unique number or full product name for the image and full details:',
@@ -1353,6 +1388,26 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
+  // Priority 3.5: Explicit INVOICE <ORDER_NO> resend command (phone-ownership verified)
+  const invoiceOrderNo = parseInvoiceResendCommand(textBody);
+  if (invoiceOrderNo) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
+    }
+    const invRes = await resendInvoiceByOrderNumberForWhatsapp({
+      orderNumber: invoiceOrderNo,
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+    });
+    return {
+      matched: invRes.found && invRes.authorized,
+      kind: 'order',
+      reason: invRes.reason,
+      repliesSent: invRes.repliesSent,
+    };
+  }
+
   // Priority 4: Order status lookup by order number (strict last-10 phone privacy check)
   const orderNumber = extractOrderNumberFromText(textBody);
   if (orderNumber) {
@@ -1364,6 +1419,7 @@ export async function processIncomingWhatsappMessage(params: {
       orderNumber,
       senderPhone: fromPhone,
       replyTo: replyTarget,
+      includeHindiHint: isHindiOrHinglishQuery(textBody),
     });
     return {
       matched: orderRes.found && orderRes.authorized,
@@ -1374,6 +1430,25 @@ export async function processIncomingWhatsappMessage(params: {
           ? 'order-status-sent'
           : 'order-phone-mismatch',
       repliesSent: orderRes.repliesSent,
+    };
+  }
+
+  // Priority 4.2: No-ID / Hindi order list query ("mera order", "order status", "track my order", etc.)
+  if (isNoIdOrderListQuery(textBody)) {
+    markMessageProcessed(messageId);
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return { matched: false, kind: 'order', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
+    }
+    const listRes = await lookupLatestOrdersByPhoneForWhatsapp({
+      senderPhone: fromPhone,
+      replyTo: replyTarget,
+      includeHindiHint: isHindiOrHinglishQuery(textBody),
+    });
+    return {
+      matched: listRes.count > 0,
+      kind: 'order',
+      reason: listRes.count > 0 ? 'order-list-sent' : 'order-list-empty',
+      repliesSent: listRes.repliesSent,
     };
   }
 

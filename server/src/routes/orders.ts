@@ -13,6 +13,7 @@ import {
 } from '../utils/mailer';
 import { uploadImageToSupabase } from '../utils/supabaseStorage';
 import {
+  getRequestBaseUrl,
   resolveAbsoluteAssetUrl,
   resolveProductImageUrl,
 } from '../utils/productImage';
@@ -939,24 +940,28 @@ router.post(
         console.warn('Admin order details email warning:', err);
       });
 
-      if (isExchangeOrEmptyBox) {
-        // Website Empty Box / Exchange orders alert seller + short admin notification ONLY (never buyer WhatsApp / confirmation / PDF).
-        const specialCategory =
-          productMeta?.dealCategory === 'EMPTY_BOX' ? 'EMPTY_BOX' : 'EXCHANGE';
-        void notifySellerForSpecialDealOrder({
-          orderKind: 'ORDER',
-          orderRecordId: created.id,
-          orderNumber: created.orderId || created.id.slice(-6),
-          productId,
-          dealCategory: specialCategory,
-          buyerName: created.forUserName || created.reviewerProfileName,
-          buyerPhone: created.whatsappNumber,
-          quantity: 1,
-          orderAmount: created.orderAmount,
-        }).catch((err) => {
-          console.warn('Special deal seller WhatsApp alert warning:', err);
-        });
-      } else {
+      const reqBaseUrl = getRequestBaseUrl(req);
+      const sellerCategory = isExchangeOrEmptyBox
+        ? productMeta?.dealCategory === 'EMPTY_BOX'
+          ? 'EMPTY_BOX'
+          : 'EXCHANGE'
+        : 'STANDARD';
+      void notifySellerForSpecialDealOrder({
+        orderKind: 'ORDER',
+        orderRecordId: created.id,
+        orderNumber: created.orderId || created.id.slice(-6),
+        productId,
+        dealCategory: sellerCategory,
+        buyerName: created.forUserName || created.reviewerProfileName,
+        buyerPhone: created.whatsappNumber,
+        quantity: 1,
+        orderAmount: created.orderAmount,
+        reqBaseUrl,
+      }).catch((err) => {
+        console.warn('Order seller WhatsApp alert warning:', err);
+      });
+
+      if (!isExchangeOrEmptyBox) {
         void createAndSendOrderConfirmation({
           orderKind: 'ORDER',
           orderRecordId: created.id,
@@ -973,6 +978,7 @@ router.post(
           unitPrice: created.orderAmount,
           quantity: 1,
           totalAmount: created.orderAmount,
+          fees: created.dealFee || 0,
         }).catch((err) => {
           console.warn('Order WhatsApp confirmation warning:', err);
         });

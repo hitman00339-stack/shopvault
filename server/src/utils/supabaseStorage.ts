@@ -2,6 +2,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 
 export const SUPABASE_BUCKET = 'shopvault-images';
+export const SUPABASE_INVOICES_BUCKET =
+  process.env.SUPABASE_INVOICES_BUCKET?.trim() || 'shopvault-invoices';
 export const MAX_STORAGE_UPLOAD_BYTES = 2 * 1024 * 1024; // 2MB hard reject
 
 let supabaseClient: SupabaseClient | null = null;
@@ -66,6 +68,43 @@ export async function uploadImageToSupabase(
 
   if (!data?.publicUrl || !data.publicUrl.startsWith('https://')) {
     throw new Error('Supabase Storage did not return a valid public HTTPS URL.');
+  }
+
+  return data.publicUrl;
+}
+
+/**
+ * Uploads a generated PDF invoice buffer to Supabase Storage bucket `shopvault-invoices`
+ * and returns its public `https://` URL. Upserts cleanly for order invoice regeneration.
+ */
+export async function uploadPdfToSupabase(
+  buffer: Buffer,
+  filename: string,
+): Promise<string> {
+  if (!buffer || buffer.byteLength <= 0) {
+    throw new Error('Invoice PDF buffer is empty.');
+  }
+  const client = getSupabaseClient();
+  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'invoice.pdf';
+  const objectPath = safeName;
+
+  const { error } = await client.storage
+    .from(SUPABASE_INVOICES_BUCKET)
+    .upload(objectPath, buffer, {
+      contentType: 'application/pdf',
+      upsert: true,
+    });
+
+  if (error) {
+    throw new Error(`Supabase invoice upload failed: ${error.message}`);
+  }
+
+  const { data } = client.storage
+    .from(SUPABASE_INVOICES_BUCKET)
+    .getPublicUrl(objectPath);
+
+  if (!data?.publicUrl || !data.publicUrl.startsWith('https://')) {
+    throw new Error('Supabase Storage did not return a valid invoice HTTPS URL.');
   }
 
   return data.publicUrl;
