@@ -70,6 +70,13 @@ export function PublicProductCard({
       : product.dealCategory === 'EMPTY_BOX'
         ? { label: 'Empty Box', cls: 'sv-deal-badge--info' }
         : { label: 'Standard', cls: 'sv-deal-badge--standard' };
+  const dealTypeLabel =
+    product.dealType === 'both'
+      ? 'Review + Rating'
+      : product.dealType === 'rating'
+        ? 'Rating'
+        : 'Review';
+  const dealFee = !isCommission && Number(product.dealFee ?? 0) > 0 ? Number(product.dealFee) : 0;
   const orderUrl = isLoggedIn ? buildDealProductOrderUrl(product) : '';
 
   return (
@@ -116,19 +123,21 @@ export function PublicProductCard({
           </div>
         }
       >
-        <div className="flex flex-col gap-1.5 sm:gap-2 flex-1">
+        <div className="flex flex-col gap-2 flex-1 min-w-0">
           <div className="sv-meta-row">
             <span className={`sv-slot-badge ${slotBadgeClass}`}>
               {stockText}
             </span>
-            {product.category && (
-              <span className="sv-micro text-ink-tertiary truncate">
-                {product.category}
-              </span>
-            )}
+            {isLoggedIn && <span className="sv-type-chip">{dealTypeLabel}</span>}
           </div>
 
           <h3 className="sv-product-title text-ink">{product.name}</h3>
+
+          {product.category && (
+            <span className="sv-micro text-ink-tertiary truncate">
+              {product.category}
+            </span>
+          )}
 
           <div
             className={`flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 ${
@@ -136,7 +145,7 @@ export function PublicProductCard({
             }`.trim()}
             aria-hidden={!isLoggedIn || undefined}
           >
-            <span className="sv-body sm:sv-h2 font-bold text-ink tabular-nums">
+            <span className="sv-price-main text-accent tabular-nums">
               {formatINR(netCost)}
             </span>
             {product.actualPrice > netCost && (
@@ -151,15 +160,21 @@ export function PublicProductCard({
             )}
           </div>
 
+          {isLoggedIn && dealFee > 0 && (
+            <span className="sv-deal-fee-chip tabular-nums">
+              Deal Fee: {formatINR(dealFee)}
+            </span>
+          )}
+
           <div className="mt-auto pt-2 flex flex-col gap-1.5">
             {!isLoggedIn ? (
               <Link to="/signup" className="no-underline block w-full">
-                <Button variant="primary" fullWidth>
+                <Button variant="primary" fullWidth className="sv-qc-cta">
                   Register to Claim
                 </Button>
               </Link>
             ) : isSoldOut ? (
-              <Button variant="secondary" fullWidth disabled>
+              <Button variant="secondary" fullWidth disabled className="sv-qc-cta">
                 Sold out
               </Button>
             ) : (
@@ -170,11 +185,11 @@ export function PublicProductCard({
                 whileTap={
                   shouldReduceMotion || isOpeningLocal
                     ? undefined
-                    : { scale: 0.96 }
+                    : { scale: 0.98 }
                 }
                 transition={{ duration: 0.14 }}
                 onClick={handleBuyClick}
-                className={`sv-btn sv-btn--primary sv-btn--full ${
+                className={`sv-btn sv-btn--primary sv-btn--full sv-qc-cta ${
                   isOpeningLocal ? 'sv-btn--opening' : ''
                 }`.trim()}
               >

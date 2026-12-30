@@ -23,11 +23,28 @@ export function DualImageCrossfade({
   const shouldReduceMotion = useReducedMotion();
   const [hovered, setHovered] = useState(false);
   const [primarySrc, setPrimarySrc] = useState(src || DEFAULT_PRODUCT_IMAGE);
+  const [showMonogram, setShowMonogram] = useState(!src?.trim());
   const hasSecondary = Boolean(secondarySrc && secondarySrc !== src);
+  const monogram = (alt?.trim().charAt(0) || 'S').toUpperCase();
 
   useEffect(() => {
     setPrimarySrc(src || DEFAULT_PRODUCT_IMAGE);
+    setShowMonogram(!src?.trim());
   }, [src]);
+
+  if (showMonogram) {
+    return (
+      <div
+        className={`sv-dual-image-wrap sv-img-fallback ${className}`.trim()}
+        role="img"
+        aria-label={alt}
+      >
+        <span className="sv-img-fallback-monogram" aria-hidden="true">
+          {monogram}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -43,6 +60,8 @@ export function DualImageCrossfade({
         onError={() => {
           if (primarySrc !== DEFAULT_PRODUCT_IMAGE) {
             setPrimarySrc(DEFAULT_PRODUCT_IMAGE);
+          } else {
+            setShowMonogram(true);
           }
         }}
         animate={

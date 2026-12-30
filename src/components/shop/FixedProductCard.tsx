@@ -40,12 +40,16 @@ export function FixedProductCard<T extends FixedProductCardItem>({
   const sellingPrice = Math.max(0, Number(product.offerPrice ?? 0) || 0);
   const mrpPrice = Math.max(0, Number(product.actualPrice ?? 0) || 0);
   const showMrp = mrpPrice > sellingPrice;
+  const discountPct =
+    showMrp && mrpPrice > 0
+      ? Math.round(((mrpPrice - sellingPrice) / mrpPrice) * 100)
+      : 0;
   const cleanCategory = (product.category ?? '').trim();
 
   return (
     <TiltCard disabled={isOutOfStock} cursorMode="view" className="h-full w-full min-w-0">
       <Card
-        className={`sv-product-card h-full min-w-0 ${className}`.trim()}
+        className={`sv-product-card sv-product-card--qc h-full min-w-0 ${className}`.trim()}
         media={
           <div
             className="sv-product-media"
@@ -53,6 +57,9 @@ export function FixedProductCard<T extends FixedProductCardItem>({
             onClick={onInspect ? () => onInspect(product) : undefined}
           >
             <DualImageCrossfade src={product.imageUrl} alt={product.name} />
+            {cleanCategory && (
+              <span className="sv-cat-float">{cleanCategory}</span>
+            )}
             {isOutOfStock && (
               <div className="sv-product-scrim">
                 <Chip tone="danger">Out of stock</Chip>
@@ -62,12 +69,6 @@ export function FixedProductCard<T extends FixedProductCardItem>({
         }
       >
         <div className="flex flex-col gap-2 flex-1 min-w-0">
-          {cleanCategory && (
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Chip tone="neutral">{cleanCategory}</Chip>
-            </div>
-          )}
-
           <h3
             onClick={onInspect ? () => onInspect(product) : undefined}
             className={`sv-product-title text-ink line-clamp-2 m-0 ${
@@ -78,12 +79,17 @@ export function FixedProductCard<T extends FixedProductCardItem>({
           </h3>
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">
-            <span className="sv-body sm:sv-h2 font-bold text-accent tabular-nums">
+            <span className="sv-price-main text-accent tabular-nums">
               {formatINR(sellingPrice)}
             </span>
             {showMrp && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">
                 {formatINR(mrpPrice)}
+              </span>
+            )}
+            {discountPct > 0 && (
+              <span className="sv-discount-pill tabular-nums">
+                {discountPct}% OFF
               </span>
             )}
           </div>
@@ -101,6 +107,7 @@ export function FixedProductCard<T extends FixedProductCardItem>({
               disabled={isOutOfStock}
               onClick={() => onBuyNow?.(product)}
               cursorMode="view"
+              className="sv-qc-cta"
             />
           </div>
         </div>

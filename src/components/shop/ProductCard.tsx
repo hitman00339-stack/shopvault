@@ -113,6 +113,13 @@ export function ProductCard({
       : product.dealCategory === 'EMPTY_BOX'
         ? { label: 'Empty Box', cls: 'sv-deal-badge--info' }
         : { label: 'Standard', cls: 'sv-deal-badge--standard' };
+  const dealTypeLabel =
+    product.dealType === 'both'
+      ? 'Review + Rating'
+      : product.dealType === 'rating'
+        ? 'Rating'
+        : 'Review';
+  const dealFee = !isCommission && Number(product.dealFee ?? 0) > 0 ? Number(product.dealFee) : 0;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -157,11 +164,21 @@ export function ProductCard({
             />
 
             {isLowStock ? (
-              <Chip className="sv-hot-float sv-low-stock-badge">
+              <Chip
+                className={`${
+                  onToggleSave ? 'sv-hot-bottom-float' : 'sv-hot-float'
+                } sv-low-stock-badge`}
+              >
                 Only {product.available} left!
               </Chip>
             ) : !isSoldOut ? (
-              <Chip className="sv-hot-float sv-chip--hot">HOT</Chip>
+              <Chip
+                className={`${
+                  onToggleSave ? 'sv-hot-bottom-float' : 'sv-hot-float'
+                } sv-chip--hot`}
+              >
+                HOT
+              </Chip>
             ) : null}
 
             {onToggleSave && (
@@ -197,45 +214,44 @@ export function ProductCard({
           </div>
         }
       >
-        <div className="flex flex-col gap-1.5 sm:gap-2 flex-1">
+        <div className="flex flex-col gap-2 flex-1 min-w-0">
           <div className="sv-meta-row">
             <span className={`sv-deal-badge ${dealBadge.cls}`}>
               {dealBadge.label}
             </span>
-            {product.category && (
-              <span className="sv-micro text-ink-tertiary truncate">
-                {product.category}
-              </span>
-            )}
+            <span className="sv-type-chip">{dealTypeLabel}</span>
           </div>
 
           <h3 className="sv-product-title text-ink">{product.name}</h3>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          {product.category && (
+            <span className="sv-micro text-ink-tertiary truncate">
+              {product.category}
+            </span>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span className={`sv-slot-badge ${slotBadgeClass}`}>
               {slotBadgeText}
             </span>
-          </div>
-
-          {!isSoldOut && hasTimer && (
-            <div className="hidden sm:flex flex-col gap-1">
+            {!isSoldOut && hasTimer && (
               <span
-                className={`sv-fomo-timer tabular-nums ${
-                  isExpired ? 'sv-fomo-timer--expired' : ''
+                className={`sv-timer-pill tabular-nums ${
+                  isExpired ? 'sv-timer-pill--expired' : ''
                 }`.trim()}
               >
                 <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>
                   {isExpired
-                    ? 'Offer Expired'
-                    : `Offer ends in ${formatRemainingDuration(remainingMs)}`}
+                    ? 'Expired'
+                    : formatRemainingDuration(remainingMs)}
                 </span>
               </span>
-            </div>
-          )}
+            )}
+          </div>
 
-          <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5">
-            <span className="sv-body sm:sv-h2 font-bold text-ink tabular-nums">
+          <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 min-w-0">
+            <span className="sv-price-main text-accent tabular-nums">
               {formatINR(netCost)}
             </span>
             {product.actualPrice > netCost && (
@@ -250,6 +266,12 @@ export function ProductCard({
             )}
           </div>
 
+          {dealFee > 0 && (
+            <span className="sv-deal-fee-chip tabular-nums">
+              Deal Fee: {formatINR(dealFee)}
+            </span>
+          )}
+
           {showCommission && typeof mediatorCommission === 'number' && (
             <div className="pt-0.5">
               <Chip tone="success" className="font-semibold">
@@ -260,7 +282,7 @@ export function ProductCard({
 
           <div className="mt-auto pt-1 sm:pt-2 flex flex-col gap-1">
             {isSoldOut ? (
-              <Button variant="secondary" size="sm" fullWidth disabled>
+              <Button variant="secondary" fullWidth disabled className="sv-qc-cta">
                 Sold out
               </Button>
             ) : (
@@ -269,11 +291,11 @@ export function ProductCard({
                 disabled={opening}
                 aria-busy={opening || undefined}
                 whileTap={
-                  shouldReduceMotion || opening ? undefined : { scale: 0.96 }
+                  shouldReduceMotion || opening ? undefined : { scale: 0.98 }
                 }
                 transition={{ duration: 0.14 }}
                 onClick={handleBuyClick}
-                className={`sv-btn sv-btn--primary sv-btn--sm sv-btn--full ${
+                className={`sv-btn sv-btn--primary sv-btn--full sv-qc-cta ${
                   opening ? 'sv-btn--opening' : ''
                 }`.trim()}
               >

@@ -140,7 +140,7 @@ export function RequestPriceCard({
         className="h-full"
       >
         <Card
-          className="sv-product-card h-full min-w-0"
+          className="sv-product-card sv-product-card--qc h-full min-w-0"
           media={
             <div
               className="sv-product-media"
@@ -151,24 +151,41 @@ export function RequestPriceCard({
                 src={product.imageUrl}
                 alt={product.name}
               />
+              {categoryLabel && (
+                <span className="sv-cat-float hidden sm:inline-flex">
+                  {categoryLabel}
+                </span>
+              )}
+              <span className="sv-por-glass-pill sv-glass">
+                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Price on Request</span>
+              </span>
+              {isSoldOut && (
+                <div className="sv-product-scrim">
+                  <Chip tone="danger">Sold out</Chip>
+                </div>
+              )}
             </div>
           }
         >
           <div className="flex flex-col gap-2 flex-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <Chip tone="neutral">
-                <Lock className="w-3 h-3" aria-hidden="true" />
-                <span>Price on Request</span>
-              </Chip>
-              {categoryLabel && <Chip tone="info">{categoryLabel}</Chip>}
-              {isSoldOut && <Chip tone="danger">Sold out</Chip>}
-            </div>
-
             <h3 className="sv-product-title text-ink">{product.name}</h3>
+
+            {categoryLabel && (
+              <span className="sv-micro text-ink-tertiary truncate sm:hidden">
+                {categoryLabel}
+              </span>
+            )}
+
+            {!reqStatus && (
+              <span className="sv-label font-semibold text-ink-secondary">
+                Price on Request
+              </span>
+            )}
 
             {reqStatus === 'PENDING' && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <Chip tone="warning">Awaiting Admin Quote</Chip>
+                <Chip tone="warning">Requested ✓ — Awaiting Admin Quote</Chip>
               </div>
             )}
 
@@ -181,12 +198,15 @@ export function RequestPriceCard({
                     ? { duration: 0.16 }
                     : { type: 'spring', stiffness: 420, damping: 24 }
                 }
-                className="sv-private-quote-box"
+                className="sv-private-quote-box sv-private-quote-box--pro"
               >
-                <span className="sv-micro text-accent">
-                  Your Private Offer
-                </span>
-                <span className="sv-h2 font-bold text-ink">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="sv-micro text-accent font-bold">
+                    Your Private Offer
+                  </span>
+                  <Chip tone="success">Quoted</Chip>
+                </div>
+                <span className="sv-price-main text-accent">
                   <OdometerPrice
                     amount={activeRequest.quotedOfferPrice ?? 0}
                   />
@@ -265,6 +285,7 @@ export function RequestPriceCard({
                   label="Sold out"
                   variant="secondary"
                   disabled
+                  className="sv-qc-cta"
                 />
               ) : reqStatus === 'QUOTED' && activeRequest ? (
                 <MorphingCTA
@@ -278,6 +299,7 @@ export function RequestPriceCard({
                   onMouseEnter={triggerPreload}
                   onTouchStart={triggerPreload}
                   onClick={handleAcceptClick}
+                  className="sv-qc-cta"
                 />
               ) : reqStatus === 'ACCEPTED' ? (
                 <Link to={ordersHref} className="no-underline block w-full">
@@ -286,6 +308,7 @@ export function RequestPriceCard({
                     label="View in Orders"
                     icon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
                     variant="secondary"
+                    className="sv-qc-cta"
                   />
                 </Link>
               ) : reqStatus === 'REJECTED' ? (
@@ -297,6 +320,7 @@ export function RequestPriceCard({
                   variant="ghost"
                   loading={isBusyRequesting}
                   onClick={handleRequestClick}
+                  className="sv-qc-cta"
                 />
               ) : reqStatus === 'PENDING' ? (
                 <MorphingCTA
@@ -305,6 +329,7 @@ export function RequestPriceCard({
                   icon={<Check className="w-4 h-4" aria-hidden="true" />}
                   variant="secondary"
                   disabled
+                  className="sv-qc-cta"
                 />
               ) : (
                 <MorphingCTA
@@ -316,6 +341,7 @@ export function RequestPriceCard({
                   loading={isBusyRequesting}
                   cursorMode="request"
                   onClick={handleRequestClick}
+                  className="sv-qc-cta"
                 />
               )}
             </div>
