@@ -62,7 +62,7 @@ function isSellerNotifyAllOrdersEnabled(): boolean {
 }
 
 const NO_ID_ORDER_QUERY_REGEX =
-  /^(?:mera\s+order(?:\s+kaha\s+hai)?|order\s+status(?:\s+batao)?|track\s+(?:my\s+order|karo)|my\s+orders?|order\s+list)[.!?]*$/i;
+  /^(?:mera\s+order(?:\s+kaha\s+hai)?|order\s+status(?:\s+batao)?|track\s+(?:my\s+order|karo)|my\s+orders?|orders?|check\s+(?:my\s+)?orders?|order\s+list)[.!?]*$/i;
 
 export function isNoIdOrderListQuery(text: string): boolean {
   return NO_ID_ORDER_QUERY_REGEX.test(String(text ?? '').trim());
@@ -151,7 +151,9 @@ setWhatsappTimelockAlertHandler(({ provider, cooldownHours, reason }) => {
 export function extractOrderNumberFromText(text: string): string | null {
   const raw = String(text ?? '').trim();
   if (!raw) return null;
-  const cmdMatch = raw.match(/^(?:ORDER|STATUS|TRACK)\b[\s:#,-]+([A-Z0-9-]{6,32})/i);
+  const cmdMatch = raw.match(
+    /^(?:ORDER\s*DETAILS?|ORDER|STATUS|TRACK)\b[\s:#,-]+([A-Z0-9-]{6,32})/i,
+  );
   if (cmdMatch?.[1]) return cmdMatch[1].trim().toUpperCase();
   const amazonMatch = raw.match(/\b(\d{3}-\d{7}-\d{7})\b/);
   if (amazonMatch?.[1]) return amazonMatch[1];
@@ -301,27 +303,34 @@ export async function lookupOrderStatusForWhatsapp(params: {
       directOrder.product?.productCode ||
       directOrder.product?.amazonAsin ||
       directOrder.productId;
+    const productUrl = `${publicAppUrl}/fixed-product/${encodeURIComponent(directOrder.productId)}`;
+    const maskedBuyer = maskBuyerName(directOrder.customerName || directOrder.phone);
     const msg = [
       ...hindiIntro,
-      '📦 *ShopVault Order Status*',
+      '📦 *ShopVault Order Details*',
       '',
       `• *Order No:* ${directOrder.orderNumber}`,
       `• *Product:* ${sanitizeWaText(directOrder.product?.name, 60)}`,
-      `• *Unique No:* ${uniqueRef}`,
-      `• *Qty:* ${directOrder.quantity} | *Total:* ₹${directOrder.totalAmount.toFixed(2)}`,
+      `• *Unique Code:* ${uniqueRef}`,
+      `• *Qty:* ${directOrder.quantity}`,
+      `• *Amount:* ₹${directOrder.totalAmount.toFixed(2)}`,
       `• *Status:* ${directOrder.status}`,
+      `• *Buyer:* ${maskedBuyer}`,
       `• *Ordered:* ${directOrder.createdAt.toISOString().slice(0, 10)}`,
+      `• *Invoice:* ${conf?.invoiceSentAt ? 'Sent on WhatsApp' : 'Pending / Available on request'}`,
+      ...(conf?.invoiceUrl ? ['', '📄 *Invoice PDF:*', conf.invoiceUrl] : []),
       ...(conf?.invoiceSentAt
-        ? [
-            '• *Invoice:* Sent on WhatsApp',
-            ...(conf.invoiceUrl ? [`• *Invoice PDF:* ${conf.invoiceUrl}`] : []),
-            '',
-            `Reply *INVOICE ${directOrder.orderNumber}* to resend invoice PDF.`,
-          ]
+        ? ['', `Reply *INVOICE ${directOrder.orderNumber}* to resend invoice PDF.`]
         : []),
+      '',
+      '🔗 *Product Page:*',
+      productUrl,
       '',
       '📊 *My Orders:*',
       `${publicAppUrl}/user/orders`,
+      '',
+      '🛟 *Support:*',
+      supportUrl,
     ].join('\n');
     const r = await sendWhatsAppText(params.replyTo, msg);
     return { found: true, authorized: true, repliesSent: r.ok ? 1 : 0 };
@@ -380,28 +389,45 @@ export async function lookupOrderStatusForWhatsapp(params: {
     order.product?.productCode ||
     order.product?.amazonAsin ||
     order.productId;
+  const productUrl = `${publicAppUrl}/product/${encodeURIComponent(order.productId)}`;
+  const maskedBuyer = maskBuyerName(order.forUserName || order.reviewerProfileName || order.whatsappNumber);
+  const reviewLabel =
+    order.reviewApprovalStatus && order.reviewApprovalStatus !== 'NONE'
+      ? order.reviewApprovalStatus
+      : order.reviewSubmittedAt
+        ? 'SUBMITTED'
+        : 'Pending';
+  const payoutLabel = order.userPayoutStatus || order.payoutStatus || 'PENDING';
   const msg = [
     ...hindiIntro,
-    '📦 *ShopVault Order Status*',
+    '📦 *ShopVault Order Details*',
     '',
     `• *Order No:* ${displayOrderNo}`,
     `• *Product:* ${sanitizeWaText(order.product?.name, 60)}`,
-    `• *Unique No:* ${uniqueRef}`,
+    `• *Unique Code:* ${uniqueRef}`,
+    '• *Qty:* 1',
     `• *Amount:* ₹${Number(order.orderAmount || 0).toFixed(2)}`,
-    `• *Order Status:* ${order.status}`,
+    `• *Status:* ${order.status}`,
     `• *Verification:* ${order.adminVerificationStatus}`,
+    `• *Payout Status:* ${payoutLabel}`,
+    `• *Review / Rating:* ${reviewLabel}`,
+    ...(order.mediatorName ? [`• *Mediator:* ${sanitizeWaText(order.mediatorName, 40)}`] : []),
+    `• *Buyer:* ${maskedBuyer}`,
     `• *Ordered:* ${order.orderDate || order.createdAt.toISOString().slice(0, 10)}`,
+    `• *Invoice:* ${conf?.invoiceSentAt ? 'Sent on WhatsApp' : 'Pending / Available on request'}`,
+    ...(conf?.invoiceUrl ? ['', '📄 *Invoice PDF:*', conf.invoiceUrl] : []),
     ...(conf?.invoiceSentAt
-      ? [
-          '• *Invoice:* Sent on WhatsApp',
-          ...(conf.invoiceUrl ? [`• *Invoice PDF:* ${conf.invoiceUrl}`] : []),
-          '',
-          `Reply *INVOICE ${displayOrderNo}* to resend invoice PDF.`,
-        ]
+      ? ['', `Reply *INVOICE ${displayOrderNo}* to resend invoice PDF.`]
       : []),
+    '',
+    '🔗 *Product Page:*',
+    productUrl,
     '',
     '📊 *My Orders:*',
     `${publicAppUrl}/user/orders`,
+    '',
+    '🛟 *Support:*',
+    supportUrl,
   ].join('\n');
   const r = await sendWhatsAppText(params.replyTo, msg);
   return { found: true, authorized: true, repliesSent: r.ok ? 1 : 0 };
@@ -443,7 +469,7 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       },
       include: { product: { select: { name: true } } },
       orderBy: { createdAt: 'desc' },
-      take: 3,
+      take: 5,
     }),
     prisma.order.findMany({
       where: {
@@ -455,7 +481,7 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       },
       include: { product: { select: { name: true } } },
       orderBy: { createdAt: 'desc' },
-      take: 3,
+      take: 5,
     }),
   ]);
 
@@ -464,6 +490,7 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       orderNo: d.orderNumber,
       productName: sanitizeWaText(d.product?.name, 48) || 'ShopVault Product',
       status: d.status,
+      amount: Number(d.totalAmount || 0).toFixed(2),
       date: d.createdAt.toISOString().slice(0, 10),
       sortMs: d.createdAt.getTime(),
     })),
@@ -471,12 +498,13 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
       orderNo: o.orderId || o.id.slice(-6),
       productName: sanitizeWaText(o.product?.name, 48) || 'ShopVault Deal',
       status: o.status,
+      amount: Number(o.orderAmount || 0).toFixed(2),
       date: o.orderDate || o.createdAt.toISOString().slice(0, 10),
       sortMs: o.createdAt.getTime(),
     })),
   ]
     .sort((a, b) => b.sortMs - a.sortMs)
-    .slice(0, 3);
+    .slice(0, 5);
 
   if (combined.length === 0) {
     const r = await sendWhatsAppText(
@@ -497,7 +525,7 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
 
   const lines = combined.map(
     (item, idx) =>
-      `${idx + 1}. *#${item.orderNo}* — ${item.productName}\n   • *Status:* ${item.status} | *Date:* ${item.date}`,
+      `${idx + 1}. *#${item.orderNo}* — ${item.productName}\n   • *Status:* ${item.status} · *Amount:* ₹${item.amount} · *Date:* ${item.date}`,
   );
   const msg = [
     ...(params.includeHindiHint ? ['आपका ऑर्डर स्टेटस नीचे है:', ''] : []),
@@ -505,7 +533,7 @@ export async function lookupLatestOrdersByPhoneForWhatsapp(params: {
     '',
     lines.join('\n\n'),
     '',
-    `Reply *INVOICE <order no>* to resend invoice PDF.`,
+    'Reply *ORDERDETAIL <order no>* for full details or *INVOICE <order no>* for PDF invoice.',
     '',
     '📊 *View all:*',
     `${publicAppUrl}/user/orders`,

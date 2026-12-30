@@ -879,3 +879,47 @@ model WhatsappOrderConfirmation {
   @@index([buyerPhone, status])
   @@map("whatsapp_order_confirmations")
 }
+
+model ProductBroadcast {
+  id              String                 @id @default(uuid())
+  title           String?
+  messageTemplate String?
+  productIds      Json
+  mode            String                 // "COPY_READY" | "PROVIDER_BROADCAST"
+  provider        String?                // meta|openwa|wati|interakt|...
+  status          String                 @default("DRAFT") // DRAFT|READY|SENDING|SENT|PARTIAL|FAILED
+  totalCount      Int                    @default(0)
+  sentCount       Int                    @default(0)
+  failedCount     Int                    @default(0)
+  createdBy       String?
+  createdAt       DateTime               @default(now())
+  sentAt          DateTime?
+  items           ProductBroadcastItem[]
+
+  @@index([status, createdAt])
+  @@map("product_broadcasts")
+}
+
+model ProductBroadcastItem {
+  id          String           @id @default(uuid())
+  broadcastId String
+  broadcast   ProductBroadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  productId   String
+  status      String           @default("PENDING") // PENDING|SENT|FAILED|SKIPPED
+  error       String?
+  sentAt      DateTime?
+
+  @@index([broadcastId, status])
+  @@map("product_broadcast_items")
+}
+
+model WhatsappBroadcastSubscriber {
+  id        String   @id @default(uuid())
+  phone     String   @unique
+  name      String?
+  isActive  Boolean  @default(true)
+  optedInAt DateTime @default(now())
+
+  @@index([isActive])
+  @@map("whatsapp_broadcast_subscribers")
+}

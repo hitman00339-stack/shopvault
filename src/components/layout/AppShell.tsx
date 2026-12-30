@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   LifeBuoy,
   LogOut,
+  Megaphone,
   MessageSquare,
   Moon,
   Package,
@@ -255,6 +256,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'Support',
       shortLabel: 'Support',
       icon: <LifeBuoy className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/whatsapp-broadcast',
+      label: 'WhatsApp Broadcast',
+      shortLabel: 'Broadcast',
+      icon: <Megaphone className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/settings',

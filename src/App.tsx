@@ -78,6 +78,11 @@ const VineAdminPage = lazy(() =>
     default: m.VineAdminPage,
   })),
 );
+const WhatsappBroadcastPage = lazy(() =>
+  import('./pages/admin/WhatsappBroadcastPage').then((m) => ({
+    default: m.WhatsappBroadcastPage,
+  })),
+);
 const ReferralLandingPage = lazy(() =>
   import('./modules/referral/public/ReferralLandingPage').then((m) => ({
     default: m.ReferralLandingPage,
@@ -597,6 +602,18 @@ export function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <AdminSupportPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/whatsapp-broadcast"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <WhatsappBroadcastPage />
+                  </Suspense>
+                </RequireAdmin>
               </ProtectedRoute>
             }
           />

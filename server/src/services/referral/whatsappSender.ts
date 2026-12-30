@@ -637,6 +637,22 @@ export async function sendWhatsAppImage(
   );
 }
 
+export async function sendWhatsAppImageOrText(
+  phone: string,
+  imageUrl: string | null | undefined,
+  caption: string,
+): Promise<WhatsAppSendResult & { fallbackToText?: boolean }> {
+  const cleanUrl = String(imageUrl ?? '').trim();
+  if (/^https?:\/\//i.test(cleanUrl)) {
+    const imgRes = await sendWhatsAppImage(phone, cleanUrl, caption);
+    if (imgRes.ok || imgRes.timelocked) {
+      return imgRes;
+    }
+  }
+  const textRes = await sendWhatsAppText(phone, caption);
+  return { ...textRes, fallbackToText: Boolean(cleanUrl) };
+}
+
 /**
  * Sends a document (e.g., PDF invoice) over WhatsApp.
  * - OpenWA v0.37.0: POST /api/sessions/{sessionId}/messages/send-document using inline base64 or public URL.
