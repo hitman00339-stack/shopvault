@@ -16,6 +16,7 @@ import {
 import { hmacSha256 } from '../../utils/referral/crypto';
 import {
   getLast10Digits,
+  maskParticipantName,
   normalizePhone,
   phonesMatchStrictOrIndianLast10,
 } from '../../utils/referral/phone';
@@ -46,7 +47,14 @@ import {
 
 const VERIFY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEDUPE_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const REFERRER_NOTIFY_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 const INVALID_JOIN_COOLDOWN_MS = 10 * 60 * 1000;
+const REFERRER_ELIGIBLE_STATES = [
+  'ELIGIBLE',
+  'REWARD_APPROVED',
+  'REWARD_DISPATCHED',
+  'REWARD_DELIVERED',
+];
 const AI_REPLY_COOLDOWN_MS = 30 * 1000;
 const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
@@ -188,6 +196,7 @@ interface ReplyBucket {
 
 const processedMessageIds = new Map<string, number>();
 const invalidJoinCooldowns = new Map<string, number>();
+const notifiedReferrerPairs = new Map<string, number>();
 const phoneReplyBuckets = new Map<string, ReplyBucket>();
 
 const pruneTimer = setInterval(() => {
@@ -198,6 +207,9 @@ const pruneTimer = setInterval(() => {
   for (const [key, expiresAt] of invalidJoinCooldowns.entries()) {
     if (expiresAt <= now) invalidJoinCooldowns.delete(key);
   }
+  for (const [key, expiresAt] of notifiedReferrerPairs.entries()) {
+    if (expiresAt <= now) notifiedReferrerPairs.delete(key);
+  }
   for (const [key, bucket] of phoneReplyBuckets.entries()) {
     if (bucket.resetAt <= now) phoneReplyBuckets.delete(key);
   }
@@ -207,6 +219,7 @@ pruneTimer.unref?.();
 export function __resetWhatsappRuntimeStateForTests(): void {
   processedMessageIds.clear();
   invalidJoinCooldowns.clear();
+  notifiedReferrerPairs.clear();
   phoneReplyBuckets.clear();
 }
 
@@ -838,6 +851,112 @@ export async function handleProductInquiry(params: {
   return { handled: true, matchCount: products.length, repliesSent: listRes.ok ? 1 : 0 };
 }
 
+function buildReferrerProgressMessage(params: {
+  referrerName: string;
+  referredMaskedName: string;
+  eligibleCount: number;
+  targetReferrals: number;
+  contactVerifiedCount: number;
+  dashboardUrl: string;
+}): string {
+  return [
+    '🎉 *New Referral Verified!*',
+    '',
+    `Hi *${params.referrerName}*,`,
+    `*${params.referredMaskedName}* has joined and completed Contact Verification.`,
+    '',
+    `📊 *Your Progress:* ${params.eligibleCount} / ${params.targetReferrals} Eligible Referrals`,
+    `⏳ *Contact Verified so far:* ${params.contactVerifiedCount}`,
+    '',
+    'Check your dashboard:',
+    params.dashboardUrl,
+  ].join('\n');
+}
+
+/**
+ * Sends a single rate-limited, deduped WhatsApp progress notification to the referrer
+ * when their referred participant completes Contact Verification. Never exposes full phone numbers.
+ */
+async function notifyReferrerOnContactVerified(params: {
+  campaignId: string;
+  referredParticipantId: string;
+  referredFullName: string;
+  targetReferrals: number;
+  dashboardUrl: string;
+}): Promise<boolean> {
+  try {
+    const referral = await prisma.referralRecord.findUnique({
+      where: {
+        campaignId_referredParticipantId: {
+          campaignId: params.campaignId,
+          referredParticipantId: params.referredParticipantId,
+        },
+      },
+      select: { referrerParticipantId: true },
+    });
+    if (!referral?.referrerParticipantId) return false;
+
+    const dedupeKey = `${referral.referrerParticipantId}:${params.referredParticipantId}`;
+    const existingExpiry = notifiedReferrerPairs.get(dedupeKey);
+    if (existingExpiry && existingExpiry > Date.now()) {
+      return false;
+    }
+
+    const referrer = await prisma.referralParticipant.findUnique({
+      where: { id: referral.referrerParticipantId },
+      select: { id: true, fullName: true, normalizedPhone: true },
+    });
+    if (!referrer?.normalizedPhone) return false;
+
+    if (!consumePhoneReplyQuota(referrer.normalizedPhone)) {
+      return false;
+    }
+
+    const [eligibleCount, contactVerifiedCount] = await Promise.all([
+      prisma.referralRecord.count({
+        where: {
+          campaignId: params.campaignId,
+          referrerParticipantId: referrer.id,
+          state: { in: REFERRER_ELIGIBLE_STATES },
+        },
+      }),
+      prisma.referralRecord.count({
+        where: {
+          campaignId: params.campaignId,
+          referrerParticipantId: referrer.id,
+          contactVerifiedAt: { not: null },
+        },
+      }),
+    ]);
+
+    const message = buildReferrerProgressMessage({
+      referrerName: formatParticipantDisplayName(referrer.fullName),
+      referredMaskedName: formatParticipantDisplayName(
+        maskParticipantName(params.referredFullName).replace(/\*/g, '•'),
+      ),
+      eligibleCount,
+      targetReferrals: params.targetReferrals || 20,
+      contactVerifiedCount,
+      dashboardUrl: params.dashboardUrl,
+    });
+
+    const sendRes = await sendWhatsAppText(referrer.normalizedPhone, message);
+    if (sendRes.ok) {
+      recordBoundedMap(
+        notifiedReferrerPairs,
+        dedupeKey,
+        Date.now() + REFERRER_NOTIFY_DEDUPE_TTL_MS,
+      );
+    }
+    return sendRes.ok;
+  } catch (err) {
+    console.warn('[referral-referrer-notify-failed]', {
+      reason: err instanceof Error ? err.message.slice(0, 80) : 'unknown',
+    });
+    return false;
+  }
+}
+
 function isExplicitJoinAttempt(text: string): boolean {
   const raw = String(text ?? '').trim();
   if (!raw) return false;
@@ -1150,6 +1269,15 @@ export async function processIncomingWhatsappMessage(params: {
     const r1 = await sendWhatsAppText(replyTarget, approvalMsg);
     const r2 = await sendWhatsAppText(replyTarget, welcomeMsg);
 
+    // Non-blocking progress notification to referrer (deduped + rate-limited, masked name only)
+    void notifyReferrerOnContactVerified({
+      campaignId: participant.campaignId,
+      referredParticipantId: participant.id,
+      referredFullName: participant.fullName,
+      targetReferrals: targetCount,
+      dashboardUrl,
+    });
+
     return {
       matched: true,
       kind: 'join',
@@ -1335,10 +1463,10 @@ export async function manualVerifyParticipantContact(params: {
     throw err;
   }
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const participant = await tx.referralParticipant.findUnique({
       where: { id: params.participantId },
-      include: { campaign: { select: { retentionDays: true } } },
+      include: { campaign: { select: { retentionDays: true, targetReferrals: true } } },
     });
     if (!participant) {
       const err = new Error('Participant not found.');
@@ -1447,6 +1575,28 @@ export async function manualVerifyParticipantContact(params: {
       summary: `Marked Contact Verified manually for ${participant.fullName}. Note: ${cleanNote}`,
     });
 
-    return { ok: true, participantId: participant.id, contactVerifiedAt: now.toISOString() };
+    return {
+      ok: true,
+      participantId: participant.id,
+      contactVerifiedAt: now.toISOString(),
+      campaignId: participant.campaignId,
+      fullName: participant.fullName,
+      targetReferrals: participant.campaign.targetReferrals || 20,
+    };
   });
+
+  const dashboardUrl = `${getPublicAppUrl()}/referral/dashboard`;
+  void notifyReferrerOnContactVerified({
+    campaignId: result.campaignId,
+    referredParticipantId: result.participantId,
+    referredFullName: result.fullName,
+    targetReferrals: result.targetReferrals,
+    dashboardUrl,
+  });
+
+  return {
+    ok: result.ok,
+    participantId: result.participantId,
+    contactVerifiedAt: result.contactVerifiedAt,
+  };
 }
