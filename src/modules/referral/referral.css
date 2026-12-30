@@ -213,16 +213,51 @@
   }
 }
 
-/* Sticky Glass Header */
+/* Fixed Auto-Hiding Opaque-Glass Header (no content bleed, no overlap) */
 .rf-topbar {
-  position: sticky;
+  position: fixed;
   top: 0;
-  z-index: 30;
-  background-color: var(--surface-elevated);
-  backdrop-filter: var(--surface-elevated-filter);
-  -webkit-backdrop-filter: var(--surface-elevated-filter);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background-color: color-mix(in srgb, var(--surface) 95%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   border-bottom: var(--hairline) solid var(--line);
   padding-top: env(safe-area-inset-top);
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+  will-change: transform, opacity;
+  transition:
+    transform 200ms ease-out,
+    opacity 200ms ease-out,
+    box-shadow 200ms ease-out;
+}
+
+.rf-topbar--scrolled {
+  box-shadow: var(--elev-1);
+}
+
+.rf-topbar--hidden {
+  transform: translateY(-110%);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 220ms ease-out,
+    opacity 220ms ease-out,
+    box-shadow 200ms ease-out;
+}
+
+/* Spacer mirrors live header height via --rf-header-h so top content never sits underneath */
+.rf-header-spacer {
+  height: var(--rf-header-h, 120px);
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+
+#rf-register-card {
+  scroll-margin-top: calc(var(--rf-header-h, 120px) + var(--space-16));
 }
 
 .rf-topbar-row {
@@ -1376,8 +1411,17 @@
   .rf-chip,
   .rf-code-tap-zone,
   .rf-url-row,
-  .rf-ref-row {
+  .rf-ref-row,
+  .rf-topbar,
+  .rf-topbar--hidden {
     transition: none;
+  }
+
+  .rf-topbar--hidden {
+    transform: none;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .rf-ambient-orb-a,

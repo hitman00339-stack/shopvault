@@ -23,6 +23,7 @@ function ReferralShellInner({ children }: { children: ReactNode }) {
       </div>
 
       <ReferralHeader />
+      <div className="rf-header-spacer" aria-hidden="true" />
 
       <motion.main
         key={location.pathname}
