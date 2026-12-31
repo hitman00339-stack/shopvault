@@ -4,6 +4,7 @@ import { getPublicAppUrl } from '../../utils/appUrl';
 import { normalizeAmazonAsin } from '../../utils/amazonLinkResolver';
 import {
   buildTextInvoiceSummary,
+  fetchProductThumbnailForPdf,
   generateInvoicePdfBuffer,
   maskBuyerName,
   maskPhoneForPrivacy,
@@ -45,13 +46,6 @@ function isOrderConfirmEnabled(): boolean {
     .trim()
     .toLowerCase();
   return raw !== 'false' && raw !== '0';
-}
-
-function isInvoiceAutoSendEnabled(): boolean {
-  const raw = String(process.env.WHATSAPP_INVOICE_AUTO_SEND ?? 'false')
-    .trim()
-    .toLowerCase();
-  return raw === 'true' || raw === '1';
 }
 
 function isSellerNotifyAllOrdersEnabled(): boolean {
@@ -1388,10 +1382,94 @@ export async function notifySellerForSpecialDealOrder(params: {
   return { sellerNotified, adminsNotified, ...(reason ? { reason } : {}) };
 }
 
+function resolveInvoiceThumbnailInput(params: {
+  productId?: string | null;
+  productImageUrl?: string | null;
+  productUpdatedAt?: Date | string | null;
+  reqBaseUrl?: string | null;
+}): string | null {
+  const raw = String(params.productImageUrl ?? '').trim();
+  // Allow inline base64 JPEG/PNG directly for PDF embedding without network hops
+  if (/^data:image\/(?:jpeg|jpg|png);base64,/i.test(raw)) {
+    return raw;
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    return raw;
+  }
+  const cleanBase = params.reqBaseUrl ? params.reqBaseUrl.replace(/\/+$/, '') : '';
+  if (raw.startsWith('/')) {
+    if (cleanBase) return `${cleanBase}${raw}`;
+    const abs = resolveAbsoluteAssetUrl(raw);
+    if (/^https?:\/\//i.test(abs)) return abs;
+    return `${getPublicAppUrl()}${raw}`;
+  }
+  if (params.productId) {
+    const resolved = resolveProductImageUrl(
+      params.productId,
+      raw,
+      params.productUpdatedAt,
+    );
+    if (resolved && resolved.startsWith('/')) {
+      if (cleanBase) return `${cleanBase}${resolved}`;
+      const abs = resolveAbsoluteAssetUrl(resolved);
+      if (/^https?:\/\//i.test(abs)) return abs;
+    }
+  }
+  return null;
+}
+
+function resolveOrdersTrackUrl(orderedByRole?: string | null): string {
+  const base = getPublicAppUrl();
+  return String(orderedByRole ?? '').trim().toLowerCase() === 'mediator'
+    ? `${base}/mediator/orders`
+    : `${base}/user/orders`;
+}
+
+function requiresReviewOrRatingReminder(dealType?: string | null): boolean {
+  if (!dealType) return false;
+  return /review|rating|both/i.test(String(dealType));
+}
+
+function buildOrderThankYouMessage(params: {
+  buyerName?: string | null;
+  orderNumber: string;
+  productName: string;
+  orderedByRole?: string | null;
+  dealType?: string | null;
+  invoiceStatus: 'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED';
+}): string {
+  const displayName = sanitizeWaText(params.buyerName, 40) || 'there';
+  const safeProduct = sanitizeWaText(params.productName, 70) || 'ShopVault Product';
+  const trackUrl = resolveOrdersTrackUrl(params.orderedByRole);
+  const invoiceLine =
+    params.invoiceStatus === 'SENT_PDF'
+      ? '🧾 Invoice PDF is attached above.'
+      : params.invoiceStatus === 'SENT_TEXT_FALLBACK'
+        ? '🧾 Invoice summary is attached above.'
+        : `🧾 Reply *INVOICE ${params.orderNumber}* anytime for your invoice copy.`;
+  const reviewNote = requiresReviewOrRatingReminder(params.dealType)
+    ? "We'll remind you when it's time to submit your review/rating."
+    : '';
+
+  return [
+    '🎉 Thank you for your order!',
+    '',
+    `Hi *${displayName}*,`,
+    `Your Order *#${params.orderNumber}* (${safeProduct}) is confirmed.`,
+    '',
+    invoiceLine,
+    ...(reviewNote ? [reviewNote] : []),
+    '',
+    '📊 *Track Orders:*',
+    trackUrl,
+  ].join('\n');
+}
+
 /**
- * Records a pending WhatsApp order confirmation and sends the buyer a request
- * asking to reply *OK* or *ACCEPTED*. Strictly skips EMPTY_BOX / EXCHANGE / return /
- * refund / cancelled / issue orders.
+ * Records an auto-confirmed WhatsApp order record and immediately sends the
+ * buyer's Invoice PDF (with thumbnail, watermark, signature) followed by a
+ * clean Thank You message — no "Reply OK/ACCEPTED" barrier required.
+ * Strictly skips EMPTY_BOX / EXCHANGE / return / refund / cancelled / issue orders.
  */
 export async function createAndSendOrderConfirmation(params: {
   orderKind: 'ORDER' | 'DIRECT_ORDER';
@@ -1399,9 +1477,15 @@ export async function createAndSendOrderConfirmation(params: {
   orderNumber: string;
   buyerPhone: string;
   buyerName?: string | null;
+  orderedByRole?: string | null;
+  mediatorName?: string | null;
+  productId?: string | null;
   productName: string;
   productCode?: string | null;
   amazonAsin?: string | null;
+  productImageUrl?: string | null;
+  productUpdatedAt?: Date | string | null;
+  reqBaseUrl?: string | null;
   dealCategory?: string | null;
   dealType?: string | null;
   dealModel?: string | null;
@@ -1429,6 +1513,7 @@ export async function createAndSendOrderConfirmation(params: {
     return { created: false, sent: false, skippedReason: 'invalid-phone' };
   }
 
+  const now = new Date();
   const record = await prisma.whatsappOrderConfirmation.upsert({
     where: {
       orderKind_orderRecordId: {
@@ -1448,59 +1533,62 @@ export async function createAndSendOrderConfirmation(params: {
       unitPrice: Number.isFinite(params.unitPrice) ? params.unitPrice : 0,
       quantity: Math.max(1, Math.floor(params.quantity || 1)),
       totalAmount: Number.isFinite(params.totalAmount) ? params.totalAmount : 0,
-      status: 'PENDING',
-      requestSentAt: new Date(),
+      status: 'CONFIRMED',
+      requestSentAt: now,
+      confirmedAt: now,
     },
     update: {},
   });
 
-  const autoSend = isInvoiceAutoSendEnabled();
-  const displayName = sanitizeWaText(params.buyerName, 40) || 'there';
-  const uniqueRef = params.productCode?.trim() || params.amazonAsin?.trim() || 'N/A';
-  const fees = Number.isFinite(params.fees) ? Math.max(0, Number(params.fees)) : 0;
-
-  if (autoSend) {
-    const invStatus = await sendOrderInvoiceAsync(
-      {
-        ...record,
-        fees,
-      },
-      params.buyerPhone,
-    );
-    return {
-      created: Boolean(record?.id),
-      sent: invStatus !== 'FAILED',
-      ...(invStatus === 'FAILED' ? { skippedReason: 'invoice-send-failed' } : {}),
-    };
+  if (record.invoiceSentAt) {
+    return { created: false, sent: true, skippedReason: 'already-sent' };
   }
 
-  const msg = [
-    '✅ *Confirm Your ShopVault Order*',
-    '',
-    `Hi *${displayName}*,`,
-    'Please confirm your order details below:',
-    '',
-    `• *Order No:* ${params.orderNumber}`,
-    `• *Product:* ${sanitizeWaText(params.productName, 60)}`,
-    `• *Unique No:* ${uniqueRef}`,
-    `• *Qty:* ${Math.max(1, Math.floor(params.quantity || 1))}`,
-    ...(fees > 0 ? [`• *Deal / Platform Fee:* ₹${fees.toFixed(2)}`] : []),
-    `• *Total:* ₹${Number(params.totalAmount || 0).toFixed(2)}`,
-    '',
-    'Reply *OK* or *ACCEPTED* to confirm and receive your invoice PDF.',
-  ].join('\n');
+  const fees = Number.isFinite(params.fees) ? Math.max(0, Number(params.fees)) : 0;
+  const thumbSource = resolveInvoiceThumbnailInput({
+    productId: params.productId,
+    productImageUrl: params.productImageUrl,
+    productUpdatedAt: params.productUpdatedAt,
+    reqBaseUrl: params.reqBaseUrl,
+  });
 
-  const sendRes = await sendWhatsAppText(params.buyerPhone, msg);
-  if (sendRes.timelocked) {
-    console.warn('[whatsapp-order-confirmation] timelocked; kept pending for retry');
+  const invRes = await sendOrderInvoiceAsync(
+    {
+      ...record,
+      fees,
+      mediatorName: params.mediatorName ?? null,
+      productImageUrl: thumbSource,
+    },
+    params.buyerPhone,
+  );
+
+  if (invRes.timelocked) {
+    console.warn('[whatsapp-order-confirmation] timelocked; invoice deferred');
     await notifyAdminsForWhatsappAlert({
-      title: `Order Confirmation Timelocked (#${params.orderNumber})`,
-      message: `Buyer confirmation WhatsApp for Order #${params.orderNumber} hit OpenWA timelock. Kept PENDING for retry (not a missing seller issue).`,
+      title: `Order Invoice Timelocked (#${params.orderNumber})`,
+      message: `Buyer invoice WhatsApp for Order #${params.orderNumber} hit OpenWA timelock. Order is recorded CONFIRMED; buyer can request INVOICE ${params.orderNumber} later.`,
       type: 'WHATSAPP_SUPPORT_ESCALATION',
     });
     return { created: Boolean(record?.id), sent: false, skippedReason: 'timelocked' };
   }
-  return { created: Boolean(record?.id), sent: sendRes.ok };
+
+  const thankYouMsg = buildOrderThankYouMessage({
+    buyerName: params.buyerName,
+    orderNumber: params.orderNumber,
+    productName: params.productName,
+    orderedByRole: params.orderedByRole,
+    dealType: params.dealType,
+    invoiceStatus: invRes.status,
+  });
+  const thankRes = await sendWhatsAppText(params.buyerPhone, thankYouMsg);
+
+  return {
+    created: Boolean(record?.id),
+    sent: invRes.status !== 'FAILED' || thankRes.ok,
+    ...(invRes.status === 'FAILED' && !thankRes.ok
+      ? { skippedReason: 'invoice-send-failed' }
+      : {}),
+  };
 }
 
 export function parseOrderConfirmationDecision(text: string): 'CONFIRM' | 'DECLINE' | null {
@@ -1518,20 +1606,29 @@ export function parseOrderConfirmationDecision(text: string): 'CONFIRM' | 'DECLI
   return null;
 }
 
-async function sendOrderInvoiceAsync(record: {
-  id: string;
-  orderKind: string;
-  orderNumber: string;
-  buyerPhone: string;
-  buyerName: string | null;
-  productName: string;
-  productCode: string | null;
-  amazonAsin: string | null;
-  unitPrice: number;
-  quantity: number;
-  totalAmount: number;
-  fees?: number;
-}, replyTo: string): Promise<'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED'> {
+async function sendOrderInvoiceAsync(
+  record: {
+    id: string;
+    orderKind: string;
+    orderNumber: string;
+    buyerPhone: string;
+    buyerName: string | null;
+    mediatorName?: string | null;
+    productName: string;
+    productCode: string | null;
+    amazonAsin: string | null;
+    productImageUrl?: string | null;
+    unitPrice: number;
+    quantity: number;
+    totalAmount: number;
+    fees?: number;
+  },
+  replyTo: string,
+): Promise<{
+  status: 'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED';
+  invoiceUrl: string | null;
+  timelocked?: boolean;
+}> {
   const fees = Number.isFinite(record.fees) ? Math.max(0, Number(record.fees)) : 0;
   const invoiceInput: InvoicePdfInput = {
     invoiceNumber: `INV-${record.orderNumber.slice(-10).replace(/[^A-Z0-9-]/gi, '').toUpperCase() || record.id.slice(-6).toUpperCase()}`,
@@ -1539,10 +1636,13 @@ async function sendOrderInvoiceAsync(record: {
     orderNumber: record.orderNumber,
     orderKind: record.orderKind === 'DIRECT_ORDER' ? 'DIRECT_ORDER' : 'ORDER',
     buyerName: record.buyerName,
+    buyerNameMasked: maskBuyerName(record.buyerName),
     buyerPhone: record.buyerPhone,
+    mediatorName: record.mediatorName ?? null,
     productName: record.productName,
     productCode: record.productCode,
     amazonAsin: record.amazonAsin,
+    productImageUrl: record.productImageUrl ?? null,
     quantity: record.quantity,
     unitPrice: record.unitPrice,
     totalAmount: record.totalAmount,
@@ -1552,8 +1652,10 @@ async function sendOrderInvoiceAsync(record: {
 
   let status: 'SENT_PDF' | 'SENT_TEXT_FALLBACK' | 'FAILED' = 'FAILED';
   let invoiceUrl: string | null = null;
+  let timelocked = false;
   try {
-    const pdfBuf = generateInvoicePdfBuffer(invoiceInput);
+    const productImage = await fetchProductThumbnailForPdf(record.productImageUrl, 5000);
+    const pdfBuf = generateInvoicePdfBuffer({ ...invoiceInput, productImage });
     const filename = `ShopVault-Invoice-${record.orderNumber.replace(/[^A-Za-z0-9_-]/g, '')}.pdf`;
 
     // Persist invoice PDF to Supabase Storage bucket shopvault-invoices (non-fatal fallback)
@@ -1580,8 +1682,12 @@ async function sendOrderInvoiceAsync(record: {
     });
     if (docRes.ok) {
       status = 'SENT_PDF';
+    } else if (docRes.timelocked) {
+      timelocked = true;
+      status = 'FAILED';
     } else {
       const txtRes = await sendWhatsAppText(replyTo, buildTextInvoiceSummary(invoiceInput));
+      if (txtRes.timelocked) timelocked = true;
       status = txtRes.ok ? 'SENT_TEXT_FALLBACK' : 'FAILED';
     }
   } catch (err) {
@@ -1590,6 +1696,7 @@ async function sendOrderInvoiceAsync(record: {
       reason: err instanceof Error ? err.message.slice(0, 80) : 'unknown',
     });
     const txtRes = await sendWhatsAppText(replyTo, buildTextInvoiceSummary(invoiceInput));
+    if (txtRes.timelocked) timelocked = true;
     status = txtRes.ok ? 'SENT_TEXT_FALLBACK' : 'FAILED';
   }
 
@@ -1597,14 +1704,14 @@ async function sendOrderInvoiceAsync(record: {
     .update({
       where: { id: record.id },
       data: {
-        invoiceSentAt: new Date(),
+        ...(timelocked ? {} : { invoiceSentAt: new Date() }),
         invoiceStatus: status,
         ...(invoiceUrl ? { invoiceUrl } : {}),
       },
     })
     .catch(() => {});
 
-  return status;
+  return { status, invoiceUrl, ...(timelocked ? { timelocked: true } : {}) };
 }
 
 /**
@@ -1622,7 +1729,7 @@ export async function resendInvoiceByOrderNumberForWhatsapp(params: {
   const direct = await prisma.directOrder.findUnique({
     where: { orderNumber: cleanOrderNo.toUpperCase() },
     include: {
-      product: { select: { name: true, productCode: true, amazonAsin: true } },
+      product: { select: { id: true, name: true, imageUrl: true, updatedAt: true, productCode: true, amazonAsin: true } },
       user: { select: { phone: true } },
     },
   });
@@ -1656,14 +1763,19 @@ export async function resendInvoiceByOrderNumberForWhatsapp(params: {
       },
       update: {},
     });
-    const st = await sendOrderInvoiceAsync(conf, params.replyTo);
-    return { found: true, authorized: true, repliesSent: st === 'FAILED' ? 0 : 1, reason: `invoice-${st.toLowerCase()}` };
+    const thumbSource = resolveInvoiceThumbnailInput({
+      productId: direct.product?.id ?? direct.productId,
+      productImageUrl: direct.product?.imageUrl,
+      productUpdatedAt: direct.product?.updatedAt,
+    });
+    const invRes = await sendOrderInvoiceAsync({ ...conf, productImageUrl: thumbSource }, params.replyTo);
+    return { found: true, authorized: true, repliesSent: invRes.status === 'FAILED' ? 0 : 1, reason: `invoice-${invRes.status.toLowerCase()}` };
   }
 
   const order = await prisma.order.findFirst({
     where: { orderId: { equals: cleanOrderNo, mode: 'insensitive' } },
     include: {
-      product: { select: { name: true, productCode: true, amazonAsin: true, dealFee: true } },
+      product: { select: { id: true, name: true, imageUrl: true, updatedAt: true, productCode: true, amazonAsin: true, dealFee: true } },
       user: { select: { phone: true } },
     },
     orderBy: { createdAt: 'desc' },
@@ -1708,8 +1820,21 @@ export async function resendInvoiceByOrderNumberForWhatsapp(params: {
     },
     update: {},
   });
-  const st = await sendOrderInvoiceAsync({ ...conf, fees: order.dealFee || order.product?.dealFee || 0 }, params.replyTo);
-  return { found: true, authorized: true, repliesSent: st === 'FAILED' ? 0 : 1, reason: `invoice-${st.toLowerCase()}` };
+  const thumbSource = resolveInvoiceThumbnailInput({
+    productId: order.product?.id ?? order.productId,
+    productImageUrl: order.product?.imageUrl,
+    productUpdatedAt: order.product?.updatedAt,
+  });
+  const invRes = await sendOrderInvoiceAsync(
+    {
+      ...conf,
+      fees: order.dealFee || order.product?.dealFee || 0,
+      mediatorName: order.mediatorName || null,
+      productImageUrl: thumbSource,
+    },
+    params.replyTo,
+  );
+  return { found: true, authorized: true, repliesSent: invRes.status === 'FAILED' ? 0 : 1, reason: `invoice-${invRes.status.toLowerCase()}` };
 }
 
 /**
@@ -1723,7 +1848,7 @@ export async function resendInvoiceForAdminOrderId(orderRecordId: string): Promi
 }> {
   const order = await prisma.order.findUnique({
     where: { id: orderRecordId },
-    include: { product: { select: { name: true, productCode: true, amazonAsin: true, dealFee: true } } },
+    include: { product: { select: { id: true, name: true, imageUrl: true, updatedAt: true, productCode: true, amazonAsin: true, dealFee: true } } },
   });
   if (order) {
     const orderNo = order.orderId || order.id.slice(-6);
@@ -1745,13 +1870,26 @@ export async function resendInvoiceForAdminOrderId(orderRecordId: string): Promi
       },
       update: {},
     });
-    const st = await sendOrderInvoiceAsync({ ...conf, fees: order.dealFee || order.product?.dealFee || 0 }, conf.buyerPhone);
-    return { ok: st !== 'FAILED', statusCode: st === 'FAILED' ? 502 : 200, invoiceStatus: st };
+    const thumbSource = resolveInvoiceThumbnailInput({
+      productId: order.product?.id ?? order.productId,
+      productImageUrl: order.product?.imageUrl,
+      productUpdatedAt: order.product?.updatedAt,
+    });
+    const invRes = await sendOrderInvoiceAsync(
+      {
+        ...conf,
+        fees: order.dealFee || order.product?.dealFee || 0,
+        mediatorName: order.mediatorName || null,
+        productImageUrl: thumbSource,
+      },
+      conf.buyerPhone,
+    );
+    return { ok: invRes.status !== 'FAILED', statusCode: invRes.status === 'FAILED' ? 502 : 200, invoiceStatus: invRes.status };
   }
 
   const direct = await prisma.directOrder.findUnique({
     where: { id: orderRecordId },
-    include: { product: { select: { name: true, productCode: true, amazonAsin: true } } },
+    include: { product: { select: { id: true, name: true, imageUrl: true, updatedAt: true, productCode: true, amazonAsin: true } } },
   });
   if (direct) {
     const conf = await prisma.whatsappOrderConfirmation.upsert({
@@ -1772,16 +1910,28 @@ export async function resendInvoiceForAdminOrderId(orderRecordId: string): Promi
       },
       update: {},
     });
-    const st = await sendOrderInvoiceAsync(conf, conf.buyerPhone);
-    return { ok: st !== 'FAILED', statusCode: st === 'FAILED' ? 502 : 200, invoiceStatus: st };
+    const thumbSource = resolveInvoiceThumbnailInput({
+      productId: direct.product?.id ?? direct.productId,
+      productImageUrl: direct.product?.imageUrl,
+      productUpdatedAt: direct.product?.updatedAt,
+    });
+    const invRes = await sendOrderInvoiceAsync(
+      { ...conf, productImageUrl: thumbSource },
+      conf.buyerPhone,
+    );
+    return { ok: invRes.status !== 'FAILED', statusCode: invRes.status === 'FAILED' ? 502 : 200, invoiceStatus: invRes.status };
   }
 
   return { ok: false, statusCode: 404, error: 'Order not found.' };
 }
 
 /**
- * Checks if sender has a PENDING order confirmation. If not, returns null so casual
- * "ok"/"yes" messages continue down the normal pipeline.
+ * Handles buyer replies (`OK` / `ACCEPTED` / `CONFIRM` / `YES` / `CANCEL` / `DECLINE` / `NO`).
+ * - Legacy PENDING row: confirms immediately and sends Invoice PDF + single Thank You.
+ * - Recent auto-confirmed row (<= 7 days):
+ *   * CONFIRM -> polite idempotent "already confirmed" reply with ZERO duplicate invoice.
+ *   * DECLINE -> marks DECLINED, alerts admins, sends support link.
+ * - No matching order: returns `{ handled: false }` so normal chat/AI continues.
  */
 export async function handleOrderConfirmationReply(params: {
   senderPhone: string;
@@ -1791,6 +1941,65 @@ export async function handleOrderConfirmationReply(params: {
   const last10 = getLast10Digits(params.senderPhone);
   if (last10.length !== 10) return { handled: false, repliesSent: 0 };
 
+  const resolveOrderMeta = async (row: {
+    orderKind: string;
+    orderRecordId: string;
+  }): Promise<{
+    orderedByRole: string | null;
+    mediatorName: string | null;
+    dealType: string | null;
+    fees: number;
+    productImageUrl: string | null;
+  }> => {
+    if (row.orderKind === 'DIRECT_ORDER') {
+      const d = await prisma.directOrder.findUnique({
+        where: { id: row.orderRecordId },
+        select: {
+          orderedByRole: true,
+          productId: true,
+          product: { select: { id: true, imageUrl: true, updatedAt: true } },
+        },
+      });
+      return {
+        orderedByRole: d?.orderedByRole ?? null,
+        mediatorName: null,
+        dealType: null,
+        fees: 0,
+        productImageUrl: d
+          ? resolveInvoiceThumbnailInput({
+              productId: d.product?.id ?? d.productId,
+              productImageUrl: d.product?.imageUrl,
+              productUpdatedAt: d.product?.updatedAt,
+            })
+          : null,
+      };
+    }
+    const o = await prisma.order.findUnique({
+      where: { id: row.orderRecordId },
+      select: {
+        createdByRole: true,
+        mediatorName: true,
+        dealType: true,
+        dealFee: true,
+        productId: true,
+        product: { select: { id: true, imageUrl: true, updatedAt: true, dealFee: true } },
+      },
+    });
+    return {
+      orderedByRole: o?.createdByRole ?? null,
+      mediatorName: o?.mediatorName ?? null,
+      dealType: o?.dealType ?? null,
+      fees: o?.dealFee || o?.product?.dealFee || 0,
+      productImageUrl: o
+        ? resolveInvoiceThumbnailInput({
+            productId: o.product?.id ?? o.productId,
+            productImageUrl: o.product?.imageUrl,
+            productUpdatedAt: o.product?.updatedAt,
+          })
+        : null,
+    };
+  };
+
   const pending = await prisma.whatsappOrderConfirmation.findFirst({
     where: {
       status: 'PENDING',
@@ -1799,50 +2008,105 @@ export async function handleOrderConfirmationReply(params: {
     orderBy: { requestSentAt: 'desc' },
   });
 
-  if (!pending) return { handled: false, repliesSent: 0 };
+  if (pending) {
+    const meta = await resolveOrderMeta(pending);
+    if (params.decision === 'CONFIRM') {
+      await prisma.whatsappOrderConfirmation.update({
+        where: { id: pending.id },
+        data: {
+          status: 'CONFIRMED',
+          confirmedAt: new Date(),
+        },
+      });
+      const invStatus = pending.invoiceSentAt
+        ? ('SENT_PDF' as const)
+        : (
+            await sendOrderInvoiceAsync(
+              {
+                ...pending,
+                fees: meta.fees,
+                mediatorName: meta.mediatorName,
+                productImageUrl: meta.productImageUrl,
+              },
+              params.replyTo,
+            )
+          ).status;
+      const thankYou = buildOrderThankYouMessage({
+        buyerName: pending.buyerName,
+        orderNumber: pending.orderNumber,
+        productName: pending.productName,
+        orderedByRole: meta.orderedByRole,
+        dealType: meta.dealType,
+        invoiceStatus: invStatus,
+      });
+      const r = await sendWhatsAppText(params.replyTo, thankYou);
+      return { handled: true, status: 'CONFIRMED', repliesSent: r.ok ? 1 : 0 };
+    }
 
-  if (params.decision === 'CONFIRM') {
     await prisma.whatsappOrderConfirmation.update({
       where: { id: pending.id },
-      data: {
-        status: 'CONFIRMED',
-        confirmedAt: new Date(),
-      },
+      data: { status: 'DECLINED' },
     });
-    const confirmMsg = [
-      '🎉 *Order Confirmed!*',
+    await notifyAdminsForWhatsappAlert({
+      title: `Order Confirmation Declined (#${pending.orderNumber})`,
+      message: `Buyer ${maskPhoneForPrivacy(pending.buyerPhone)} replied cancel/decline on WhatsApp for Order #${pending.orderNumber}.`,
+      type: 'WHATSAPP_SUPPORT_ESCALATION',
+    });
+    const declineMsg = [
+      'ℹ️ *Confirmation Not Completed*',
       '',
-      `Thank you! Order *#${pending.orderNumber}* is now confirmed.`,
-      'Sending your invoice PDF shortly...',
+      `We noted your response for Order *#${pending.orderNumber}*.`,
+      'An agent will respond to you soon to help with any changes or cancellation.',
       '',
-      '📊 *Track Orders:*',
-      `${getPublicAppUrl()}/user/orders`,
+      '💬 *Support:*',
+      `${getPublicAppUrl()}/user/support`,
     ].join('\n');
-    const r = await sendWhatsAppText(params.replyTo, confirmMsg);
+    const r = await sendWhatsAppText(params.replyTo, declineMsg);
+    return { handled: true, status: 'DECLINED', repliesSent: r.ok ? 1 : 0 };
+  }
 
-    // Send invoice PDF asynchronously so webhook responds quickly
-    void sendOrderInvoiceAsync(pending, params.replyTo).catch((err) => {
-      console.warn('[whatsapp-invoice-async-failed]', {
-        reason: err instanceof Error ? err.message.slice(0, 80) : 'unknown',
-      });
-    });
+  // Handle replies for recently auto-confirmed orders (within 7 days)
+  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const recentConfirmed = await prisma.whatsappOrderConfirmation.findFirst({
+    where: {
+      status: 'CONFIRMED',
+      buyerPhone: { endsWith: last10 },
+      requestSentAt: { gte: sevenDaysAgo },
+    },
+    orderBy: { requestSentAt: 'desc' },
+  });
 
-    return { handled: true, status: 'CONFIRMED', repliesSent: r.ok ? 1 : 0 };
+  if (!recentConfirmed) return { handled: false, repliesSent: 0 };
+
+  if (params.decision === 'CONFIRM') {
+    const meta = await resolveOrderMeta(recentConfirmed);
+    const trackUrl = resolveOrdersTrackUrl(meta.orderedByRole);
+    const alreadyMsg = [
+      `Your order is already confirmed ✅ Invoice sent above.`,
+      '',
+      `• *Order No:* #${recentConfirmed.orderNumber}`,
+      `Reply *INVOICE ${recentConfirmed.orderNumber}* if you need it sent again.`,
+      '',
+      '📊 *Track:*',
+      trackUrl,
+    ].join('\n');
+    const r = await sendWhatsAppText(params.replyTo, alreadyMsg);
+    return { handled: true, status: 'ALREADY_CONFIRMED', repliesSent: r.ok ? 1 : 0 };
   }
 
   await prisma.whatsappOrderConfirmation.update({
-    where: { id: pending.id },
+    where: { id: recentConfirmed.id },
     data: { status: 'DECLINED' },
   });
   await notifyAdminsForWhatsappAlert({
-    title: `Order Confirmation Declined (#${pending.orderNumber})`,
-    message: `Buyer ${maskPhoneForPrivacy(pending.buyerPhone)} replied cancel/decline on WhatsApp for Order #${pending.orderNumber}.`,
+    title: `Order Confirmation Declined (#${recentConfirmed.orderNumber})`,
+    message: `Buyer ${maskPhoneForPrivacy(recentConfirmed.buyerPhone)} replied cancel/decline on WhatsApp for Order #${recentConfirmed.orderNumber}.`,
     type: 'WHATSAPP_SUPPORT_ESCALATION',
   });
   const declineMsg = [
-    'ℹ️ *Confirmation Not Completed*',
+    'ℹ️ *Cancellation / Change Request Noted*',
     '',
-    `We noted your response for Order *#${pending.orderNumber}*.`,
+    `We noted your response for Order *#${recentConfirmed.orderNumber}*.`,
     'An agent will respond to you soon to help with any changes or cancellation.',
     '',
     '💬 *Support:*',
@@ -1852,6 +2116,10 @@ export async function handleOrderConfirmationReply(params: {
   return { handled: true, status: 'DECLINED', repliesSent: r.ok ? 1 : 0 };
 }
 
+/**
+ * Skips already-confirmed and already-invoiced orders completely.
+ * Safely handles only legacy PENDING rows that have no invoice sent yet.
+ */
 export async function processPendingOrderConfirmationReminders(): Promise<{
   remindedCount: number;
   confirmationIds: string[];
@@ -1863,6 +2131,7 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
   const dueRows = await prisma.whatsappOrderConfirmation.findMany({
     where: {
       status: 'PENDING',
+      invoiceSentAt: null,
       reminderSentAt: null,
       requestSentAt: { lte: reminderCutoff },
     },
@@ -1872,13 +2141,15 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
 
   const remindedIds: string[] = [];
   for (const row of dueRows) {
+    if (row.invoiceSentAt) continue;
     const msg = [
-      '⏰ *Reminder: Confirm Your ShopVault Order*',
+      'ℹ️ *ShopVault Order Update*',
       '',
       `Hi *${sanitizeWaText(row.buyerName, 40) || 'there'}*,`,
-      `We are awaiting your confirmation for Order *#${row.orderNumber}* (${sanitizeWaText(row.productName, 50)}).`,
+      `Your Order *#${row.orderNumber}* (${sanitizeWaText(row.productName, 50)}) is recorded.`,
       '',
-      'Please reply *OK* or *ACCEPTED* to confirm and receive your invoice PDF.',
+      `Reply *INVOICE ${row.orderNumber}* anytime for your invoice copy, or visit your Orders page:`,
+      `${getPublicAppUrl()}/user/orders`,
     ].join('\n');
 
     const wasCooling = isRecipientTimelocked(row.buyerPhone);
@@ -1891,7 +2162,7 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
       remindedIds.push(row.id);
     } else if (res.timelocked && !wasCooling) {
       // Stop hammering OpenWA for the rest of this tick on a fresh timelock;
-      // keep reminderSentAt null so pending rows retry after cooldown.
+      // keep reminderSentAt null so legacy rows retry after cooldown.
       break;
     }
   }
