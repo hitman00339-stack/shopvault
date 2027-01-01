@@ -755,10 +755,14 @@ export interface BrandLedgerSummary {
   totalOrders: number;
   completedOrders: number;
   pendingOrders: number;
+  totalOrderAmount: number;
+  completedOrderAmount: number;
+  pendingOrderAmount: number;
   totalOrderVolume: number;
   completedVolume: number;
   totalEarned: number;
   amountReceivedFromSeller: number;
+  pendingToBePaidToUs: number;
   pendingAmount: number;
   adminProfitTotal: number;
 }
@@ -793,6 +797,8 @@ export interface BrandLedgerOrder {
   amazonAsin: string | null;
   quantity: number;
   amount: number;
+  orderAmount: number;
+  isCompleted: boolean;
   sellerReceivable: number;
   adminProfit: number;
   dealFee: number;
@@ -848,6 +854,69 @@ export interface BrandLedgerResponse {
   totalsByMonth: BrandLedgerMonthTotal[];
 }
 
+export interface SharedBrandLedgerSnapshot {
+  generatedAt: string;
+  filterLabel?: string;
+  brand: { id: string; name: string };
+  summary: {
+    totalProducts: number;
+    totalOrders: number;
+    completedOrders: number;
+    pendingOrders: number;
+    totalOrderAmount: number;
+    completedOrderAmount: number;
+    pendingOrderAmount: number;
+    amountReceivedFromSeller: number;
+    pendingToBePaidToUs: number;
+  };
+  products: Array<{
+    id: string;
+    name: string;
+    imageUrl: string;
+    offerPrice: number;
+    actualPrice: number;
+    dealType: string;
+    category: string;
+    productCode: string | null;
+    totalOrders: number;
+    completedOrders: number;
+  }>;
+  orders: Array<{
+    id: string;
+    type: 'NORMAL' | 'DIRECT';
+    orderNumber: string;
+    orderDate: string;
+    createdAt: string;
+    productId: string;
+    productName: string;
+    productImageUrl: string;
+    productCode: string | null;
+    quantity: number;
+    orderAmount: number;
+    statusLabel: string;
+    statusGroup: 'COMPLETED' | 'PENDING' | 'REJECTED';
+    isCompleted: boolean;
+    reviewerName: string;
+    mediatorName: string;
+    submittedDealType: string | null;
+    reviewLink: string | null;
+    reviewScreenshotUrl: string | null;
+    orderScreenshotUrl: string | null;
+    sellerPaymentStatus: string;
+    amountReceived: boolean;
+  }>;
+  totalsByMonth?: BrandLedgerMonthTotal[];
+}
+
+export interface PublicBrandLedgerResponse {
+  shareId: string;
+  brandId: string;
+  title: string | null;
+  filters: Record<string, unknown> | null;
+  createdAt: string;
+  snapshot: SharedBrandLedgerSnapshot;
+}
+
 export async function fetchBrandLedger(
   id: string,
   params: {
@@ -875,11 +944,48 @@ export async function fetchBrandLedger(
 export async function recordBrandReceivedAmount(
   id: string,
   payload: { amount: number; mode?: 'ADD' | 'SET'; note?: string },
-): Promise<Brand & { brand: Brand; totalEarned: number; pendingAmount: number }> {
+): Promise<
+  Brand & {
+    brand: Brand;
+    totalOrderAmount: number;
+    totalEarned: number;
+    pendingToBePaidToUs: number;
+    pendingAmount: number;
+  }
+> {
   return apiClient(`/api/brands/${encodeURIComponent(id)}/received-amount`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function shareBrandLedger(
+  id: string,
+  payload: {
+    status?: BrandLedgerStatusFilter;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    title?: string;
+  },
+): Promise<{
+  shareId: string;
+  url: string;
+  fullUrl: string;
+  createdAt: string;
+}> {
+  return apiClient(`/api/brands/${encodeURIComponent(id)}/share-ledger`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchPublicBrandLedger(
+  shareId: string,
+): Promise<PublicBrandLedgerResponse> {
+  return apiClient<PublicBrandLedgerResponse>(
+    `/api/public/brand-ledger/${encodeURIComponent(shareId)}`,
+  );
 }
 
 export async function sendBrandLedgerWhatsapp(

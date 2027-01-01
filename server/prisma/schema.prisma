@@ -223,6 +223,18 @@ model SharedLedger {
   @@index([createdAt])
 }
 
+model SharedBrandLedger {
+  id        String   @id @default(uuid())
+  brandId   String
+  title     String?
+  filters   Json?
+  snapshot  Json
+  createdAt DateTime @default(now())
+
+  @@index([brandId, createdAt])
+  @@map("shared_brand_ledgers")
+}
+
 model SharedMediatorView {
   id         String   @id @default(uuid())
   mediatorId String

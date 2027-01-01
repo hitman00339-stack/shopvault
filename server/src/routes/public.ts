@@ -336,4 +336,50 @@ router.get(
   },
 );
 
+/**
+ * GET /api/public/brand-ledger/:shareId (Public, read-only immutable snapshot)
+ * Never re-queries live orders — serves the exact snapshot stored at share time.
+ */
+router.get(
+  '/brand-ledger/:shareId',
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const shareId = String(req.params.shareId ?? '').trim();
+      if (!shareId) {
+        res.status(400).json({ error: 'Invalid share ID.' });
+        return;
+      }
+
+      const shared = await prisma.sharedBrandLedger.findUnique({
+        where: { id: shareId },
+        select: {
+          id: true,
+          brandId: true,
+          title: true,
+          filters: true,
+          snapshot: true,
+          createdAt: true,
+        },
+      });
+
+      if (!shared) {
+        res.status(404).json({ error: 'Shared brand ledger not found.' });
+        return;
+      }
+
+      res.json({
+        shareId: shared.id,
+        brandId: shared.brandId,
+        title: shared.title,
+        filters: shared.filters,
+        createdAt: shared.createdAt.toISOString(),
+        snapshot: shared.snapshot,
+      });
+    } catch (err) {
+      console.error('Get public brand ledger error:', err);
+      res.status(500).json({ error: 'Failed to load shared brand ledger.' });
+    }
+  },
+);
+
 export default router;

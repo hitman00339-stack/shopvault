@@ -43,6 +43,11 @@ const SharedFixedCatalogPage = lazy(() =>
     default: m.SharedFixedCatalogPage,
   })),
 );
+const SharedBrandLedgerPage = lazy(() =>
+  import('./pages/public/SharedBrandLedgerPage').then((m) => ({
+    default: m.SharedBrandLedgerPage,
+  })),
+);
 const PublicFixedProductPage = lazy(() =>
   import('./pages/public/PublicFixedProductPage').then((m) => ({
     default: m.PublicFixedProductPage,
@@ -187,6 +192,14 @@ export function App() {
           <Route path="/signup" element={<SignupPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/shared/ledger/:id" element={<SharedLedgerPage />} />
+          <Route
+            path="/shared/brand-ledger/:shareId"
+            element={
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <SharedBrandLedgerPage />
+              </Suspense>
+            }
+          />
           <Route
             path="/shared/mediator/:shareId"
             element={<SharedMediatorPage />}

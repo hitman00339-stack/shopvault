@@ -6,6 +6,7 @@ import {
   requireRole,
   type AuthPayload,
 } from '../middleware/auth';
+import { getPublicAppUrl } from '../utils/appUrl';
 import { sendBrandLedgerWhatsapp } from '../services/referral/whatsappOrders';
 import { invalidateSellerWhatsappCache } from '../utils/sellerPhone';
 import { parsePaginationParams } from '../utils/pagination';
@@ -69,6 +70,8 @@ interface NormalizedLedgerOrder {
   amazonAsin: string | null;
   quantity: number;
   amount: number;
+  orderAmount: number;
+  isCompleted: boolean;
   sellerReceivable: number;
   adminProfit: number;
   dealFee: number;
@@ -219,112 +222,135 @@ async function buildBrandLedgerData(params: {
   const brand = await prisma.brand.findUnique({ where: { id: params.brandId } });
   if (!brand) return null;
 
-  const [products, normalOrders, directOrders] = await Promise.all([
-    prisma.product.findMany({
-      where: { brandId: brand.id },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        name: true,
-        imageUrl: true,
-        offerPrice: true,
-        actualPrice: true,
-        dealType: true,
-        dealCategory: true,
-        category: true,
-        catalogType: true,
-        productCode: true,
-        amazonAsin: true,
-        dealModel: true,
-        adminEarningType: true,
-        sellerCommission: true,
-        sellerDealAmount: true,
-        dealFee: true,
-        updatedAt: true,
-      },
-    }),
-    prisma.order.findMany({
-      where: { product: { brandId: brand.id } },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        orderId: true,
-        orderDate: true,
-        orderAmount: true,
-        dealType: true,
-        dealFee: true,
-        mediatorName: true,
-        mediatorCommission: true,
-        reviewerProfileName: true,
-        forUserName: true,
-        forUserPhone: true,
-        userEmail: true,
-        whatsappNumber: true,
-        createdByRole: true,
-        screenshotUrl: true,
-        status: true,
-        verificationStatus: true,
-        adminVerificationStatus: true,
-        reviewApprovalStatus: true,
-        reviewSubmittedAt: true,
-        submittedDealType: true,
-        reviewLink: true,
-        finalReviewScreenshotUrl: true,
-        payoutStatus: true,
-        userPayoutStatus: true,
-        mediatorPayoutStatus: true,
-        sellerPaymentStatus: true,
-        refundStatus: true,
-        amountReceived: true,
-        deadline: true,
-        submittedAt: true,
-        createdAt: true,
-        product: {
-          select: {
-            id: true,
-            name: true,
-            imageUrl: true,
-            productCode: true,
-            amazonAsin: true,
-            dealModel: true,
-            adminEarningType: true,
-            offerPrice: true,
-            sellerCommission: true,
-            sellerDealAmount: true,
-            dealFee: true,
-            updatedAt: true,
-          },
-        },
-      },
-    }),
-    prisma.directOrder.findMany({
-      where: { product: { brandId: brand.id } },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        orderNumber: true,
-        customerName: true,
-        phone: true,
-        deliveryAddress: true,
-        orderedByRole: true,
-        quantity: true,
-        unitPrice: true,
-        totalAmount: true,
-        status: true,
-        createdAt: true,
-        product: {
-          select: {
-            id: true,
-            name: true,
-            imageUrl: true,
-            productCode: true,
-            amazonAsin: true,
-            updatedAt: true,
-          },
-        },
-      },
-    }),
-  ]);
+  const products = await prisma.product.findMany({
+    where: { brandId: brand.id },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      name: true,
+      imageUrl: true,
+      offerPrice: true,
+      actualPrice: true,
+      dealType: true,
+      dealCategory: true,
+      category: true,
+      catalogType: true,
+      productCode: true,
+      amazonAsin: true,
+      dealModel: true,
+      adminEarningType: true,
+      sellerCommission: true,
+      sellerDealAmount: true,
+      dealFee: true,
+      updatedAt: true,
+    },
+  });
+
+  const brandProductIds = products.map((p) => p.id);
+
+  const [normalOrders, directOrders] =
+    brandProductIds.length > 0
+      ? await Promise.all([
+          prisma.order.findMany({
+            where: { productId: { in: brandProductIds } },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              orderId: true,
+              orderDate: true,
+              orderAmount: true,
+              dealType: true,
+              dealFee: true,
+              mediatorName: true,
+              mediatorCommission: true,
+              reviewerProfileName: true,
+              forUserName: true,
+              forUserPhone: true,
+              userEmail: true,
+              whatsappNumber: true,
+              createdByRole: true,
+              screenshotUrl: true,
+              status: true,
+              verificationStatus: true,
+              adminVerificationStatus: true,
+              reviewApprovalStatus: true,
+              reviewSubmittedAt: true,
+              submittedDealType: true,
+              reviewLink: true,
+              finalReviewScreenshotUrl: true,
+              payoutStatus: true,
+              userPayoutStatus: true,
+              mediatorPayoutStatus: true,
+              sellerPaymentStatus: true,
+              refundStatus: true,
+              amountReceived: true,
+              deadline: true,
+              submittedAt: true,
+              createdAt: true,
+              product: {
+                select: {
+                  id: true,
+                  name: true,
+                  imageUrl: true,
+                  productCode: true,
+                  amazonAsin: true,
+                  dealModel: true,
+                  adminEarningType: true,
+                  offerPrice: true,
+                  actualPrice: true,
+                  sellerCommission: true,
+                  sellerDealAmount: true,
+                  dealFee: true,
+                  updatedAt: true,
+                },
+              },
+            },
+          }),
+          prisma.directOrder.findMany({
+            where: { productId: { in: brandProductIds } },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              orderNumber: true,
+              customerName: true,
+              phone: true,
+              deliveryAddress: true,
+              orderedByRole: true,
+              quantity: true,
+              unitPrice: true,
+              totalAmount: true,
+              status: true,
+              createdAt: true,
+              product: {
+                select: {
+                  id: true,
+                  name: true,
+                  imageUrl: true,
+                  productCode: true,
+                  amazonAsin: true,
+                  offerPrice: true,
+                  actualPrice: true,
+                  updatedAt: true,
+                },
+              },
+            },
+          }),
+        ])
+      : [[], []];
+
+  const resolveOrderAmount = (
+    rawAmount: number | null | undefined,
+    offerPrice: number | null | undefined,
+    actualPrice: number | null | undefined,
+  ): number => {
+    const amt = Number(rawAmount ?? 0);
+    if (Number.isFinite(amt) && amt > 0) return amt;
+    const offer = Number(offerPrice ?? 0);
+    if (Number.isFinite(offer) && offer > 0) return offer;
+    const actual = Number(actualPrice ?? 0);
+    if (Number.isFinite(actual) && actual > 0) return actual;
+    return 0;
+  };
 
   const productStats = new Map<string, { total: number; completed: number }>();
   for (const p of products) {
@@ -332,8 +358,9 @@ async function buildBrandLedgerData(params: {
   }
 
   const allOrders: NormalizedLedgerOrder[] = [];
-  let totalOrderVolume = 0;
-  let completedVolume = 0;
+  let totalOrderAmount = 0;
+  let completedOrderAmount = 0;
+  let pendingOrderAmount = 0;
   let completedOrders = 0;
   let pendingOrders = 0;
   let totalEarned = 0;
@@ -360,25 +387,31 @@ async function buildBrandLedgerData(params: {
 
   for (const o of normalOrders) {
     const st = deriveNormalOrderStatus(o);
-    const fin = computeNormalFinances(o, o.product);
+    const fullAmount = resolveOrderAmount(
+      o.orderAmount,
+      o.product.offerPrice,
+      o.product.actualPrice,
+    );
+    const fin = computeNormalFinances({ ...o, orderAmount: fullAmount }, o.product);
     const stat = productStats.get(o.product.id) ?? { total: 0, completed: 0 };
     stat.total += 1;
     if (st.group === 'COMPLETED') stat.completed += 1;
     productStats.set(o.product.id, stat);
 
     if (st.group !== 'REJECTED') {
-      totalOrderVolume += o.orderAmount;
+      totalOrderAmount += fullAmount;
       totalEarned += fin.sellerPaysAdmin;
       adminProfitTotal += fin.adminProfit;
     }
     if (st.group === 'COMPLETED') {
       completedOrders += 1;
-      completedVolume += o.orderAmount;
+      completedOrderAmount += fullAmount;
     } else if (st.group === 'PENDING') {
       pendingOrders += 1;
+      pendingOrderAmount += fullAmount;
     }
 
-    bumpMonth(o.createdAt, st.group !== 'REJECTED' ? o.orderAmount : 0, st.group === 'COMPLETED');
+    bumpMonth(o.createdAt, st.group !== 'REJECTED' ? fullAmount : 0, st.group === 'COMPLETED');
 
     const orderNum = o.orderId || o.id.slice(-6);
     allOrders.push({
@@ -395,7 +428,9 @@ async function buildBrandLedgerData(params: {
       productCode: o.product.productCode ?? null,
       amazonAsin: o.product.amazonAsin ?? null,
       quantity: 1,
-      amount: o.orderAmount,
+      amount: fullAmount,
+      orderAmount: fullAmount,
+      isCompleted: st.group === 'COMPLETED',
       sellerReceivable: fin.sellerPaysAdmin,
       adminProfit: fin.adminProfit,
       dealFee: fin.dealFee,
@@ -436,23 +471,29 @@ async function buildBrandLedgerData(params: {
 
   for (const d of directOrders) {
     const st = deriveDirectOrderStatus(d.status);
+    const fullAmount = resolveOrderAmount(
+      d.totalAmount,
+      d.product.offerPrice,
+      d.product.actualPrice,
+    );
     const stat = productStats.get(d.product.id) ?? { total: 0, completed: 0 };
     stat.total += 1;
     if (st.group === 'COMPLETED') stat.completed += 1;
     productStats.set(d.product.id, stat);
 
     if (st.group !== 'REJECTED') {
-      totalOrderVolume += d.totalAmount;
-      totalEarned += d.totalAmount;
+      totalOrderAmount += fullAmount;
+      totalEarned += fullAmount;
     }
     if (st.group === 'COMPLETED') {
       completedOrders += 1;
-      completedVolume += d.totalAmount;
+      completedOrderAmount += fullAmount;
     } else if (st.group === 'PENDING') {
       pendingOrders += 1;
+      pendingOrderAmount += fullAmount;
     }
 
-    bumpMonth(d.createdAt, st.group !== 'REJECTED' ? d.totalAmount : 0, st.group === 'COMPLETED');
+    bumpMonth(d.createdAt, st.group !== 'REJECTED' ? fullAmount : 0, st.group === 'COMPLETED');
 
     allOrders.push({
       id: d.id,
@@ -468,8 +509,10 @@ async function buildBrandLedgerData(params: {
       productCode: d.product.productCode ?? null,
       amazonAsin: d.product.amazonAsin ?? null,
       quantity: d.quantity,
-      amount: d.totalAmount,
-      sellerReceivable: d.totalAmount,
+      amount: fullAmount,
+      orderAmount: fullAmount,
+      isCompleted: st.group === 'COMPLETED',
+      sellerReceivable: fullAmount,
       adminProfit: 0,
       dealFee: 0,
       statusLabel: st.label,
@@ -543,7 +586,11 @@ async function buildBrandLedgerData(params: {
     brand.amountReceivedFromSeller ?? 0,
     brand.amountReceived ?? 0,
   );
-  const pendingAmount = Math.max(0, totalEarned - amountReceivedFromSeller);
+  // Seller owes full Order Amount minus amount received from seller.
+  const pendingToBePaidToUs = Math.max(
+    0,
+    totalOrderAmount - amountReceivedFromSeller,
+  );
 
   const pageSize = Math.min(Math.max(1, params.limit ?? 20), 100);
   const pageNum = Math.max(1, params.page ?? 1);
@@ -561,11 +608,15 @@ async function buildBrandLedgerData(params: {
       totalOrders: allOrders.length,
       completedOrders,
       pendingOrders,
-      totalOrderVolume,
-      completedVolume,
+      totalOrderAmount,
+      completedOrderAmount,
+      pendingOrderAmount,
+      totalOrderVolume: totalOrderAmount,
+      completedVolume: completedOrderAmount,
       totalEarned,
       amountReceivedFromSeller,
-      pendingAmount,
+      pendingToBePaidToUs,
+      pendingAmount: pendingToBePaidToUs,
       adminProfitTotal,
     },
     products: products.map((p) => {
@@ -800,8 +851,9 @@ router.post(
       });
 
       const ledger = await buildBrandLedgerData({ brandId: id, limit: 1, req });
+      const totalOrderAmount = ledger?.summary.totalOrderAmount ?? 0;
       const totalEarned = ledger?.summary.totalEarned ?? 0;
-      const pendingAmount = Math.max(0, totalEarned - nextReceived);
+      const pendingToBePaidToUs = Math.max(0, totalOrderAmount - nextReceived);
       const safeNote = String(body.note ?? '').trim().slice(0, 160);
       console.log(
         `[brand-ledger] brand=${id} mode=${mode} amount=${num} received=${nextReceived}`,
@@ -811,8 +863,10 @@ router.post(
       res.json({
         ...serialized,
         brand: serialized,
+        totalOrderAmount,
         totalEarned,
-        pendingAmount,
+        pendingToBePaidToUs,
+        pendingAmount: pendingToBePaidToUs,
         mode,
         ...(safeNote ? { note: safeNote } : {}),
       });
@@ -952,6 +1006,154 @@ router.post(
     } catch (err) {
       console.error('Send brand ledger WhatsApp error:', err);
       res.status(500).json({ error: 'Failed to send brand ledger on WhatsApp.' });
+    }
+  },
+);
+
+router.post(
+  '/:id/share-ledger',
+  authenticate,
+  requireRole('admin'),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const body = (req.body ?? {}) as {
+        status?: string;
+        fromDate?: string;
+        toDate?: string;
+        q?: string;
+        title?: string;
+      };
+
+      const ledger = await buildBrandLedgerData({
+        brandId: id,
+        status: body.status ?? 'ALL',
+        fromDate: body.fromDate,
+        toDate: body.toDate,
+        q: body.q,
+        page: 1,
+        limit: 100,
+        req,
+      });
+
+      if (!ledger) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+
+      const statusFilter = String(body.status ?? 'ALL').trim().toUpperCase();
+      const filterParts = [statusFilter];
+      if (body.fromDate || body.toDate) {
+        filterParts.push(`${body.fromDate || 'start'} to ${body.toDate || 'today'}`);
+      }
+      if (body.q) filterParts.push(`"${String(body.q).trim().slice(0, 24)}"`);
+      const filterLabel = filterParts.join(' · ');
+
+      // Recompute snapshot totals scoped to the filtered orders while keeping
+      // brand's full amountReceivedFromSeller at snapshot time.
+      const snapTotalAmount = ledger.filteredOrders.reduce(
+        (sum, o) => (o.statusGroup !== 'REJECTED' ? sum + o.orderAmount : sum),
+        0,
+      );
+      const snapCompletedOrders = ledger.filteredOrders.filter(
+        (o) => o.isCompleted,
+      ).length;
+      const snapPendingOrders = ledger.filteredOrders.filter(
+        (o) => o.statusGroup === 'PENDING',
+      ).length;
+      const snapCompletedAmount = ledger.filteredOrders.reduce(
+        (sum, o) => (o.isCompleted ? sum + o.orderAmount : sum),
+        0,
+      );
+      const snapPendingOrderAmount = ledger.filteredOrders.reduce(
+        (sum, o) => (o.statusGroup === 'PENDING' ? sum + o.orderAmount : sum),
+        0,
+      );
+      const received = ledger.summary.amountReceivedFromSeller;
+      const snapPendingToBePaid = Math.max(0, snapTotalAmount - received);
+
+      const snapshot = {
+        generatedAt: new Date().toISOString(),
+        filterLabel,
+        brand: {
+          id: ledger.brand.id,
+          name: ledger.brand.name,
+        },
+        summary: {
+          totalProducts: ledger.summary.totalProducts,
+          totalOrders: ledger.filteredOrders.length,
+          completedOrders: snapCompletedOrders,
+          pendingOrders: snapPendingOrders,
+          totalOrderAmount: snapTotalAmount,
+          completedOrderAmount: snapCompletedAmount,
+          pendingOrderAmount: snapPendingOrderAmount,
+          amountReceivedFromSeller: received,
+          pendingToBePaidToUs: snapPendingToBePaid,
+        },
+        products: ledger.products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          imageUrl: p.imageUrl,
+          offerPrice: p.offerPrice,
+          actualPrice: p.actualPrice,
+          dealType: p.dealType,
+          category: p.category,
+          productCode: p.productCode,
+          totalOrders: p.totalOrders,
+          completedOrders: p.completedOrders,
+        })),
+        // Strip internal/admin-only fields (no adminProfit, emails, phones, or addresses).
+        orders: ledger.filteredOrders.map((o) => ({
+          id: o.id,
+          type: o.type,
+          orderNumber: o.orderNumber,
+          orderDate: o.orderDate,
+          createdAt: o.createdAt,
+          productId: o.productId,
+          productName: o.productName,
+          productImageUrl: o.productImageUrl,
+          productCode: o.productCode,
+          quantity: o.quantity,
+          orderAmount: o.orderAmount,
+          statusLabel: o.statusLabel,
+          statusGroup: o.statusGroup,
+          isCompleted: o.isCompleted,
+          reviewerName: o.reviewerName,
+          mediatorName: o.mediatorName,
+          submittedDealType: o.submittedDealType,
+          reviewLink: o.reviewLink,
+          reviewScreenshotUrl: o.reviewScreenshotUrl,
+          orderScreenshotUrl: o.orderScreenshotUrl,
+          sellerPaymentStatus: o.sellerPaymentStatus,
+          amountReceived: o.amountReceived,
+        })),
+        totalsByMonth: ledger.totalsByMonth,
+      };
+
+      const saved = await prisma.sharedBrandLedger.create({
+        data: {
+          brandId: ledger.brand.id,
+          title: body.title?.trim().slice(0, 120) || `${ledger.brand.name} Ledger`,
+          filters: {
+            status: statusFilter,
+            fromDate: body.fromDate || null,
+            toDate: body.toDate || null,
+            q: body.q || null,
+          },
+          snapshot,
+        },
+      });
+
+      const relUrl = `/shared/brand-ledger/${saved.id}`;
+      res.status(201).json({
+        shareId: saved.id,
+        url: relUrl,
+        fullUrl: `${getPublicAppUrl()}${relUrl}`,
+        createdAt: saved.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('Share brand ledger error:', err);
+      res.status(500).json({ error: 'Failed to create immutable brand ledger snapshot.' });
     }
   },
 );

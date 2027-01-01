@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   ExternalLink,
   Image as ImageIcon,
+  Link2,
   MessageSquare,
   Phone,
   Plus,
@@ -40,6 +43,7 @@ import {
   fetchBrandLedger,
   recordBrandReceivedAmount,
   sendBrandLedgerWhatsapp,
+  shareBrandLedger,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
   type BrandLedgerOrder,
@@ -74,6 +78,25 @@ function statusTone(group: BrandLedgerOrder['statusGroup']): ChipTone {
   }
 }
 
+function isSafeHttpUrl(raw?: string | null): raw is string {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\/.+/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function buildWhatsappHref(phoneRaw: string | undefined, text: string): string {
+  const digits = (phoneRaw ?? '').replace(/\D/g, '');
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  const encoded = encodeURIComponent(text);
+  return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
 function toOrderSubmission(
   item: BrandLedgerOrder,
   brand: Brand,
@@ -97,7 +120,7 @@ function toOrderSubmission(
     forUserPhone: item.forUserPhone ?? undefined,
     createdByRole: item.createdByRole === 'mediator' ? 'mediator' : 'user',
     orderDate: item.orderDate,
-    orderAmount: item.amount,
+    orderAmount: item.orderAmount ?? item.amount,
     dealType: item.dealType === 'rating' ? 'rating' : 'review',
     userReviewText: '',
     mediatorName: item.mediatorName,
@@ -182,6 +205,13 @@ export function BrandDetailModal({
   const [fundsSaving, setFundsSaving] = useState(false);
 
   const [sendingLedger, setSendingLedger] = useState(false);
+  const [sharingLedger, setSharingLedger] = useState(false);
+  const [sharedLink, setSharedLink] = useState<{
+    url: string;
+    fullUrl: string;
+    createdAt: string;
+  } | null>(null);
+  const [copiedSharedLink, setCopiedSharedLink] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<BrandLedgerOrder | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -196,7 +226,14 @@ export function BrandDetailModal({
     setPage(1);
     setSelectedOrder(null);
     setFundsOpen(false);
+    setSharedLink(null);
+    setCopiedSharedLink(false);
   }, [open, brand?.id]);
+
+  useEffect(() => {
+    setSharedLink(null);
+    setCopiedSharedLink(false);
+  }, [statusFilter, fromDate, toDate, debouncedSearch]);
 
   useEffect(() => {
     if (!open) return;
@@ -234,16 +271,24 @@ export function BrandDetailModal({
 
   const activeBrand = ledgerQuery.data?.brand ?? brand;
   const summary = ledgerQuery.data?.summary;
-  const products = ledgerQuery.data?.products ?? [];
-  const orders = ledgerQuery.data?.orders ?? [];
+  const products = Array.isArray(ledgerQuery.data?.products)
+    ? ledgerQuery.data.products
+    : [];
+  const orders = Array.isArray(ledgerQuery.data?.orders)
+    ? ledgerQuery.data.orders
+    : [];
   const pagination = ledgerQuery.data?.pagination ?? {
     page: 1,
     limit: 20,
-    total: 0,
+    total: orders.length,
     totalPages: 1,
   };
-  const totalsByMonth = ledgerQuery.data?.totalsByMonth ?? [];
+  const totalsByMonth = Array.isArray(ledgerQuery.data?.totalsByMonth)
+    ? ledgerQuery.data.totalsByMonth
+    : [];
   const hasSellerWhatsapp = Boolean(activeBrand?.sellerWhatsappNumber?.trim());
+  const totalOrderAmount = summary?.totalOrderAmount ?? summary?.totalOrderVolume ?? 0;
+  const pendingToBePaidToUs = summary?.pendingToBePaidToUs ?? summary?.pendingAmount ?? 0;
 
   const maxMonthVolume = useMemo(
     () => Math.max(1, ...totalsByMonth.map((m) => m.volume)),
@@ -348,7 +393,83 @@ export function BrandDetailModal({
     }
   };
 
+  const copyShareUrl = async (targetUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      setCopiedSharedLink(true);
+      setToastTone('success');
+      setToast('Immutable ledger link copied ✅');
+      window.setTimeout(() => setCopiedSharedLink(false), 2500);
+    } catch {
+      setToastTone('success');
+      setToast(`Snapshot link ready: ${targetUrl}`);
+    }
+  };
+
+  const handleShareLedger = async () => {
+    if (!activeBrand) return;
+    setSharingLedger(true);
+    try {
+      const res = await shareBrandLedger(activeBrand.id, {
+        status: statusFilter,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        q: debouncedSearch || undefined,
+      });
+      const origin =
+        typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin
+          : '';
+      const shareUrl = origin ? `${origin}${res.url}` : res.fullUrl;
+      setSharedLink({
+        url: res.url,
+        fullUrl: shareUrl,
+        createdAt: res.createdAt,
+      });
+      await copyShareUrl(shareUrl);
+    } catch (err) {
+      setToastTone('danger');
+      setToast(
+        err instanceof Error
+          ? err.message
+          : 'Failed to create immutable ledger link.',
+      );
+    } finally {
+      setSharingLedger(false);
+    }
+  };
+
+  const whatsappShareUrl = useMemo(() => {
+    if (!sharedLink || !activeBrand || !summary) return '';
+    const msg = [
+      `*${activeBrand.name} — Brand Ledger Snapshot*`,
+      `• Total Orders: ${summary.totalOrders}`,
+      `• Total Order Amount: ${formatINR(totalOrderAmount)}`,
+      `• Received: ${formatINR(summary.amountReceivedFromSeller)}`,
+      `• Pending: ${formatINR(pendingToBePaidToUs)}`,
+      '',
+      'Read-only snapshot:',
+      sharedLink.fullUrl,
+    ].join('\n');
+    return buildWhatsappHref(activeBrand.sellerWhatsappNumber, msg);
+  }, [sharedLink, activeBrand, summary, totalOrderAmount, pendingToBePaidToUs]);
+
   const columns: TableColumn<BrandLedgerOrder>[] = [
+    {
+      key: 'orderNo',
+      header: 'Order No / Date',
+      align: 'left',
+      render: (o) => (
+        <div className="flex flex-col">
+          <span className="sv-label text-ink font-medium tabular-nums">
+            #{o.orderNumber}
+          </span>
+          <span className="sv-micro text-ink-tertiary tabular-nums">
+            {o.orderDate}
+          </span>
+        </div>
+      ),
+    },
     {
       key: 'product',
       header: 'Product',
@@ -379,36 +500,53 @@ export function BrandDetailModal({
       ),
     },
     {
-      key: 'orderNo',
-      header: 'Order No',
-      align: 'left',
-      render: (o) => (
-        <div className="flex flex-col">
-          <span className="sv-label text-ink tabular-nums">#{o.orderNumber}</span>
-          <span className="sv-micro text-ink-tertiary tabular-nums">
-            {o.orderDate}
-          </span>
-        </div>
-      ),
-    },
-    {
       key: 'status',
-      header: 'Status',
+      header: 'Status & Proofs',
       align: 'left',
       render: (o) => (
         <div className="flex flex-col gap-1 items-start">
           <Chip tone={statusTone(o.statusGroup)}>{o.statusLabel}</Chip>
-          {o.reviewLink && (
-            <a
-              href={o.reviewLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              className="sv-micro text-accent inline-flex items-center gap-1 no-underline"
-            >
-              <span>Proof</span>
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
+          {(isSafeHttpUrl(o.reviewLink) ||
+            isSafeHttpUrl(o.reviewScreenshotUrl) ||
+            isSafeHttpUrl(o.orderScreenshotUrl)) && (
+            <div className="flex flex-wrap gap-2">
+              {isSafeHttpUrl(o.reviewLink) && (
+                <a
+                  href={o.reviewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="sv-micro text-accent inline-flex items-center gap-1 no-underline"
+                >
+                  <span>Review</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+              {isSafeHttpUrl(o.reviewScreenshotUrl) && (
+                <a
+                  href={o.reviewScreenshotUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="sv-micro text-ink-secondary inline-flex items-center gap-1 no-underline"
+                >
+                  <span>Proof</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+              {isSafeHttpUrl(o.orderScreenshotUrl) && (
+                <a
+                  href={o.orderScreenshotUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="sv-micro text-ink-secondary inline-flex items-center gap-1 no-underline"
+                >
+                  <span>Order Shot</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
           )}
         </div>
       ),
@@ -426,7 +564,7 @@ export function BrandDetailModal({
     },
     {
       key: 'seller',
-      header: 'Seller',
+      header: 'Payment',
       align: 'left',
       render: (o) => (
         <Chip
@@ -444,19 +582,12 @@ export function BrandDetailModal({
     },
     {
       key: 'amount',
-      header: 'Amount',
+      header: 'Order Amount',
       align: 'right',
       render: (o) => (
-        <div className="flex flex-col items-end">
-          <span className="sv-body font-semibold text-ink tabular-nums">
-            {formatINR(o.amount)}
-          </span>
-          {o.type === 'NORMAL' && o.sellerReceivable > 0 && (
-            <span className="sv-micro text-ink-tertiary tabular-nums">
-              Recv {formatINR(o.sellerReceivable)}
-            </span>
-          )}
-        </div>
+        <span className="sv-body font-semibold text-ink tabular-nums">
+          {formatINR(o.orderAmount ?? o.amount)}
+        </span>
       ),
     },
   ];
@@ -483,7 +614,7 @@ export function BrandDetailModal({
               role="dialog"
               aria-modal="true"
               aria-label={`${activeBrand.name} ledger and deals`}
-              className="sv-med-modal-panel min-w-0 flex flex-col gap-5"
+              className="sv-med-modal-panel min-w-0"
               initial={
                 shouldReduceMotion
                   ? { opacity: 0 }
@@ -505,6 +636,7 @@ export function BrandDetailModal({
               }}
             >
               <div className="sv-sheet-handle md:hidden" aria-hidden="true" />
+              <div className="flex flex-col gap-5 shrink-0 min-w-0">
 
               {/* Header */}
               <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-line">
@@ -570,6 +702,17 @@ export function BrandDetailModal({
                     type="button"
                     variant="secondary"
                     className="min-h-11"
+                    disabled={sharingLedger || ledgerQuery.isLoading || ledgerQuery.isError}
+                    loading={sharingLedger}
+                    leftIcon={<Link2 className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleShareLedger()}
+                  >
+                    Share Ledger Link
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="min-h-11"
                     disabled={!hasSellerWhatsapp || sendingLedger}
                     loading={sendingLedger}
                     title={
@@ -583,6 +726,50 @@ export function BrandDetailModal({
                     Send Ledger on WhatsApp
                   </Button>
                 </div>
+                {sharedLink && (
+                  <div className="p-3 rounded-md border border-line bg-canvas flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-col min-w-0 gap-1">
+                      <span className="sv-micro text-accent">
+                        Immutable Snapshot Ready (never updates with future orders)
+                      </span>
+                      <a
+                        href={sharedLink.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sv-label text-ink truncate no-underline"
+                      >
+                        {sharedLink.fullUrl}
+                      </a>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="min-h-11"
+                        leftIcon={
+                          copiedSharedLink ? (
+                            <Check className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-4 h-4" aria-hidden="true" />
+                          )
+                        }
+                        onClick={() => void copyShareUrl(sharedLink.fullUrl)}
+                      >
+                        {copiedSharedLink ? 'Copied' : 'Copy Link'}
+                      </Button>
+                      <a
+                        href={whatsappShareUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="sv-btn sv-btn--primary sv-btn--sm min-h-11 inline-flex items-center gap-2 no-underline"
+                      >
+                        <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                        <span>Share on WhatsApp</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
                 <span className="sv-micro text-ink-tertiary">
                   Order details are sent to seller automatically after Admin verification.
                 </span>
@@ -590,8 +777,8 @@ export function BrandDetailModal({
 
               {/* KPI Row */}
               {ledgerQuery.isLoading ? (
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  {[0, 1, 2, 3].map((i) => (
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  {[0, 1, 2, 3, 4].map((i) => (
                     <Card key={i} className="p-4">
                       <Skeleton variant="text" />
                       <Skeleton variant="heading" />
@@ -606,7 +793,7 @@ export function BrandDetailModal({
                 />
               ) : summary ? (
                 <>
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                     <Card className="p-4 flex flex-col gap-1">
                       <span className="sv-micro text-ink-tertiary">Total Products</span>
                       <span className="sv-h1 text-ink tabular-nums">
@@ -623,23 +810,23 @@ export function BrandDetailModal({
                       </span>
                     </Card>
                     <Card className="p-4 flex flex-col gap-1">
-                      <span className="sv-micro text-ink-tertiary">Order Volume</span>
+                      <span className="sv-micro text-ink-tertiary">Total Order Amount</span>
                       <span className="sv-h1 text-ink tabular-nums">
-                        {formatINR(summary.totalOrderVolume)}
-                      </span>
-                      <span className="sv-micro text-ink-secondary tabular-nums">
-                        Profit {formatINR(summary.adminProfitTotal)}
+                        {formatINR(totalOrderAmount)}
                       </span>
                     </Card>
                     <Card className="p-4 flex flex-col gap-1">
-                      <span className="sv-micro text-ink-tertiary">
-                        Received / Pending
-                      </span>
+                      <span className="sv-micro text-ink-tertiary">Amount Received</span>
                       <span className="sv-h1 text-accent tabular-nums">
                         {formatINR(summary.amountReceivedFromSeller)}
                       </span>
-                      <span className="sv-micro text-warning tabular-nums">
-                        Pending {formatINR(summary.pendingAmount)}
+                    </Card>
+                    <Card className="p-4 flex flex-col gap-1 col-span-2 lg:col-span-1">
+                      <span className="sv-micro text-ink-tertiary">
+                        Pending to be Paid to Us
+                      </span>
+                      <span className="sv-h1 text-warning tabular-nums">
+                        {formatINR(pendingToBePaidToUs)}
                       </span>
                     </Card>
                   </div>
@@ -781,111 +968,172 @@ export function BrandDetailModal({
                   </section>
 
                   {/* Orders Table (desktop) & Stacked Cards (mobile) */}
-                  {orders.length === 0 ? (
-                    <EmptyState
-                      title="No orders match this filter"
-                      description="Try switching status filter or clearing the date range."
-                    />
-                  ) : (
-                    <>
-                      <Table
-                        ariaLabel="Brand orders ledger"
-                        columns={columns}
-                        rows={orders}
-                        keyExtractor={(o) => `${o.type}-${o.id}`}
-                        onRowClick={(o) => setSelectedOrder(o)}
+                  <section
+                    className="flex flex-col gap-3 shrink-0 min-w-0"
+                    aria-label="Brand orders ledger"
+                  >
+                    <h3 className="sv-h2 text-ink m-0">
+                      Orders ({pagination.total})
+                    </h3>
+                    {orders.length === 0 ? (
+                      <EmptyState
+                        title="No orders found for this brand/filter"
+                        description="Try switching status filter or clearing the date range."
                       />
+                    ) : (
+                      <>
+                        <Table
+                          ariaLabel="Brand orders ledger"
+                          columns={columns}
+                          rows={orders}
+                          keyExtractor={(o) => `${o.type}-${o.id}`}
+                          onRowClick={(o) => setSelectedOrder(o)}
+                        />
 
-                      <div className="sv-mobile-cards">
-                        {orders.map((o) => (
-                          <Card
-                            key={`${o.type}-${o.id}`}
-                            className="p-4 flex flex-col gap-2 sv-card-clickable"
-                            onClick={() => setSelectedOrder(o)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setSelectedOrder(o);
-                              }
-                            }}
-                          >
-                            <div className="flex items-start gap-3">
-                              {o.productImageUrl ? (
-                                <img
-                                  src={o.productImageUrl}
-                                  alt={o.productName}
-                                  loading="lazy"
-                                  className="w-12 h-12 rounded-sm object-cover border border-line shrink-0"
-                                />
-                              ) : (
-                                <div className="w-12 h-12 rounded-sm bg-canvas border border-line flex items-center justify-center shrink-0">
-                                  <ImageIcon
-                                    className="w-4 h-4 text-ink-tertiary"
-                                    aria-hidden="true"
-                                  />
+                        <div className="sv-mobile-cards">
+                          {orders.map((o) => {
+                            const isPaid =
+                              o.amountReceived ||
+                              o.sellerPaymentStatus.toUpperCase() === 'PAID';
+                            return (
+                              <Card
+                                key={`${o.type}-${o.id}`}
+                                className="p-4 flex flex-col gap-2 sv-card-clickable"
+                                onClick={() => setSelectedOrder(o)}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedOrder(o);
+                                  }
+                                }}
+                              >
+                                <div className="flex items-start gap-3">
+                                  {o.productImageUrl ? (
+                                    <img
+                                      src={o.productImageUrl}
+                                      alt={o.productName}
+                                      loading="lazy"
+                                      className="w-12 h-12 rounded-sm object-cover border border-line shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-12 h-12 rounded-sm bg-canvas border border-line flex items-center justify-center shrink-0">
+                                      <ImageIcon
+                                        className="w-4 h-4 text-ink-tertiary"
+                                        aria-hidden="true"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className="flex flex-col flex-1 min-w-0 gap-1">
+                                    <span className="sv-body text-ink font-medium truncate">
+                                      {o.productName}
+                                    </span>
+                                    <span className="sv-micro text-ink-tertiary tabular-nums">
+                                      #{o.orderNumber} · {o.orderDate}
+                                    </span>
+                                  </div>
+                                  <span className="sv-body font-semibold text-ink tabular-nums shrink-0">
+                                    {formatINR(o.orderAmount ?? o.amount)}
+                                  </span>
                                 </div>
-                              )}
-                              <div className="flex flex-col flex-1 min-w-0 gap-1">
-                                <span className="sv-body text-ink font-medium truncate">
-                                  {o.productName}
-                                </span>
-                                <span className="sv-micro text-ink-tertiary tabular-nums">
-                                  #{o.orderNumber} · {o.orderDate}
-                                </span>
-                              </div>
-                              <span className="sv-body font-semibold text-ink tabular-nums shrink-0">
-                                {formatINR(o.amount)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
-                              <Chip tone={statusTone(o.statusGroup)}>
-                                {o.statusLabel}
-                              </Chip>
-                              <span className="sv-micro text-ink-secondary">
-                                {o.reviewerName} · {o.mediatorName}
-                              </span>
-                            </div>
-                          </Card>
-                        ))}
-                      </div>
-
-                      {pagination.totalPages > 1 && (
-                        <div className="flex items-center justify-between gap-2 pt-2">
-                          <span className="sv-label text-ink-secondary tabular-nums">
-                            Page {pagination.page} of {pagination.totalPages} ({pagination.total} orders)
-                          </span>
-                          <div className="flex gap-2">
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              className="min-h-11"
-                              disabled={page <= 1}
-                              leftIcon={<ChevronLeft className="w-4 h-4" aria-hidden="true" />}
-                              onClick={() => setPage((p) => Math.max(1, p - 1))}
-                            >
-                              Prev
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              className="min-h-11"
-                              disabled={page >= pagination.totalPages}
-                              onClick={() => setPage((p) => p + 1)}
-                            >
-                              Next
-                              <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                            </Button>
-                          </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <Chip tone={statusTone(o.statusGroup)}>
+                                      {o.statusLabel}
+                                    </Chip>
+                                    <Chip tone={isPaid ? 'success' : 'neutral'}>
+                                      {isPaid ? 'Paid' : 'Unpaid'}
+                                    </Chip>
+                                  </div>
+                                  <span className="sv-micro text-ink-secondary">
+                                    {o.reviewerName} · {o.mediatorName}
+                                  </span>
+                                </div>
+                                {(isSafeHttpUrl(o.reviewLink) ||
+                                  isSafeHttpUrl(o.reviewScreenshotUrl) ||
+                                  isSafeHttpUrl(o.orderScreenshotUrl)) && (
+                                  <div className="flex flex-wrap gap-3 pt-1">
+                                    {isSafeHttpUrl(o.reviewLink) && (
+                                      <a
+                                        href={o.reviewLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="sv-micro text-accent inline-flex items-center gap-1 no-underline"
+                                      >
+                                        <span>Review</span>
+                                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                      </a>
+                                    )}
+                                    {isSafeHttpUrl(o.reviewScreenshotUrl) && (
+                                      <a
+                                        href={o.reviewScreenshotUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="sv-micro text-ink-secondary inline-flex items-center gap-1 no-underline"
+                                      >
+                                        <span>Proof</span>
+                                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                      </a>
+                                    )}
+                                    {isSafeHttpUrl(o.orderScreenshotUrl) && (
+                                      <a
+                                        href={o.orderScreenshotUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="sv-micro text-ink-secondary inline-flex items-center gap-1 no-underline"
+                                      >
+                                        <span>Order Shot</span>
+                                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </Card>
+                            );
+                          })}
                         </div>
-                      )}
-                    </>
-                  )}
+
+                        {pagination.totalPages > 1 && (
+                          <div className="flex items-center justify-between gap-2 pt-2">
+                            <span className="sv-label text-ink-secondary tabular-nums">
+                              Page {pagination.page} of {pagination.totalPages} ({pagination.total} orders)
+                            </span>
+                            <div className="flex gap-2">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-11"
+                                disabled={page <= 1}
+                                leftIcon={<ChevronLeft className="w-4 h-4" aria-hidden="true" />}
+                                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                              >
+                                Prev
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-11"
+                                disabled={page >= pagination.totalPages}
+                                onClick={() => setPage((p) => p + 1)}
+                              >
+                                Next
+                                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
                 </>
               ) : null}
+              </div>
             </motion.div>
           </motion.div>
         )}
@@ -1041,7 +1289,7 @@ export function BrandDetailModal({
               </span>
               <span className="text-ink-secondary">Total Amount</span>
               <span className="text-ink font-semibold text-right tabular-nums">
-                {formatINR(selectedOrder.amount)}
+                {formatINR(selectedOrder.orderAmount ?? selectedOrder.amount)}
               </span>
               <span className="text-ink-secondary">Customer</span>
               <span className="text-ink text-right">{selectedOrder.reviewerName}</span>
