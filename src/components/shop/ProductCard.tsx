@@ -99,14 +99,12 @@ export function ProductCard({
     : isLowStock
       ? `ONLY ${product.available} LEFT!`
       : `${product.available} SLOTS LEFT`;
-  const isCommission =
-    (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
-  const netCost = isCommission
-    ? Math.max(0, product.dealFee || 0)
-    : Math.max(0, product.actualPrice - product.offerPrice);
+  const offerPrice = Math.max(0, Number(product.offerPrice ?? 0) || 0);
+  const actualPrice = Math.max(0, Number(product.actualPrice ?? 0) || 0);
+  const hasMrpDiscount = actualPrice > offerPrice && actualPrice > 0;
   const discountPct =
-    product.actualPrice > 0 && product.actualPrice > netCost
-      ? Math.round(((product.actualPrice - netCost) / product.actualPrice) * 100)
+    hasMrpDiscount && offerPrice > 0
+      ? Math.round(((actualPrice - offerPrice) / actualPrice) * 100)
       : 0;
   const dealBadge =
     product.dealCategory === 'EXCHANGE'
@@ -120,7 +118,7 @@ export function ProductCard({
       : product.dealType === 'rating'
         ? 'Rating'
         : 'Review';
-  const dealFee = !isCommission && Number(product.dealFee ?? 0) > 0 ? Number(product.dealFee) : 0;
+  const dealFee = Number(product.dealFee ?? 0) > 0 ? Number(product.dealFee) : 0;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -261,11 +259,11 @@ export function ProductCard({
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 min-w-0">
             <span className="sv-price-main text-accent tabular-nums">
-              {formatINR(netCost)}
+              {formatINR(offerPrice)}
             </span>
-            {product.actualPrice > netCost && (
+            {hasMrpDiscount && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                {formatINR(product.actualPrice)}
+                {formatINR(actualPrice)}
               </span>
             )}
             {discountPct > 0 && (

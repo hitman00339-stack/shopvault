@@ -11,7 +11,6 @@ import {
   Share2,
   ShieldCheck,
   Sun,
-  UserCheck,
 } from 'lucide-react';
 import { DualImageCrossfade } from '../../components/motion';
 import { SourceBadge } from '../../components/shop/SourceBadge';
@@ -35,13 +34,12 @@ const BuyNowSheet = lazy(() =>
   })),
 );
 
-const DEFAULT_MEDIATOR_NAME = 'Kaleen';
-
 /**
  * Canonical public product deep-link page (/product/:id).
  * Mobile-first, token-only UI with crisp offer/MRP hierarchy, non-overlapping
- * badge bar, Mediator Kaleen attribution, and sticky glass bottom CTA.
- * Preserves strict privacy rules: never exposes Brand, Admin Profit, or Seller Commission.
+ * badge bar, copyable product ID, and sticky glass bottom CTA.
+ * Preserves strict privacy rules: never exposes Brand, Mediator, Admin Profit,
+ * or Seller Commission.
  */
 export function PublicProductDetailPage() {
   const { id = '' } = useParams<{ id: string }>();
@@ -50,6 +48,7 @@ export function PublicProductDetailPage() {
   const isLoggedIn = Boolean(getAuthToken());
 
   const [copied, setCopied] = useState(false);
+  const [idCopied, setIdCopied] = useState(false);
   const [titleExpanded, setTitleExpanded] = useState(false);
   const [buySheetOpen, setBuySheetOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -72,6 +71,18 @@ export function PublicProductDetailPage() {
       window.setTimeout(() => setCopied(false), 2200);
     } catch {
       setToast(shareUrl);
+    }
+  };
+
+  const handleCopyProductId = async () => {
+    if (!product?.id) return;
+    try {
+      await navigator.clipboard.writeText(product.id);
+      setIdCopied(true);
+      setToast('Product ID copied!');
+      window.setTimeout(() => setIdCopied(false), 2000);
+    } catch {
+      setToast(product.id);
     }
   };
 
@@ -104,7 +115,7 @@ export function PublicProductDetailPage() {
   const availableUnits = Math.max(0, Number(product?.available ?? 0) || 0);
   const isOutOfStock =
     (product?.status ?? '').toLowerCase() === 'sold_out' || availableUnits <= 0;
-  const showTitleToggle = Boolean(product && product.name.trim().length > 105);
+  const showTitleToggle = Boolean(product && product.name.trim().length > 100);
   const dealCategoryLabel =
     product?.dealCategory === 'EXCHANGE'
       ? 'Exchange Deal'
@@ -117,7 +128,6 @@ export function PublicProductDetailPage() {
       : product?.dealType === 'rating'
         ? 'Rating'
         : 'Review';
-  const mediatorName = DEFAULT_MEDIATOR_NAME;
 
   const fadeUp = (delay = 0) =>
     shouldReduceMotion
@@ -241,6 +251,11 @@ export function PublicProductDetailPage() {
                 {!isFixedCatalog && (
                   <span className="sv-type-chip">{dealTypeLabel}</span>
                 )}
+                {!isRequestOnly && discountPct > 0 && (
+                  <span className="sv-pdp-discount-chip">
+                    {discountPct}% OFF
+                  </span>
+                )}
                 {isRequestOnly && (
                   <Chip tone="neutral">
                     <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -310,7 +325,7 @@ export function PublicProductDetailPage() {
                       )}
                       {discountPct > 0 && (
                         <span className="sv-pdp-discount-chip">
-                          {discountPct}% off
+                          {discountPct}% OFF
                         </span>
                       )}
                     </div>
@@ -328,10 +343,20 @@ export function PublicProductDetailPage() {
                 )}
 
                 <div className="sv-pdp-stock-row">
-                  <Chip tone={isOutOfStock ? 'warning' : 'success'}>
+                  <Chip
+                    tone={
+                      isOutOfStock
+                        ? 'danger'
+                        : availableUnits <= 5
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
                     {isOutOfStock
                       ? 'Out of stock'
-                      : `${availableUnits} ${availableUnits === 1 ? 'unit' : 'units'} available`}
+                      : availableUnits <= 5
+                        ? `Only ${availableUnits} left`
+                        : `${availableUnits} units available`}
                   </Chip>
                   <span className="sv-micro text-ink-tertiary inline-flex items-center gap-1">
                     <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
@@ -340,23 +365,26 @@ export function PublicProductDetailPage() {
                 </div>
               </motion.section>
 
-              {/* Mediator & Product ID Meta */}
+              {/* Subtle Copyable Product ID */}
               <motion.section
-                className="sv-pdp-meta-card"
-                aria-label="Deal details"
+                className="sv-pdp-id-row"
+                aria-label="Product identifier"
                 {...fadeUp(0.13)}
               >
-                <div className="sv-pdp-meta-row">
-                  <span className="sv-label text-ink-secondary">Mediator</span>
-                  <span className="sv-pdp-mediator-pill">
-                    <UserCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{mediatorName}</span>
-                  </span>
-                </div>
-                <div className="sv-pdp-meta-row">
-                  <span className="sv-micro text-ink-tertiary">Product ID</span>
-                  <span className="sv-pdp-mono-id">ID: {product.id}</span>
-                </div>
+                <span className="sv-pdp-mono-id">PRODUCT ID: {product.id}</span>
+                <button
+                  type="button"
+                  className="sv-pdp-id-copy-btn"
+                  onClick={() => void handleCopyProductId()}
+                  aria-label={idCopied ? 'Product ID copied' : 'Copy product ID'}
+                  title={idCopied ? 'Copied' : 'Copy ID'}
+                >
+                  {idCopied ? (
+                    <Check className="w-4 h-4 text-accent" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
               </motion.section>
 
               {/* Description / Review Instructions */}
@@ -367,7 +395,7 @@ export function PublicProductDetailPage() {
                   aria-label="Product details"
                   {...fadeUp(0.16)}
                 >
-                  <h2 className="sv-h2 text-ink m-0">Details</h2>
+                  <h2 className="sv-h2 text-ink m-0">Product Details</h2>
                   {product.description?.trim() && (
                     <p className="sv-body text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
                       {product.description.trim()}
@@ -378,7 +406,7 @@ export function PublicProductDetailPage() {
                       <span className="sv-micro text-ink-secondary">
                         Deal Instructions
                       </span>
-                      <p className="sv-label text-ink-secondary m-0 whitespace-pre-line">
+                      <p className="sv-label text-ink-secondary m-0 whitespace-pre-line leading-relaxed">
                         {product.reviewInstructions.trim()}
                       </p>
                     </div>
@@ -400,8 +428,8 @@ export function PublicProductDetailPage() {
                     </span>
                     <span className="sv-body text-ink-secondary">
                       {isRequestOnly
-                        ? 'Tap Request Price to ask Admin for your private offer.'
-                        : 'Tap Buy Now below and complete your purchase.'}
+                        ? 'Tap Request Price below to request your private offer from Admin.'
+                        : 'Tap Buy Now below and complete the order form (Order No + Screenshot).'}
                     </span>
                   </li>
                   <li className="sv-pdp-step">
@@ -409,8 +437,7 @@ export function PublicProductDetailPage() {
                       2
                     </span>
                     <span className="sv-body text-ink-secondary">
-                      Fill the order form with your Order ID and upload your
-                      order screenshot.
+                      Wait for Admin verification and 10-day escrow window.
                     </span>
                   </li>
                   <li className="sv-pdp-step">
@@ -418,8 +445,8 @@ export function PublicProductDetailPage() {
                       3
                     </span>
                     <span className="sv-body text-ink-secondary">
-                      Track progress in Orders and submit your Review/Rating
-                      after 10 days.
+                      Submit Review/Rating proof after 10 days to get your
+                      payout/refund.
                     </span>
                   </li>
                 </ol>
