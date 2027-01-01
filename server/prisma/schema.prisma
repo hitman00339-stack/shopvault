@@ -923,3 +923,19 @@ model WhatsappBroadcastSubscriber {
   @@index([isActive])
   @@map("whatsapp_broadcast_subscribers")
 }
+
+model WhatsappOnboardedContact {
+  id          String    @id @default(uuid())
+  phone       String    @unique // normalized last 10 digits
+  rawPhone    String?
+  source      String    // "WA_INBOUND" | "REFERRAL_REGISTER" | "USER_SIGNUP" | "ORDER" | "DIRECT_ORDER" | "SUPPORT" | "MANUAL"
+  messageSent Boolean   @default(false)
+  sentAt      DateTime?
+  status      String    @default("PENDING") // PENDING | SENT | SKIPPED_EXISTING | SKIPPED_QUIET_HOURS | FAILED
+  error       String?
+  createdAt   DateTime  @default(now())
+
+  @@index([phone])
+  @@index([status, createdAt])
+  @@map("whatsapp_onboarded_contacts")
+}

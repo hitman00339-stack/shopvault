@@ -15,6 +15,7 @@ import {
   isSpecialDealCategory,
   notifySellerForSpecialDealOrder,
 } from '../services/referral/whatsappOrders';
+import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 
 const router = Router();
 
@@ -392,6 +393,10 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       }).catch((err) => {
         console.warn('Direct order WhatsApp confirmation warning:', err);
       });
+    }
+
+    if (created.phone) {
+      void sendOnboardingOnce(created.phone, 'DIRECT_ORDER');
     }
 
     res.status(201).json(serializeDirectOrder(created, false));

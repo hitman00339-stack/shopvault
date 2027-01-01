@@ -83,6 +83,11 @@ const WhatsappBroadcastPage = lazy(() =>
     default: m.WhatsappBroadcastPage,
   })),
 );
+const WhatsappOnboardingPage = lazy(() =>
+  import('./pages/admin/WhatsappOnboardingPage').then((m) => ({
+    default: m.WhatsappOnboardingPage,
+  })),
+);
 const ReferralLandingPage = lazy(() =>
   import('./modules/referral/public/ReferralLandingPage').then((m) => ({
     default: m.ReferralLandingPage,
@@ -612,6 +617,18 @@ export function App() {
                 <RequireAdmin>
                   <Suspense fallback={<RouteSkeletonFallback />}>
                     <WhatsappBroadcastPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/whatsapp-onboarding"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <WhatsappOnboardingPage />
                   </Suspense>
                 </RequireAdmin>
               </ProtectedRoute>

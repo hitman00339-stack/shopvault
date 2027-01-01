@@ -30,6 +30,7 @@ import {
   ensureParticipantWhatsappCode,
   getWhatsappWebhookStatus,
 } from '../../services/referral/whatsappService';
+import { sendOnboardingOnce } from '../../services/referral/whatsappOnboarding';
 
 const router = Router();
 
@@ -562,6 +563,9 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
     });
 
     const whatsapp = await ensureParticipantWhatsappCode(created.participant.id);
+
+    // Non-blocking onboarding hook (auto-skips because number is now in ReferralParticipant)
+    void sendOnboardingOnce(normalizedPhone, 'REFERRAL_REGISTER');
 
     res.status(201).json({
       ok: true,

@@ -42,6 +42,7 @@ import {
   parseOrderConfirmationDecision,
   resendInvoiceByOrderNumberForWhatsapp,
 } from './whatsappOrders';
+import { sendOnboardingOnce } from './whatsappOnboarding';
 import {
   getWhatsappSenderStatus,
   resolveOpenWaContactPhone,
@@ -1164,6 +1165,20 @@ export async function processIncomingWhatsappMessage(params: {
     });
     return resolved || fromPhone;
   };
+
+  // Non-blocking one-time onboarding for brand-new numbers not in Referral/Broadcast lists.
+  // Guarded so unresolved @lid privacy IDs are never onboarded using fake digits.
+  void (async () => {
+    try {
+      const effective = await resolveEffectiveSenderPhone();
+      if (/@lid$/i.test(replyTarget) && effective === stripWaJidSuffix(replyTarget)) {
+        return;
+      }
+      await sendOnboardingOnce(effective, 'WA_INBOUND');
+    } catch {
+      // Never disrupt inbound WhatsApp processing
+    }
+  })();
 
   // Feature 2: JOIN verification flow (ALWAYS reply with clear reason)
   if (isExplicitJoinAttempt(textBody)) {

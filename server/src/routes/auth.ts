@@ -11,6 +11,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { sendWhatsAppText } from '../services/referral/whatsappSender';
+import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 import { sendEmailOtp } from '../utils/mailer';
 import { getLast10Digits, normalizePhone } from '../utils/referral/phone';
 import { sendVoiceOtp } from '../utils/voiceOtp';
@@ -615,6 +616,10 @@ router.post('/signup', async (req, res: Response): Promise<void> => {
       role: updated.role as 'user' | 'mediator' | 'admin',
       mediatorStatus: updated.mediatorStatus,
     });
+
+    if (updated.phone) {
+      void sendOnboardingOnce(updated.phone, 'USER_SIGNUP');
+    }
 
     res.status(201).json({
       token,

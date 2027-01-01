@@ -28,6 +28,7 @@ import {
   Tag,
   Truck,
   User,
+  UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -262,6 +263,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'WhatsApp Broadcast',
       shortLabel: 'Broadcast',
       icon: <Megaphone className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/whatsapp-onboarding',
+      label: 'WA Onboarding',
+      shortLabel: 'Onboard',
+      icon: <UserPlus className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/settings',

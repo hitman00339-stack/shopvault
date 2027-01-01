@@ -31,6 +31,7 @@ import {
   createAndSendOrderConfirmation,
   notifySellerForSpecialDealOrder,
 } from '../services/referral/whatsappOrders';
+import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 
 const router = Router();
 const activeOrderSubmissions = new Set<string>();
@@ -988,6 +989,13 @@ router.post(
         }).catch((err) => {
           console.warn('Order WhatsApp confirmation warning:', err);
         });
+      }
+
+      if (created.whatsappNumber) {
+        void sendOnboardingOnce(created.whatsappNumber, 'ORDER');
+      }
+      if (created.forUserPhone && created.forUserPhone !== created.whatsappNumber) {
+        void sendOnboardingOnce(created.forUserPhone, 'ORDER');
       }
 
       res.status(201).json(serializeOrder(created, req.user.role === 'admin'));
