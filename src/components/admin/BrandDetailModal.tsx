@@ -377,19 +377,23 @@ export function BrandDetailModal({
     setSendingLedger(true);
     try {
       const res = await sendBrandLedgerWhatsapp(activeBrand.id, {
-        status: statusFilter,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        q: debouncedSearch || undefined,
+        status: 'COMPLETED',
       });
+      if (res.shareUrl || res.url) {
+        setSharedLink({
+          url: res.url || `/shared/brand-ledger/${res.shareId}`,
+          fullUrl: res.shareUrl || `${window.location.origin}${res.url}`,
+          createdAt: new Date().toISOString(),
+        });
+      }
       setToastTone('success');
-      setToast(`Ledger sent to seller on WhatsApp ✅ (${res.sentTo})`);
+      setToast('Completed ledger sent to seller on WhatsApp ✅');
     } catch (err) {
       setToastTone('danger');
       setToast(
         err instanceof Error
           ? err.message
-          : 'Failed to send ledger on WhatsApp.',
+          : 'Failed to send completed ledger on WhatsApp.',
       );
     } finally {
       setSendingLedger(false);
@@ -720,7 +724,7 @@ export function BrandDetailModal({
                     loading={sendingLedger}
                     title={
                       hasSellerWhatsapp
-                        ? 'Send filtered ledger summary to seller on WhatsApp'
+                        ? 'Send COMPLETED-only ledger and immutable snapshot link to seller on WhatsApp'
                         : 'Add a Seller WhatsApp number in Edit Brand first'
                     }
                     leftIcon={<MessageSquare className="w-4 h-4" aria-hidden="true" />}
@@ -798,24 +802,23 @@ export function BrandDetailModal({
                 <>
                   <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                     <Card className="p-4 flex flex-col gap-1">
-                      <span className="sv-micro text-ink-tertiary">Total Products</span>
+                      <span className="sv-micro text-ink-tertiary">Completed Orders</span>
                       <span className="sv-h1 text-ink tabular-nums">
-                        {summary.totalProducts}
+                        {summary.completedOrders}
+                      </span>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Approved + review proof · {summary.totalProducts} products
                       </span>
                     </Card>
                     <Card className="p-4 flex flex-col gap-1">
-                      <span className="sv-micro text-ink-tertiary">Total Orders</span>
-                      <span className="sv-h1 text-ink tabular-nums">
-                        {summary.totalOrders}
+                      <span className="sv-micro text-ink-tertiary">
+                        Completed Order Amount
                       </span>
-                      <span className="sv-micro text-accent tabular-nums">
-                        {summary.completedOrders} completed · {summary.pendingOrders} pending
-                      </span>
-                    </Card>
-                    <Card className="p-4 flex flex-col gap-1">
-                      <span className="sv-micro text-ink-tertiary">Total Order Amount</span>
                       <span className="sv-h1 text-ink tabular-nums">
-                        {formatINR(totalOrderAmount)}
+                        {formatINR(summary.completedOrderAmount ?? 0)}
+                      </span>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Completed orders only
                       </span>
                     </Card>
                     <Card className="p-4 flex flex-col gap-1">
@@ -824,12 +827,29 @@ export function BrandDetailModal({
                         {formatINR(summary.amountReceivedFromSeller)}
                       </span>
                     </Card>
-                    <Card className="p-4 flex flex-col gap-1 col-span-2 lg:col-span-1">
+                    <Card className="p-4 flex flex-col gap-1">
                       <span className="sv-micro text-ink-tertiary">
-                        Pending to be Paid to Us
+                        Completed Pending Balance
                       </span>
                       <span className="sv-h1 text-warning tabular-nums">
-                        {formatINR(pendingToBePaidToUs)}
+                        {formatINR(
+                          Math.max(
+                            0,
+                            (summary.completedOrderAmount ?? 0) -
+                              summary.amountReceivedFromSeller,
+                          ),
+                        )}
+                      </span>
+                    </Card>
+                    <Card className="p-4 flex flex-col gap-1 col-span-2 lg:col-span-1">
+                      <span className="sv-micro text-ink-tertiary">
+                        Pending / In-Progress
+                      </span>
+                      <span className="sv-h1 text-ink-secondary tabular-nums">
+                        {summary.pendingOrders}
+                      </span>
+                      <span className="sv-micro text-ink-tertiary tabular-nums">
+                        {formatINR(summary.pendingOrderAmount ?? 0)} (excluded from completed)
                       </span>
                     </Card>
                   </div>

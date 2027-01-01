@@ -1634,7 +1634,7 @@ export async function sendBrandLedgerWhatsapp(params: {
   brandName: string;
   sellerPhone: string;
   filterLabel: string;
-  totalOrders: number;
+  totalOrders?: number;
   completedOrders: number;
   totalOrderVolume: number;
   amountReceivedFromSeller: number;
@@ -1642,6 +1642,8 @@ export async function sendBrandLedgerWhatsapp(params: {
   orders: BrandLedgerWhatsappOrderItem[];
   note?: string;
   includeThumbnails?: boolean;
+  shareUrl?: string | null;
+  completedOnly?: boolean;
 }): Promise<{
   ok: boolean;
   sentTo: string;
@@ -1674,6 +1676,7 @@ export async function sendBrandLedgerWhatsapp(params: {
     };
   }
 
+  const isCompletedOnly = params.completedOnly !== false;
   const maxRows = 12;
   const shown = params.orders.slice(0, maxRows);
   const extraCount = Math.max(0, params.orders.length - shown.length);
@@ -1682,31 +1685,50 @@ export async function sendBrandLedgerWhatsapp(params: {
       ? shown.map((o) => {
           const name = sanitizeWaText(o.productName, 36) || 'Product';
           const ref = sanitizeWaText(o.orderNumber, 24) || '—';
-          const st = sanitizeWaText(o.statusLabel, 24) || 'Pending';
+          const st = sanitizeWaText(o.statusLabel, 24) || (isCompletedOnly ? 'Completed' : 'Pending');
           return `• ${name} | #${ref} | ₹${formatLedgerMoney(o.amount)} | ${st}`;
         })
-      : ['• No orders match this filter.'];
+      : [isCompletedOnly ? '• No completed orders yet.' : '• No orders match this filter.'];
   if (extraCount > 0) {
-    orderLines.push(`• +${extraCount} more order(s)`);
+    orderLines.push(`• +${extraCount} more completed order(s)`);
   }
 
   const safeNote = params.note ? sanitizeWaText(params.note, 200) : '';
-  const message = [
-    `📊 *ShopVault Brand Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
-    `Filter: ${sanitizeWaText(params.filterLabel, 60) || 'ALL'}`,
-    `• *Total Orders:* ${params.totalOrders}`,
-    `• *Completed Orders:* ${params.completedOrders}`,
-    `• *Order Volume:* ₹${formatLedgerMoney(params.totalOrderVolume)}`,
-    `• *Received from you:* ₹${formatLedgerMoney(params.amountReceivedFromSeller)}`,
-    `• *Pending:* ₹${formatLedgerMoney(params.pendingAmount)}`,
-    '',
-    '🧾 *Recent/Completed Orders:*',
-    ...orderLines,
-    ...(safeNote ? ['', `📝 *Note:* ${safeNote}`] : []),
-    '',
-    '🌐 *View portal:*',
-    getPublicAppUrl(),
-  ].join('\n');
+  const safeShareUrl =
+    typeof params.shareUrl === 'string' && /^https?:\/\//i.test(params.shareUrl.trim())
+      ? params.shareUrl.trim()
+      : '';
+  const message = isCompletedOnly
+    ? [
+        `📊 *ShopVault Completed Orders Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
+        `• *Completed Orders:* ${params.completedOrders}`,
+        `• *Completed Order Amount:* ₹${formatLedgerMoney(params.totalOrderVolume)}`,
+        `• *Received from you:* ₹${formatLedgerMoney(params.amountReceivedFromSeller)}`,
+        `• *Completed Pending Balance:* ₹${formatLedgerMoney(params.pendingAmount)}`,
+        '',
+        '🧾 *Completed Orders:*',
+        ...orderLines,
+        ...(safeNote ? ['', `📝 *Note:* ${safeNote}`] : []),
+        ...(safeShareUrl
+          ? ['', '🔗 *Read-only ledger (with review proofs):*', safeShareUrl]
+          : ['', '🌐 *View portal:*', getPublicAppUrl()]),
+      ].join('\n')
+    : [
+        `📊 *ShopVault Brand Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
+        `Filter: ${sanitizeWaText(params.filterLabel, 60) || 'ALL'}`,
+        `• *Total Orders:* ${params.totalOrders ?? params.completedOrders}`,
+        `• *Completed Orders:* ${params.completedOrders}`,
+        `• *Order Volume:* ₹${formatLedgerMoney(params.totalOrderVolume)}`,
+        `• *Received from you:* ₹${formatLedgerMoney(params.amountReceivedFromSeller)}`,
+        `• *Pending:* ₹${formatLedgerMoney(params.pendingAmount)}`,
+        '',
+        '🧾 *Recent/Completed Orders:*',
+        ...orderLines,
+        ...(safeNote ? ['', `📝 *Note:* ${safeNote}`] : []),
+        ...(safeShareUrl
+          ? ['', '🔗 *Read-only ledger:*', safeShareUrl]
+          : ['', '🌐 *View portal:*', getPublicAppUrl()]),
+      ].join('\n');
 
   const firstThumb =
     params.orders.find((o) => /^https?:\/\//i.test(String(o.productImageUrl ?? '')))

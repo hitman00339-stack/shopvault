@@ -926,6 +926,103 @@ router.post(
   },
 );
 
+function buildImmutableBrandSnapshot(
+  ledger: NonNullable<Awaited<ReturnType<typeof buildBrandLedgerData>>>,
+  opts: {
+    orders: NormalizedLedgerOrder[];
+    filterLabel: string;
+    completedOnly: boolean;
+  },
+) {
+  const snapOrders = opts.completedOnly
+    ? opts.orders.filter((o) => o.isCompleted)
+    : opts.orders;
+  const snapTotalAmount = snapOrders.reduce(
+    (sum, o) => (o.statusGroup !== 'REJECTED' ? sum + o.orderAmount : sum),
+    0,
+  );
+  const snapCompletedOrders = snapOrders.filter((o) => o.isCompleted).length;
+  const snapPendingOrders = opts.completedOnly
+    ? 0
+    : snapOrders.filter((o) => o.statusGroup === 'PENDING').length;
+  const snapCompletedAmount = snapOrders.reduce(
+    (sum, o) => (o.isCompleted ? sum + o.orderAmount : sum),
+    0,
+  );
+  const snapPendingOrderAmount = opts.completedOnly
+    ? 0
+    : snapOrders.reduce(
+        (sum, o) => (o.statusGroup === 'PENDING' ? sum + o.orderAmount : sum),
+        0,
+      );
+  const received = ledger.summary.amountReceivedFromSeller;
+  const snapPendingToBePaid = Math.max(0, snapTotalAmount - received);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    completedOnly: opts.completedOnly,
+    filterLabel: opts.filterLabel,
+    brand: {
+      id: ledger.brand.id,
+      name: ledger.brand.name,
+    },
+    summary: {
+      totalProducts: ledger.summary.totalProducts,
+      totalOrders: snapOrders.length,
+      completedOrders: snapCompletedOrders,
+      pendingOrders: snapPendingOrders,
+      totalOrderAmount: snapTotalAmount,
+      completedOrderAmount: snapCompletedAmount,
+      pendingOrderAmount: snapPendingOrderAmount,
+      amountReceivedFromSeller: received,
+      pendingToBePaidToUs: snapPendingToBePaid,
+    },
+    products: ledger.products.map((p) => ({
+      id: p.id,
+      name: p.name,
+      imageUrl: p.imageUrl,
+      offerPrice: p.offerPrice,
+      actualPrice: p.actualPrice,
+      dealType: p.dealType,
+      category: p.category,
+      productCode: p.productCode,
+      totalOrders: p.totalOrders,
+      completedOrders: p.completedOrders,
+    })),
+    // Strip internal/admin-only fields (no adminProfit, emails, phones, or addresses).
+    orders: snapOrders.map((o) => ({
+      id: o.id,
+      type: o.type,
+      orderNumber: o.orderNumber,
+      orderDate: o.orderDate,
+      createdAt: o.createdAt,
+      productId: o.productId,
+      productName: o.productName,
+      productImageUrl: o.productImageUrl,
+      productCode: o.productCode,
+      quantity: o.quantity,
+      orderAmount: o.orderAmount,
+      statusLabel: o.statusLabel,
+      statusGroup: o.statusGroup,
+      isCompleted: o.isCompleted,
+      reviewerName: o.reviewerName,
+      mediatorName: o.mediatorName,
+      submittedDealType: o.submittedDealType,
+      reviewLink: o.reviewLink,
+      reviewScreenshotUrl: o.reviewScreenshotUrl,
+      orderScreenshotUrl: o.orderScreenshotUrl,
+      sellerPaymentStatus: o.sellerPaymentStatus,
+      amountReceived: o.amountReceived,
+    })),
+    totalsByMonth: ledger.totalsByMonth,
+    metrics: {
+      completedOrdersCount: snapCompletedOrders,
+      completedOrderVolume: snapCompletedAmount,
+      completedPendingBalance: Math.max(0, snapCompletedAmount - received),
+    },
+  };
+}
+
 router.post(
   '/:id/send-ledger-whatsapp',
   authenticate,
@@ -934,20 +1031,14 @@ router.post(
     try {
       const id = String(req.params.id);
       const body = (req.body ?? {}) as {
-        status?: string;
-        fromDate?: string;
-        toDate?: string;
-        q?: string;
         note?: string;
         includeThumbnails?: boolean;
       };
 
+      // Strictly send COMPLETED orders only, regardless of caller's active tab/filter.
       const ledger = await buildBrandLedgerData({
         brandId: id,
-        status: body.status ?? 'ALL',
-        fromDate: body.fromDate,
-        toDate: body.toDate,
-        q: body.q,
+        status: 'COMPLETED',
         page: 1,
         limit: 100,
         req,
@@ -966,25 +1057,37 @@ router.post(
         return;
       }
 
-      const filterParts = [String(body.status ?? 'ALL').toUpperCase()];
-      if (body.fromDate || body.toDate) {
-        filterParts.push(`${body.fromDate || 'start'} to ${body.toDate || 'today'}`);
-      }
-      if (body.q) filterParts.push(`"${String(body.q).trim().slice(0, 24)}"`);
+      const completedOrders = ledger.filteredOrders.filter((o) => o.isCompleted);
+      const { metrics, ...snapshot } = buildImmutableBrandSnapshot(ledger, {
+        orders: completedOrders,
+        filterLabel: 'COMPLETED',
+        completedOnly: true,
+      });
+
+      const saved = await prisma.sharedBrandLedger.create({
+        data: {
+          brandId: ledger.brand.id,
+          title: `${ledger.brand.name} — Completed Orders Ledger`,
+          filters: { status: 'COMPLETED', completedOnly: true },
+          snapshot,
+        },
+      });
+
+      const relUrl = `/shared/brand-ledger/${saved.id}`;
+      const shareUrl = `${getPublicAppUrl()}${relUrl}`;
 
       const sendRes = await sendBrandLedgerWhatsapp({
         brandName: ledger.brand.name,
         sellerPhone,
-        filterLabel: filterParts.join(' · '),
-        totalOrders: ledger.summary.totalOrders,
-        completedOrders: ledger.summary.completedOrders,
-        totalOrderVolume: ledger.summary.totalOrderVolume,
+        filterLabel: 'COMPLETED',
+        completedOrders: metrics.completedOrdersCount,
+        totalOrderVolume: metrics.completedOrderVolume,
         amountReceivedFromSeller: ledger.summary.amountReceivedFromSeller,
-        pendingAmount: ledger.summary.pendingAmount,
-        orders: ledger.filteredOrders.map((o) => ({
+        pendingAmount: metrics.completedPendingBalance,
+        orders: completedOrders.map((o) => ({
           productName: o.productName,
           orderNumber: o.orderNumber,
-          amount: o.amount,
+          amount: o.orderAmount,
           statusLabel: o.statusLabel,
           productCode: o.productCode,
           productImageUrl: o.productImageUrl,
@@ -992,23 +1095,33 @@ router.post(
         })),
         note: body.note,
         includeThumbnails: Boolean(body.includeThumbnails),
+        shareUrl,
+        completedOnly: true,
       });
 
       if (!sendRes.ok) {
         const statusCode = sendRes.skipped ? 409 : sendRes.timelocked ? 429 : 502;
         res.status(statusCode).json({
           ok: false,
-          error: sendRes.error || 'Failed to send brand ledger on WhatsApp.',
+          error: sendRes.error || 'Failed to send completed ledger on WhatsApp.',
           sentTo: sendRes.sentTo,
+          shareId: saved.id,
+          shareUrl,
         });
         return;
       }
 
       res.json({
         ok: true,
+        shareId: saved.id,
+        shareUrl,
+        url: relUrl,
         sentTo: sendRes.sentTo,
         itemCount: sendRes.itemCount,
         thumbnailsSent: sendRes.thumbnailsSent,
+        completedOrdersCount: metrics.completedOrdersCount,
+        completedOrderVolume: metrics.completedOrderVolume,
+        completedPendingBalance: metrics.completedPendingBalance,
       });
     } catch (err) {
       console.error('Send brand ledger WhatsApp error:', err);
@@ -1055,87 +1168,11 @@ router.post(
       }
       if (body.q) filterParts.push(`"${String(body.q).trim().slice(0, 24)}"`);
       const filterLabel = filterParts.join(' · ');
-
-      // Recompute snapshot totals scoped to the filtered orders while keeping
-      // brand's full amountReceivedFromSeller at snapshot time.
-      const snapTotalAmount = ledger.filteredOrders.reduce(
-        (sum, o) => (o.statusGroup !== 'REJECTED' ? sum + o.orderAmount : sum),
-        0,
-      );
-      const snapCompletedOrders = ledger.filteredOrders.filter(
-        (o) => o.isCompleted,
-      ).length;
-      const snapPendingOrders = ledger.filteredOrders.filter(
-        (o) => o.statusGroup === 'PENDING',
-      ).length;
-      const snapCompletedAmount = ledger.filteredOrders.reduce(
-        (sum, o) => (o.isCompleted ? sum + o.orderAmount : sum),
-        0,
-      );
-      const snapPendingOrderAmount = ledger.filteredOrders.reduce(
-        (sum, o) => (o.statusGroup === 'PENDING' ? sum + o.orderAmount : sum),
-        0,
-      );
-      const received = ledger.summary.amountReceivedFromSeller;
-      const snapPendingToBePaid = Math.max(0, snapTotalAmount - received);
-
-      const snapshot = {
-        generatedAt: new Date().toISOString(),
+      const { metrics: _unusedMetrics, ...snapshot } = buildImmutableBrandSnapshot(ledger, {
+        orders: ledger.filteredOrders,
         filterLabel,
-        brand: {
-          id: ledger.brand.id,
-          name: ledger.brand.name,
-        },
-        summary: {
-          totalProducts: ledger.summary.totalProducts,
-          totalOrders: ledger.filteredOrders.length,
-          completedOrders: snapCompletedOrders,
-          pendingOrders: snapPendingOrders,
-          totalOrderAmount: snapTotalAmount,
-          completedOrderAmount: snapCompletedAmount,
-          pendingOrderAmount: snapPendingOrderAmount,
-          amountReceivedFromSeller: received,
-          pendingToBePaidToUs: snapPendingToBePaid,
-        },
-        products: ledger.products.map((p) => ({
-          id: p.id,
-          name: p.name,
-          imageUrl: p.imageUrl,
-          offerPrice: p.offerPrice,
-          actualPrice: p.actualPrice,
-          dealType: p.dealType,
-          category: p.category,
-          productCode: p.productCode,
-          totalOrders: p.totalOrders,
-          completedOrders: p.completedOrders,
-        })),
-        // Strip internal/admin-only fields (no adminProfit, emails, phones, or addresses).
-        orders: ledger.filteredOrders.map((o) => ({
-          id: o.id,
-          type: o.type,
-          orderNumber: o.orderNumber,
-          orderDate: o.orderDate,
-          createdAt: o.createdAt,
-          productId: o.productId,
-          productName: o.productName,
-          productImageUrl: o.productImageUrl,
-          productCode: o.productCode,
-          quantity: o.quantity,
-          orderAmount: o.orderAmount,
-          statusLabel: o.statusLabel,
-          statusGroup: o.statusGroup,
-          isCompleted: o.isCompleted,
-          reviewerName: o.reviewerName,
-          mediatorName: o.mediatorName,
-          submittedDealType: o.submittedDealType,
-          reviewLink: o.reviewLink,
-          reviewScreenshotUrl: o.reviewScreenshotUrl,
-          orderScreenshotUrl: o.orderScreenshotUrl,
-          sellerPaymentStatus: o.sellerPaymentStatus,
-          amountReceived: o.amountReceived,
-        })),
-        totalsByMonth: ledger.totalsByMonth,
-      };
+        completedOnly: statusFilter === 'COMPLETED',
+      });
 
       const saved = await prisma.sharedBrandLedger.create({
         data: {

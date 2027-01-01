@@ -253,32 +253,67 @@ export function SharedBrandLedgerPage() {
           />
         ) : (
           <>
+            {(() => {
+              const isCompletedSnapshot =
+                snapshot.completedOnly === true ||
+                String(snapshot.filterLabel ?? '').toUpperCase() === 'COMPLETED' ||
+                (snapshot.orders.length > 0 &&
+                  snapshot.orders.every((o) => o.isCompleted));
+              const visibleOrders = isCompletedSnapshot
+                ? snapshot.orders.filter((o) => o.isCompleted)
+                : snapshot.orders;
+              const completedAmt =
+                snapshot.summary.completedOrderAmount ??
+                snapshot.summary.totalOrderAmount;
+              const completedPending = Math.max(
+                0,
+                completedAmt - snapshot.summary.amountReceivedFromSeller,
+              );
+              return (
+                <>
             <div className="flex flex-col gap-1">
-              <h1 className="sv-h1 text-ink m-0">{snapshot.brand.name} — Brand Ledger</h1>
+              <h1 className="sv-h1 text-ink m-0">
+                {snapshot.brand.name} —{' '}
+                {isCompletedSnapshot ? 'Completed Orders Ledger' : 'Brand Ledger'}
+              </h1>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="sv-label text-ink-secondary">
                   Generated: {generatedLabel}
                 </span>
                 {snapshot.filterLabel && (
-                  <Chip tone="neutral">Filter: {snapshot.filterLabel}</Chip>
+                  <Chip tone={isCompletedSnapshot ? 'success' : 'neutral'}>
+                    {isCompletedSnapshot ? 'Completed Orders Only' : `Filter: ${snapshot.filterLabel}`}
+                  </Chip>
                 )}
               </div>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <Card className="p-4 flex flex-col gap-1">
-                <span className="sv-micro text-ink-tertiary">Total Orders</span>
+                <span className="sv-micro text-ink-tertiary">
+                  {isCompletedSnapshot ? 'Completed Orders' : 'Total Orders'}
+                </span>
                 <span className="sv-h1 text-ink tabular-nums">
-                  {snapshot.summary.totalOrders}
+                  {isCompletedSnapshot
+                    ? visibleOrders.length
+                    : snapshot.summary.totalOrders}
                 </span>
-                <span className="sv-micro text-accent tabular-nums">
-                  {snapshot.summary.completedOrders} completed · {snapshot.summary.pendingOrders} pending
-                </span>
+                {!isCompletedSnapshot && (
+                  <span className="sv-micro text-accent tabular-nums">
+                    {snapshot.summary.completedOrders} completed · {snapshot.summary.pendingOrders} pending
+                  </span>
+                )}
               </Card>
               <Card className="p-4 flex flex-col gap-1">
-                <span className="sv-micro text-ink-tertiary">Total Order Amount</span>
+                <span className="sv-micro text-ink-tertiary">
+                  {isCompletedSnapshot ? 'Completed Order Amount' : 'Total Order Amount'}
+                </span>
                 <span className="sv-h1 text-ink tabular-nums">
-                  {formatINR(snapshot.summary.totalOrderAmount)}
+                  {formatINR(
+                    isCompletedSnapshot
+                      ? completedAmt
+                      : snapshot.summary.totalOrderAmount,
+                  )}
                 </span>
               </Card>
               <Card className="p-4 flex flex-col gap-1">
@@ -288,9 +323,17 @@ export function SharedBrandLedgerPage() {
                 </span>
               </Card>
               <Card className="p-4 flex flex-col gap-1">
-                <span className="sv-micro text-ink-tertiary">Pending to be Paid to Us</span>
+                <span className="sv-micro text-ink-tertiary">
+                  {isCompletedSnapshot
+                    ? 'Completed Pending Balance'
+                    : 'Pending to be Paid to Us'}
+                </span>
                 <span className="sv-h1 text-warning tabular-nums">
-                  {formatINR(snapshot.summary.pendingToBePaidToUs)}
+                  {formatINR(
+                    isCompletedSnapshot
+                      ? completedPending
+                      : snapshot.summary.pendingToBePaidToUs,
+                  )}
                 </span>
               </Card>
             </div>
@@ -337,9 +380,11 @@ export function SharedBrandLedgerPage() {
 
             <section className="flex flex-col gap-3" aria-label="Orders snapshot">
               <h2 className="sv-h2 text-ink m-0">
-                Orders ({snapshot.orders.length})
+                {isCompletedSnapshot
+                  ? `Completed Orders (${visibleOrders.length})`
+                  : `Orders (${visibleOrders.length})`}
               </h2>
-              {snapshot.orders.length === 0 ? (
+              {visibleOrders.length === 0 ? (
                 <EmptyState
                   title="No orders in this snapshot"
                   description="No brand orders matched the selected filter when this snapshot was created."
@@ -349,11 +394,11 @@ export function SharedBrandLedgerPage() {
                   <Table
                     ariaLabel="Shared brand orders snapshot"
                     columns={columns}
-                    rows={snapshot.orders}
+                    rows={visibleOrders}
                     keyExtractor={(o) => `${o.type}-${o.id}`}
                   />
                   <div className="sv-mobile-cards">
-                    {snapshot.orders.map((o) => (
+                    {visibleOrders.map((o) => (
                       <Card key={`${o.type}-${o.id}`} className="p-4 flex flex-col gap-2">
                         <div className="flex items-start gap-3">
                           {o.productImageUrl ? (
@@ -433,6 +478,9 @@ export function SharedBrandLedgerPage() {
                 </>
               )}
             </section>
+                </>
+              );
+            })()}
           </>
         )}
       </main>

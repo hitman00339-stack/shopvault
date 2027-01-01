@@ -856,6 +856,7 @@ export interface BrandLedgerResponse {
 
 export interface SharedBrandLedgerSnapshot {
   generatedAt: string;
+  completedOnly?: boolean;
   filterLabel?: string;
   brand: { id: string; name: string };
   summary: {
@@ -1000,9 +1001,15 @@ export async function sendBrandLedgerWhatsapp(
   },
 ): Promise<{
   ok: boolean;
+  shareId: string;
+  shareUrl: string;
+  url: string;
   sentTo: string;
   itemCount: number;
   thumbnailsSent: number;
+  completedOrdersCount: number;
+  completedOrderVolume: number;
+  completedPendingBalance: number;
 }> {
   return apiClient(
     `/api/brands/${encodeURIComponent(id)}/send-ledger-whatsapp`,
