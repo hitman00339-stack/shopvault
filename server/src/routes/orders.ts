@@ -27,6 +27,7 @@ import {
   triggerHindiVoiceCall,
 } from '../utils/voiceCall';
 import { parsePaginationParams } from '../utils/pagination';
+import { getPublicVisiblePrice } from '../utils/publicPrice';
 import {
   createAndSendOrderConfirmation,
   notifySellerOrderVerified,
@@ -77,6 +78,7 @@ type OrderRecordWithUser = {
   adminVerificationStatus: string;
   payoutStatus: string;
   userPayoutStatus: string;
+  userPayoutPaidAt?: Date | null;
   mediatorPayoutStatus: string;
   sellerPaymentStatus: string;
   refundStatus: string;
@@ -105,11 +107,14 @@ type OrderRecordWithUser = {
     quotedSellerCommission: number | null;
   } | null;
   user?: {
+    id?: string;
     name: string;
     email: string;
-    bankName: string | null;
-    accountNumber: string | null;
-    ifscCode: string | null;
+    phone?: string | null;
+    role?: string;
+    bankName?: string | null;
+    accountNumber?: string | null;
+    ifscCode?: string | null;
   };
   product?: Record<string, unknown> | null;
 };
@@ -143,6 +148,7 @@ const ORDER_LIST_SELECT = {
   adminVerificationStatus: true,
   payoutStatus: true,
   userPayoutStatus: true,
+  userPayoutPaidAt: true,
   mediatorPayoutStatus: true,
   sellerPaymentStatus: true,
   refundStatus: true,
@@ -242,10 +248,12 @@ const ORDER_PRODUCT_SUMMARY_SELECT = {
   imageUrl: true,
   updatedAt: true,
   sourcePlatform: true,
+  catalogType: true,
   pricingMode: true,
   offerPrice: true,
   actualPrice: true,
   dealModel: true,
+  adminEarningType: true,
   dealFee: true,
   dealCategory: true,
   brandId: true,
@@ -272,9 +280,12 @@ type SerializableProductRecord = {
   imageUrl?: string;
   updatedAt?: Date | string;
   sourcePlatform?: string;
+  catalogType?: string;
+  pricingMode?: string;
   offerPrice?: number;
   actualPrice?: number;
   dealModel?: string;
+  adminEarningType?: string;
   dealFee?: number;
   dealCategory?: string;
   brandId?: string;
@@ -301,6 +312,47 @@ function sanitizeProductRelation(
   delete sanitized.sellerCommission;
   delete sanitized.sellerDealAmount;
   return sanitized;
+}
+
+function isOrderCompletedStrict(o: {
+  adminVerificationStatus?: string | null;
+  reviewApprovalStatus?: string | null;
+  finalReviewScreenshotUrl?: string | null;
+}): boolean {
+  return (
+    String(o.adminVerificationStatus ?? '').toUpperCase() === 'VERIFIED' &&
+    Boolean(o.finalReviewScreenshotUrl?.trim()) &&
+    String(o.reviewApprovalStatus ?? '').toUpperCase() === 'APPROVED'
+  );
+}
+
+function computeOrderUserPayable(
+  orderAmountRaw: number | null | undefined,
+  product: SerializableProductRecord | null | undefined,
+): {
+  orderAmount: number;
+  visibleAmount: number | null;
+  amountToPayUser: number;
+  amountToPayUserUnavailable: boolean;
+} {
+  const orderAmount = Number.isFinite(Number(orderAmountRaw))
+    ? Math.max(0, Number(orderAmountRaw))
+    : 0;
+  const visibleAmount = product ? getPublicVisiblePrice(product) : 0;
+  if (visibleAmount === null) {
+    return {
+      orderAmount,
+      visibleAmount: null,
+      amountToPayUser: 0,
+      amountToPayUserUnavailable: true,
+    };
+  }
+  return {
+    orderAmount,
+    visibleAmount,
+    amountToPayUser: Math.max(0, orderAmount - visibleAmount),
+    amountToPayUserUnavailable: false,
+  };
 }
 
 function serializeOrder(
@@ -379,7 +431,6 @@ function serializeOrder(
     forUserPhone: o.forUserPhone ?? undefined,
     createdByRole: (o.createdByRole || 'user') as 'user' | 'mediator' | 'admin',
     orderDate: o.orderDate,
-    orderAmount: o.orderAmount,
     ...(o.priceRequestId ? { priceRequestId: o.priceRequestId } : {}),
     ...(quotedMrpResolved !== undefined ? { quotedMrp: quotedMrpResolved } : {}),
     ...(quotedOfferResolved !== undefined
@@ -420,8 +471,13 @@ function serializeOrder(
       | 'PAID_TO_USER'
       | 'COMMISSION_PAID',
     userPayoutStatus: (o.userPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
+    userPayoutPaidAt: o.userPayoutPaidAt
+      ? o.userPayoutPaidAt.toISOString()
+      : null,
     mediatorPayoutStatus: (o.mediatorPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
     sellerPaymentStatus: (o.sellerPaymentStatus || 'UNPAID') as 'UNPAID' | 'PAID',
+    ...computeOrderUserPayable(o.orderAmount, rawProduct),
+    isCompleted: isOrderCompletedStrict(o),
     refundStatus: o.refundStatus as
       | 'NONE'
       | 'REQUESTED'
@@ -458,6 +514,17 @@ function serializeOrder(
           ifscCode: o.user.ifscCode ?? undefined,
         }
       : undefined,
+    ...(includeAdminFields && o.user
+      ? {
+          user: {
+            id: o.user.id ?? o.userId,
+            name: o.user.name,
+            email: o.user.email,
+            phone: o.user.phone ?? null,
+            role: o.user.role ?? o.createdByRole ?? 'user',
+          },
+        }
+      : {}),
     ...(sanitizedProduct ? { product: sanitizedProduct } : {}),
   };
 
@@ -1191,6 +1258,11 @@ interface PublicSharedLedgerRow {
   adminVerificationStatus: string;
   reviewApprovalStatus: string;
   payoutStatus: string;
+  userPayoutStatus?: string;
+  userPayoutPaidAt?: string | null;
+  visibleAmount?: number | null;
+  amountToPayUser?: number;
+  isCompleted?: boolean;
   refundStatus: string;
 }
 
@@ -1322,6 +1394,21 @@ function sanitizeSnapshotOrderRow(
         : 'NONE',
     payoutStatus:
       typeof r.payoutStatus === 'string' ? r.payoutStatus : 'PENDING',
+    ...(typeof r.userPayoutStatus === 'string'
+      ? { userPayoutStatus: r.userPayoutStatus }
+      : {}),
+    ...(typeof r.userPayoutPaidAt === 'string' || r.userPayoutPaidAt === null
+      ? { userPayoutPaidAt: r.userPayoutPaidAt as string | null }
+      : {}),
+    ...(typeof r.visibleAmount === 'number' || r.visibleAmount === null
+      ? { visibleAmount: r.visibleAmount as number | null }
+      : {}),
+    ...(typeof r.amountToPayUser === 'number'
+      ? { amountToPayUser: r.amountToPayUser }
+      : {}),
+    ...(typeof r.isCompleted === 'boolean'
+      ? { isCompleted: r.isCompleted }
+      : {}),
     refundStatus:
       typeof r.refundStatus === 'string' ? r.refundStatus : 'NONE',
   };
@@ -1442,8 +1529,14 @@ async function buildSharedLedgerSnapshot(
           name: true,
           imageUrl: true,
           sourcePlatform: true,
+          catalogType: true,
+          pricingMode: true,
+          offerPrice: true,
+          actualPrice: true,
+          dealFee: true,
           dealCategory: true,
           dealModel: true,
+          adminEarningType: true,
           updatedAt: true,
           brand: { select: { id: true, name: true } },
         },
@@ -1552,6 +1645,21 @@ async function buildSharedLedgerSnapshot(
       adminVerificationStatus: o.adminVerificationStatus,
       reviewApprovalStatus: o.reviewApprovalStatus,
       payoutStatus: o.payoutStatus,
+      userPayoutStatus: o.userPayoutStatus || 'UNPAID',
+      userPayoutPaidAt: o.userPayoutPaidAt
+        ? o.userPayoutPaidAt.toISOString()
+        : null,
+      ...(() => {
+        const payable = computeOrderUserPayable(
+          o.orderAmount,
+          o.product as SerializableProductRecord | null | undefined,
+        );
+        return {
+          visibleAmount: payable.visibleAmount,
+          amountToPayUser: payable.amountToPayUser,
+        };
+      })(),
+      isCompleted: isOrderCompletedStrict(o),
       refundStatus: o.refundStatus,
     };
   });
@@ -2304,15 +2412,25 @@ async function handleGetAdminOrders(
     const rawSubmittedStart =
       typeof req.query.submittedStartDate === 'string'
         ? req.query.submittedStartDate
-        : '';
+        : typeof req.query.submittedFrom === 'string'
+          ? req.query.submittedFrom
+          : '';
     const rawSubmittedEnd =
       typeof req.query.submittedEndDate === 'string'
         ? req.query.submittedEndDate
-        : '';
+        : typeof req.query.submittedTo === 'string'
+          ? req.query.submittedTo
+          : '';
     const brandId =
       typeof req.query.brandId === 'string' ? req.query.brandId.trim() : '';
     const productId =
       typeof req.query.productId === 'string' ? req.query.productId.trim() : '';
+    const userId =
+      typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+    const userSearch =
+      typeof req.query.userSearch === 'string'
+        ? req.query.userSearch.trim().toLowerCase()
+        : '';
     const mediatorId =
       typeof req.query.mediatorId === 'string'
         ? req.query.mediatorId.trim()
@@ -2321,13 +2439,35 @@ async function handleGetAdminOrders(
       typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
     const endDate =
       typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
-    const search =
+    const searchRaw =
       typeof req.query.search === 'string'
-        ? req.query.search.trim().toLowerCase()
-        : '';
+        ? req.query.search
+        : typeof req.query.q === 'string'
+          ? req.query.q
+          : '';
+    const search = searchRaw.trim().toLowerCase();
     const completedOnly =
       forceCompletedOnly ||
       String(req.query.completedOnly ?? '').toLowerCase() === 'true';
+    const rawCompletionFilter = String(
+      req.query.completionFilter ?? req.query.statusFilter ?? 'ALL',
+    )
+      .trim()
+      .toUpperCase();
+    const completionFilter = completedOnly
+      ? 'COMPLETED'
+      : new Set([
+            'ALL',
+            'COMPLETED',
+            'COMPLETED_UNPAID',
+            'USER_PAID',
+            'NOT_COMPLETED',
+          ]).has(rawCompletionFilter)
+        ? rawCompletionFilter
+        : 'ALL';
+    const useEnvelope =
+      String(req.query.includeMeta ?? '').toLowerCase() === 'true' ||
+      String(req.query.envelope ?? '') === '1';
 
     const gte = parseSubmittedBoundaryDate(rawSubmittedStart, 'start');
     const lte = parseSubmittedBoundaryDate(rawSubmittedEnd, 'end');
@@ -2350,17 +2490,16 @@ async function handleGetAdminOrders(
       };
     }
 
-    if (completedOnly) {
-      where.adminVerificationStatus = 'VERIFIED';
-      where.reviewApprovalStatus = 'APPROVED';
-    }
-
     if (brandId) {
       where.product = { brandId };
     }
 
     if (productId) {
       where.productId = productId;
+    }
+
+    if (userId) {
+      where.userId = userId;
     }
 
     if (mediatorId || resolvedMediatorName) {
@@ -2402,8 +2541,11 @@ async function handleGetAdminOrders(
         },
         user: {
           select: {
+            id: true,
             name: true,
             email: true,
+            phone: true,
+            role: true,
             bankName: true,
             accountNumber: true,
             ifscCode: true,
@@ -2418,13 +2560,28 @@ async function handleGetAdminOrders(
       skip,
     });
 
-    const filtered = orders.filter((o) => {
+    const baseFiltered = orders.filter((o) => {
       if (startDate || endDate) {
         const rawDate = (
           o.orderDate || o.submittedAt.toISOString().slice(0, 10)
         ).slice(0, 10);
         if (startDate && rawDate < startDate) return false;
         if (endDate && rawDate > endDate) return false;
+      }
+      if (userSearch) {
+        const uHay = [
+          o.user?.name ?? '',
+          o.user?.email ?? '',
+          o.user?.phone ?? '',
+          o.reviewerProfileName ?? '',
+          o.forUserName ?? '',
+          o.forUserPhone ?? '',
+          o.whatsappNumber ?? '',
+          o.userEmail ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!uHay.includes(userSearch)) return false;
       }
       if (search) {
         const prodName = (o.product?.name ?? '').toLowerCase();
@@ -2449,7 +2606,73 @@ async function handleGetAdminOrders(
       return true;
     });
 
-    res.json(filtered.map((o) => serializeOrder(o, true, req)));
+    let completedCount = 0;
+    let completedUnpaidCount = 0;
+    let userPaidCount = 0;
+    let notCompletedCount = 0;
+    const usersMap = new Map<
+      string,
+      { id: string; name: string; email: string; phone: string | null; role: string }
+    >();
+
+    for (const o of baseFiltered) {
+      const done = isOrderCompletedStrict(o);
+      const paid = String(o.userPayoutStatus ?? 'UNPAID').toUpperCase() === 'PAID';
+      if (done) {
+        completedCount += 1;
+        if (!paid) completedUnpaidCount += 1;
+      } else {
+        notCompletedCount += 1;
+      }
+      if (paid) userPaidCount += 1;
+      if (o.user?.id && !usersMap.has(o.user.id)) {
+        usersMap.set(o.user.id, {
+          id: o.user.id,
+          name: o.user.name || o.reviewerProfileName || 'Member',
+          email: o.user.email || o.userEmail || '',
+          phone: o.user.phone ?? null,
+          role: o.user.role || o.createdByRole || 'user',
+        });
+      }
+    }
+
+    const counts = {
+      total: baseFiltered.length,
+      completed: completedCount,
+      completedUnpaid: completedUnpaidCount,
+      userPaid: userPaidCount,
+      notCompleted: notCompletedCount,
+    };
+
+    const filtered = baseFiltered.filter((o) => {
+      if (completionFilter === 'ALL') return true;
+      const done = isOrderCompletedStrict(o);
+      const paid = String(o.userPayoutStatus ?? 'UNPAID').toUpperCase() === 'PAID';
+      if (completionFilter === 'COMPLETED') return done;
+      if (completionFilter === 'COMPLETED_UNPAID') return done && !paid;
+      if (completionFilter === 'USER_PAID') return paid;
+      if (completionFilter === 'NOT_COMPLETED') return !done;
+      return true;
+    });
+
+    res.setHeader('X-Count-Total', String(counts.total));
+    res.setHeader('X-Count-Completed', String(counts.completed));
+    res.setHeader('X-Count-Completed-Unpaid', String(counts.completedUnpaid));
+    res.setHeader('X-Count-User-Paid', String(counts.userPaid));
+    res.setHeader('X-Count-Not-Completed', String(counts.notCompleted));
+
+    const serialized = filtered.map((o) => serializeOrder(o, true, req));
+    if (useEnvelope) {
+      res.json({
+        items: serialized,
+        counts,
+        users: Array.from(usersMap.values()).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+      });
+      return;
+    }
+    res.json(serialized);
   } catch (err) {
     console.error('Get all orders error:', err);
     res.status(500).json({ error: 'Failed to fetch orders.' });
@@ -3423,6 +3646,83 @@ router.patch(
   },
 );
 
+async function handleUpdateUserPayout(
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const id = String(req.params.id);
+    const body = (req.body ?? {}) as { status?: string; note?: string };
+    const rawStatus = String(body.status ?? '').trim().toUpperCase();
+    if (rawStatus !== 'PAID' && rawStatus !== 'UNPAID') {
+      res.status(400).json({ error: 'status must be PAID or UNPAID.' });
+      return;
+    }
+
+    const existing = await prisma.order.findUnique({
+      where: { id },
+      select: { id: true, payoutStatus: true },
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const nextPayoutStatus =
+      rawStatus === 'PAID'
+        ? 'PAID_TO_USER'
+        : existing.payoutStatus === 'PAID_TO_USER'
+          ? 'PENDING'
+          : existing.payoutStatus;
+
+    const updated = await prisma.order.update({
+      where: { id },
+      data: {
+        userPayoutStatus: rawStatus,
+        userPayoutPaidAt: rawStatus === 'PAID' ? new Date() : null,
+        payoutStatus: nextPayoutStatus,
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            role: true,
+            bankName: true,
+            accountNumber: true,
+            ifscCode: true,
+          },
+        },
+        product: { select: ADMIN_ORDER_PRODUCT_SELECT },
+      },
+    });
+
+    res.json({
+      ...serializeOrder(updated, true, req),
+      message: rawStatus === 'PAID' ? 'Marked User Paid ✅' : 'Marked User Unpaid',
+    });
+  } catch (err) {
+    console.error('Update user payout error:', err);
+    res.status(500).json({ error: 'Failed to update user payout status.' });
+  }
+}
+
+router.patch(
+  '/admin/:id/user-payout',
+  authenticate,
+  requireRole('admin'),
+  handleUpdateUserPayout,
+);
+
+router.patch(
+  '/:id/user-payout',
+  authenticate,
+  requireRole('admin'),
+  handleUpdateUserPayout,
+);
+
 router.patch(
   '/:id/payout-status',
   authenticate,
@@ -3443,6 +3743,7 @@ router.patch(
       if (userPayoutStatus && valid.has(userPayoutStatus.toUpperCase())) {
         const nextUser = userPayoutStatus.toUpperCase();
         data.userPayoutStatus = nextUser;
+        data.userPayoutPaidAt = nextUser === 'PAID' ? new Date() : null;
         if (nextUser === 'PAID') {
           data.payoutStatus = 'PAID_TO_USER';
         }

@@ -122,6 +122,7 @@ model Order {
   adminVerificationStatus  String    @default("PENDING")
   payoutStatus             String    @default("PENDING")
   userPayoutStatus         String    @default("UNPAID")
+  userPayoutPaidAt         DateTime?
   mediatorPayoutStatus     String    @default("UNPAID")
   sellerPaymentStatus      String    @default("UNPAID")
   refundStatus             String    @default("NONE")

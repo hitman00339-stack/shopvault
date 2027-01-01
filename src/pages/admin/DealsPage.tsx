@@ -2,8 +2,10 @@ import { useMemo, useState, type CSSProperties } from 'react';
 import { getLiveSiteOrigin } from '../../lib/constants';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -13,7 +15,6 @@ import {
   RotateCcw,
   Search,
   Share2,
-  ShieldAlert,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -42,13 +43,18 @@ import {
   approveOrderReview,
   createSharedLedgerLink,
   deriveEscrowOrderState,
-  fetchAllOrders,
+  fetchAllOrdersWithMeta,
   fetchBrands,
   fetchProducts,
   fetchUserMediators,
   updateOrderFinancials,
   updateOrderTriplePayoutStatus,
+  updateOrderUserPayout,
+  type AdminCompletionFilter,
+  type AdminOrderFilterCounts,
+  type AdminOrdersEnvelope,
 } from '../../lib/api';
+import { getPublicVisiblePrice } from '../../lib/publicPrice';
 import { queryKeys } from '../../lib/queryClient';
 import { useDebounce } from '../../lib/useDebounce';
 import {
@@ -62,15 +68,37 @@ import {
   sortMediatorsKaleenFirst,
 } from '../../lib/utils';
 
-type LedgerFilter = 'All' | DealStatus;
-
-const STATUS_TABS: LedgerFilter[] = [
-  'All',
-  'Active',
-  'Pending',
-  'Completed',
-  'Disputed',
+const COMPLETION_PILLS: Array<{
+  value: AdminCompletionFilter;
+  label: string;
+  countKey: keyof AdminOrderFilterCounts;
+}> = [
+  { value: 'ALL', label: 'All', countKey: 'total' },
+  { value: 'COMPLETED', label: 'Completed', countKey: 'completed' },
+  {
+    value: 'COMPLETED_UNPAID',
+    label: 'Completed · Unpaid',
+    countKey: 'completedUnpaid',
+  },
+  { value: 'USER_PAID', label: 'User Paid', countKey: 'userPaid' },
+  { value: 'NOT_COMPLETED', label: 'Not Completed', countKey: 'notCompleted' },
 ];
+
+function isOrderCompletedStrict(order: OrderSubmission): boolean {
+  if (typeof order.isCompleted === 'boolean') return order.isCompleted;
+  return (
+    (order.adminVerificationStatus ?? 'PENDING').toUpperCase() === 'VERIFIED' &&
+    Boolean(order.finalReviewScreenshotUrl?.trim()) &&
+    (order.reviewApprovalStatus ?? 'NONE').toUpperCase() === 'APPROVED'
+  );
+}
+
+function formatPaidDate(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+}
 
 function deriveDealStatus(order: OrderSubmission): DealStatus {
   if (
@@ -79,10 +107,7 @@ function deriveDealStatus(order: OrderSubmission): DealStatus {
   ) {
     return 'Disputed';
   }
-  if (
-    order.reviewApprovalStatus === 'APPROVED' ||
-    order.payoutStatus === 'PAID_TO_USER'
-  ) {
+  if (isOrderCompletedStrict(order)) {
     return 'Completed';
   }
   if (order.adminVerificationStatus === 'VERIFIED') {
@@ -134,6 +159,9 @@ interface EnrichedLedgerEntry {
   reviewCountdown: ReturnType<typeof getReviewCountdownInfo>;
   daysLeft: number;
   finances: ReturnType<typeof calculateOrderFinances>;
+  visibleAmount: number | null;
+  amountToPayUser: number;
+  isCompleted: boolean;
 }
 
 function toSubmittedBoundaryIso(
@@ -157,7 +185,12 @@ function toLocalYmd(isoOrDate?: string): string {
 export function AdminDealsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<LedgerFilter>('All');
+  const shouldReduceMotion = useReducedMotion();
+  const [completionFilter, setCompletionFilter] =
+    useState<AdminCompletionFilter>('ALL');
+  const [selectedUserId, setSelectedUserId] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const debouncedUserSearch = useDebounce(userSearch, 250);
   const [selectedBrandId, setSelectedBrandId] = useState('');
   const [selectedMediatorId, setSelectedMediatorId] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -176,21 +209,41 @@ export function AdminDealsPage() {
     [submittedEndDate],
   );
 
-  const ordersQueryKey = queryKeys.adminOrdersFiltered(
-    submittedStartDate,
-    submittedEndDate,
-  );
+  const ordersQueryKey = [
+    ...queryKeys.adminOrdersFiltered(submittedStartDate, submittedEndDate),
+    'meta',
+    selectedUserId,
+    debouncedUserSearch,
+    completionFilter,
+    selectedBrandId,
+    selectedMediatorId,
+    startDate,
+    endDate,
+    debouncedQuery,
+  ] as const;
 
-  const { data: orders = [], isLoading: ordersLoading } = useQuery({
+  const { data: ordersEnvelope, isLoading: ordersLoading } = useQuery({
     queryKey: ordersQueryKey,
     queryFn: () =>
-      fetchAllOrders({
+      fetchAllOrdersWithMeta({
         submittedStartDate: submittedStartIso,
         submittedEndDate: submittedEndIso,
+        userId: selectedUserId || undefined,
+        userSearch: debouncedUserSearch || undefined,
+        completionFilter,
+        brandId: selectedBrandId || undefined,
+        mediatorId: selectedMediatorId || undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        search: debouncedQuery || undefined,
         take: 100,
       }),
     placeholderData: (prev) => prev,
   });
+
+  const orders = ordersEnvelope?.items ?? [];
+  const serverCounts = ordersEnvelope?.counts;
+  const userOptions = ordersEnvelope?.users ?? [];
 
   const { data: products = [], isLoading: productsLoading } = useQuery({
     queryKey: queryKeys.products,
@@ -245,29 +298,40 @@ export function AdminDealsPage() {
   );
 
   const replaceOrderInCache = (updated: OrderSubmission) => {
-    const updater = (prev: OrderSubmission[] = []) =>
-      prev.map((item) =>
-        item.id === updated.id
-          ? {
-              ...item,
-              ...updated,
-              userBank: updated.userBank ?? item.userBank,
-              product: updated.product ?? item.product,
-            }
-          : item,
-      );
-    queryClient.setQueryData<OrderSubmission[]>(ordersQueryKey, updater);
-    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, updater);
+    const mergeItem = (item: OrderSubmission) =>
+      item.id === updated.id
+        ? {
+            ...item,
+            ...updated,
+            userBank: updated.userBank ?? item.userBank,
+            product: updated.product ?? item.product,
+          }
+        : item;
+    queryClient.setQueryData<AdminOrdersEnvelope>(ordersQueryKey, (prev) => {
+      if (!prev) return prev;
+      return { ...prev, items: prev.items.map(mergeItem) };
+    });
+    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, (prev = []) =>
+      prev.map(mergeItem),
+    );
   };
 
   const patchOrderInCache = (
     orderId: string,
     patch: Partial<OrderSubmission>,
   ) => {
-    const updater = (prev: OrderSubmission[] = []) =>
-      prev.map((item) => (item.id === orderId ? { ...item, ...patch } : item));
-    queryClient.setQueryData<OrderSubmission[]>(ordersQueryKey, updater);
-    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, updater);
+    queryClient.setQueryData<AdminOrdersEnvelope>(ordersQueryKey, (prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === orderId ? { ...item, ...patch } : item,
+        ),
+      };
+    });
+    queryClient.setQueryData<OrderSubmission[]>(queryKeys.adminOrders, (prev = []) =>
+      prev.map((item) => (item.id === orderId ? { ...item, ...patch } : item)),
+    );
   };
 
   const enrichedOrders = useMemo<EnrichedLedgerEntry[]>(() => {
@@ -298,13 +362,29 @@ export function AdminDealsPage() {
         withQuotedOrderPricing(order, product),
         order.mediatorCommission ?? 0,
       );
+      const visibleAmount =
+        order.visibleAmount !== undefined
+          ? order.visibleAmount
+          : product
+            ? getPublicVisiblePrice(product)
+            : 0;
+      const amountToPayUser =
+        typeof order.amountToPayUser === 'number'
+          ? order.amountToPayUser
+          : visibleAmount === null
+            ? 0
+            : Math.max(0, Number(order.orderAmount || 0) - visibleAmount);
+      const isCompleted = isOrderCompletedStrict(order);
       const customerName =
+        order.user?.name ||
         order.forUserName ||
         order.reviewerProfileName ||
         order.userEmail ||
         'Member';
       const roleLabel: 'Mediator' | 'User' =
-        order.createdByRole === 'mediator' ? 'Mediator' : 'User';
+        (order.user?.role ?? order.createdByRole) === 'mediator'
+          ? 'Mediator'
+          : 'User';
       const reference = order.orderId || `#${order.id.slice(-6)}`;
 
       return {
@@ -323,6 +403,9 @@ export function AdminDealsPage() {
         reviewCountdown,
         daysLeft,
         finances,
+        visibleAmount,
+        amountToPayUser,
+        isCompleted,
       };
     });
   }, [orders, productById, brandById]);
@@ -338,11 +421,43 @@ export function AdminDealsPage() {
 
   const filteredRows = useMemo(() => {
     const q = debouncedQuery.trim().toLowerCase();
+    const uq = debouncedUserSearch.trim().toLowerCase();
     const targetMedName = selectedMediator?.name.trim().toLowerCase() ?? '';
 
     return enrichedOrders.filter((entry) => {
-      if (statusFilter !== 'All' && entry.dealStatus !== statusFilter) {
+      if (completionFilter === 'COMPLETED' && !entry.isCompleted) return false;
+      if (
+        completionFilter === 'COMPLETED_UNPAID' &&
+        (!entry.isCompleted || entry.order.userPayoutStatus === 'PAID')
+      ) {
         return false;
+      }
+      if (
+        completionFilter === 'USER_PAID' &&
+        entry.order.userPayoutStatus !== 'PAID'
+      ) {
+        return false;
+      }
+      if (completionFilter === 'NOT_COMPLETED' && entry.isCompleted) {
+        return false;
+      }
+      if (selectedUserId && entry.order.userId !== selectedUserId) {
+        return false;
+      }
+      if (uq) {
+        const uHay = [
+          entry.order.user?.name ?? '',
+          entry.order.user?.email ?? '',
+          entry.order.user?.phone ?? '',
+          entry.order.reviewerProfileName ?? '',
+          entry.order.forUserName ?? '',
+          entry.order.forUserPhone ?? '',
+          entry.order.whatsappNumber ?? '',
+          entry.order.userEmail ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!uHay.includes(uq)) return false;
       }
       if (
         selectedBrandId &&
@@ -395,7 +510,9 @@ export function AdminDealsPage() {
     });
   }, [
     enrichedOrders,
-    statusFilter,
+    completionFilter,
+    selectedUserId,
+    debouncedUserSearch,
     selectedBrandId,
     selectedMediatorId,
     selectedMediator,
@@ -406,8 +523,35 @@ export function AdminDealsPage() {
     debouncedQuery,
   ]);
 
+  const filterCounts: AdminOrderFilterCounts = useMemo(() => {
+    if (serverCounts) return serverCounts;
+    let completed = 0;
+    let completedUnpaid = 0;
+    let userPaid = 0;
+    let notCompleted = 0;
+    for (const e of enrichedOrders) {
+      const paid = e.order.userPayoutStatus === 'PAID';
+      if (e.isCompleted) {
+        completed += 1;
+        if (!paid) completedUnpaid += 1;
+      } else {
+        notCompleted += 1;
+      }
+      if (paid) userPaid += 1;
+    }
+    return {
+      total: enrichedOrders.length,
+      completed,
+      completedUnpaid,
+      userPaid,
+      notCompleted,
+    };
+  }, [serverCounts, enrichedOrders]);
+
   const hasAnyActiveFilter = Boolean(
-    statusFilter !== 'All' ||
+    completionFilter !== 'ALL' ||
+      selectedUserId ||
+      userSearch.trim() ||
       selectedBrandId ||
       selectedMediatorId ||
       startDate ||
@@ -418,7 +562,9 @@ export function AdminDealsPage() {
   );
 
   const resetAllFilters = () => {
-    setStatusFilter('All');
+    setCompletionFilter('ALL');
+    setSelectedUserId('');
+    setUserSearch('');
     setSelectedBrandId('');
     setSelectedMediatorId('');
     setStartDate('');
@@ -429,34 +575,27 @@ export function AdminDealsPage() {
   };
 
   const summary = useMemo(() => {
-    let pendingVerify = 0;
-    let dueOrOverdue = 0;
-    let totalGmv = 0;
+    let totalPayable = 0;
+    let unpaidPayable = 0;
     let netProfit = 0;
 
-    for (const entry of enrichedOrders) {
-      totalGmv += entry.order.orderAmount;
+    for (const entry of filteredRows) {
+      totalPayable += entry.amountToPayUser;
+      if (entry.order.userPayoutStatus !== 'PAID') {
+        unpaidPayable += entry.amountToPayUser;
+      }
       netProfit += entry.finances.adminProfit;
-      if ((entry.order.adminVerificationStatus ?? 'PENDING') === 'PENDING') {
-        pendingVerify += 1;
-      }
-      if (
-        !entry.order.finalReviewScreenshotUrl &&
-        entry.order.adminVerificationStatus !== 'REJECTED' &&
-        entry.order.refundStatus !== 'APPROVED'
-      ) {
-        dueOrOverdue += 1;
-      }
     }
 
     return {
-      totalDeals: enrichedOrders.length,
-      pendingVerify,
-      dueOrOverdue,
-      totalGmv,
+      totalDeals: filteredRows.length,
+      completed: filterCounts.completed,
+      completedUnpaid: filterCounts.completedUnpaid,
+      totalPayable,
+      unpaidPayable,
       netProfit,
     };
-  }, [enrichedOrders]);
+  }, [filteredRows, filterCounts]);
 
   const filteredNetProfit = useMemo(
     () =>
@@ -489,7 +628,7 @@ export function AdminDealsPage() {
         `${order.id}:${decision === 'VERIFIED' ? 'verify' : 'reject-order'}`,
       );
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
-      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+      const previousOrders = queryClient.getQueryData<AdminOrdersEnvelope>(
         ordersQueryKey,
       );
       patchOrderInCache(order.id, {
@@ -538,7 +677,7 @@ export function AdminDealsPage() {
         `${order.id}:${decision === 'APPROVED' ? 'approve-review' : 'reject-review'}`,
       );
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
-      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+      const previousOrders = queryClient.getQueryData<AdminOrdersEnvelope>(
         ordersQueryKey,
       );
       patchOrderInCache(order.id, {
@@ -587,7 +726,7 @@ export function AdminDealsPage() {
       const keys = Object.keys(payload);
       setBusyAction(keys.length > 1 ? 'mark-all-paid' : keys[0] ?? 'payout');
       await queryClient.cancelQueries({ queryKey: queryKeys.adminOrders });
-      const previousOrders = queryClient.getQueryData<OrderSubmission[]>(
+      const previousOrders = queryClient.getQueryData<AdminOrdersEnvelope>(
         ordersQueryKey,
       );
       patchOrderInCache(order.id, {
@@ -627,6 +766,83 @@ export function AdminDealsPage() {
     },
   });
 
+  const userPayoutMutation = useMutation({
+    mutationFn: ({
+      order,
+      nextStatus,
+    }: {
+      order: OrderSubmission;
+      nextStatus: TriplePayoutStatus;
+    }) => updateOrderUserPayout(order.id, nextStatus),
+    onMutate: async ({ order, nextStatus }) => {
+      setBusyRowKey(`${order.id}:user-payout`);
+      await queryClient.cancelQueries({ queryKey: ordersQueryKey });
+      const previousEnvelope =
+        queryClient.getQueryData<AdminOrdersEnvelope>(ordersQueryKey);
+      const wasPaid = order.userPayoutStatus === 'PAID';
+      const nowPaid = nextStatus === 'PAID';
+      const done = isOrderCompletedStrict(order);
+      queryClient.setQueryData<AdminOrdersEnvelope>(ordersQueryKey, (prev) => {
+        if (!prev) return prev;
+        const deltaPaid = (nowPaid ? 1 : 0) - (wasPaid ? 1 : 0);
+        return {
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === order.id
+              ? {
+                  ...it,
+                  userPayoutStatus: nextStatus,
+                  userPayoutPaidAt: nowPaid ? new Date().toISOString() : null,
+                  payoutStatus: nowPaid
+                    ? 'PAID_TO_USER'
+                    : it.payoutStatus === 'PAID_TO_USER'
+                      ? 'PENDING'
+                      : it.payoutStatus,
+                }
+              : it,
+          ),
+          counts: {
+            ...prev.counts,
+            userPaid: Math.max(0, prev.counts.userPaid + deltaPaid),
+            completedUnpaid: done
+              ? Math.max(0, prev.counts.completedUnpaid - deltaPaid)
+              : prev.counts.completedUnpaid,
+          },
+        };
+      });
+      return { previousEnvelope };
+    },
+    onSuccess: (updated, { nextStatus }) => {
+      replaceOrderInCache(updated);
+      setToastTone('success');
+      setToast(
+        nextStatus === 'PAID'
+          ? 'Marked User Paid ✅'
+          : 'Marked User Unpaid',
+      );
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousEnvelope) {
+        queryClient.setQueryData(ordersQueryKey, context.previousEnvelope);
+      }
+      setToastTone('danger');
+      setToast(
+        err instanceof Error ? err.message : 'Failed to update user payout.',
+      );
+    },
+    onSettled: () => {
+      setBusyRowKey(null);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminOrders });
+    },
+  });
+
+  const handleToggleUserPaid = (
+    order: OrderSubmission,
+    nextStatus: TriplePayoutStatus,
+  ) => {
+    userPayoutMutation.mutate({ order, nextStatus });
+  };
+
   const handleVerifyOrder = (
     order: OrderSubmission,
     decision: 'VERIFIED' | 'REJECTED',
@@ -664,7 +880,12 @@ export function AdminDealsPage() {
         endDate,
         submittedStartDate: submittedStartIso,
         submittedEndDate: submittedEndIso,
-        statusFilter,
+        statusFilter:
+          completionFilter === 'COMPLETED' ||
+          completionFilter === 'COMPLETED_UNPAID'
+            ? 'Completed'
+            : 'All',
+        completedOnly: completionFilter === 'COMPLETED',
         includeDirectOrders,
         query: query.trim(),
       });
@@ -772,24 +993,27 @@ export function AdminDealsPage() {
           <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
-                Pending Verify
+                Completed / Unpaid
               </span>
               <span className="sv-h2 font-bold text-ink tabular-nums">
-                {summary.pendingVerify}
+                {summary.completed} / {summary.completedUnpaid}
               </span>
             </div>
             <span className="sv-kpi-icon-badge sv-kpi-icon-badge--warning">
-              <ShieldAlert className="w-4 h-4" aria-hidden="true" />
+              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
             </span>
           </Card>
 
           <Card className="sv-kpi-card p-3 sm:p-4 flex items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="sv-micro text-ink-secondary truncate">
-                Awaiting Review
+                Amount to Pay Users
               </span>
-              <span className="sv-h2 font-bold text-ink tabular-nums">
-                {summary.dueOrOverdue}
+              <span className="sv-h2 font-bold text-warning tabular-nums">
+                {formatINR(summary.unpaidPayable)}
+              </span>
+              <span className="sv-micro text-ink-tertiary tabular-nums truncate">
+                Total {formatINR(summary.totalPayable)}
               </span>
             </div>
             <span className="sv-kpi-icon-badge sv-kpi-icon-badge--warning">
@@ -868,6 +1092,39 @@ export function AdminDealsPage() {
               </select>
             </div>
 
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="ledger-user-filter"
+                className="sv-micro text-ink-secondary"
+              >
+                User
+              </label>
+              <select
+                id="ledger-user-filter"
+                value={selectedUserId}
+                onChange={(e) => setSelectedUserId(e.target.value)}
+                className="sv-select w-full"
+              >
+                <option value="">All Users</option>
+                {userOptions.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <Input
+              type="search"
+              label="User Search"
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+              onClear={() => setUserSearch('')}
+              placeholder="Name, phone, email..."
+              aria-label="Filter by user name, phone, or email"
+              leftIcon={<Search className="w-4 h-4" />}
+            />
+
             <Input
               type="date"
               label="Order Start Date"
@@ -916,26 +1173,27 @@ export function AdminDealsPage() {
 
           <div
             role="tablist"
-            aria-label="Ledger status filter"
-            className="sv-tablist"
+            aria-label="Completion and payment filter"
+            className="sv-filter-strip flex gap-2 overflow-x-auto pb-1"
           >
-            {STATUS_TABS.map((tab) => {
-              const active = tab === statusFilter;
+            {COMPLETION_PILLS.map((pill) => {
+              const active = pill.value === completionFilter;
+              const count = filterCounts[pill.countKey];
               return (
                 <button
-                  key={tab}
+                  key={pill.value}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setStatusFilter(tab)}
-                  className={`sv-tab-btn ${
-                    active ? 'sv-tab-btn--active' : ''
+                  onClick={() => setCompletionFilter(pill.value)}
+                  className={`sv-btn sv-btn--sm min-h-11 shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${
+                    active ? 'sv-btn--primary' : 'sv-btn--secondary'
                   }`.trim()}
                 >
-                  <span>{tab}</span>
-                  {active && (
-                    <span className="sv-tab-indicator" aria-hidden="true" />
-                  )}
+                  <span>{pill.label}</span>
+                  <span className="sv-micro opacity-80 tabular-nums">
+                    ({count})
+                  </span>
                 </button>
               );
             })}
@@ -980,7 +1238,7 @@ export function AdminDealsPage() {
             <div className="sv-ledger-list items-center justify-center p-6">
               <EmptyState
                 title="No matching deals"
-                description="No orders match the selected Brand, Mediator, Date Range, and Status filters."
+                description="No orders match the selected User, Brand, Mediator, Date Range, and Completion filters."
                 action={{
                   label: 'Reset filters',
                   onClick: resetAllFilters,
@@ -988,356 +1246,580 @@ export function AdminDealsPage() {
               />
             </div>
           ) : (
-            <div className="sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
-              <table
-                className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
-                aria-label="Admin Deals Ledger Spreadsheet"
-              >
-                <thead>
-                  <tr>
-                    <th
-                      scope="col"
-                      className="text-left whitespace-nowrap sv-sticky-col-head"
+            <>
+              <div className="hidden md:block sv-sheet-scroll sv-ledger-spreadsheet-scroll w-full overflow-x-auto">
+                <table
+                  className="sv-spreadsheet-table sv-spreadsheet-table--xl w-full text-left border-collapse"
+                  aria-label="Admin Deals Ledger Spreadsheet"
+                >
+                  <thead>
+                    <tr>
+                      <th
+                        scope="col"
+                        className="text-left whitespace-nowrap sv-sticky-col-head"
+                      >
+                        Product
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Order No.
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Order Date
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Submitted At
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Reviewer Name
+                      </th>
+                      <th scope="col" className="text-right whitespace-nowrap">
+                        Amount
+                      </th>
+                      <th scope="col" className="text-right whitespace-nowrap">
+                        Amount to Pay User
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        User Payout
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Parties
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Status
+                      </th>
+                      <th scope="col" className="text-left whitespace-nowrap">
+                        Order Proof
+                      </th>
+                      <th scope="col" className="text-right whitespace-nowrap">
+                        Action
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRows.map((item, idx) => {
+                      const {
+                        order,
+                        productName,
+                        productImage,
+                        brandName,
+                        reference,
+                        customerName,
+                        roleLabel,
+                        escrow,
+                        stateLabel,
+                        reviewCountdown,
+                        visibleAmount,
+                        amountToPayUser,
+                      } = item;
+
+                      const reviewerName =
+                        order.reviewerProfileName ||
+                        order.forUserName ||
+                        customerName;
+                      const mediatorCommission = Number(order.mediatorCommission) || 0;
+                      const isCommissionPaid =
+                        order.mediatorPayoutStatus === 'PAID' ||
+                        order.payoutStatus === 'COMMISSION_PAID';
+                      const isUserPaid = order.userPayoutStatus === 'PAID';
+                      const paidDateLabel = formatPaidDate(order.userPayoutPaidAt);
+                      const waitProgress = getTenDayProgress(order);
+                      const adminStatus = order.adminVerificationStatus ?? 'PENDING';
+                      const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
+                      const showWaitProgress =
+                        !order.finalReviewScreenshotUrl &&
+                        adminStatus !== 'REJECTED' &&
+                        order.refundStatus !== 'APPROVED';
+                      const rowBusy = busyRowKey?.startsWith(`${order.id}:`);
+
+                      return (
+                        <motion.tr
+                          key={order.id}
+                          initial={
+                            shouldReduceMotion
+                              ? { opacity: 1 }
+                              : { opacity: 0, y: 6 }
+                          }
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{
+                            duration: shouldReduceMotion ? 0.08 : 0.2,
+                            delay: shouldReduceMotion ? 0 : Math.min(idx * 0.02, 0.2),
+                          }}
+                          onClick={() => setSelectedOrderId(order.id)}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedOrderId(order.id);
+                            }
+                          }}
+                          className="sv-table-row--clickable transition-colors"
+                        >
+                          <td className="text-left whitespace-nowrap text-xs sm:text-sm sv-sticky-col-cell">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="sv-ledger-thumb shrink-0">
+                                <img
+                                  src={productImage || DEFAULT_PRODUCT_IMAGE}
+                                  alt={productName}
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              </div>
+                              <div className="flex flex-col min-w-0 max-w-52">
+                                <span
+                                  className="font-semibold text-ink truncate"
+                                  title={productName}
+                                >
+                                  {productName}
+                                </span>
+                                <span className="sv-micro text-ink-secondary truncate">
+                                  {brandName}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
+                            <div className="inline-flex items-center gap-2 whitespace-nowrap">
+                              <span>#{reference}</span>
+                              {order.screenshotUrl && (
+                                <button
+                                  type="button"
+                                  className="sv-order-proof-mini"
+                                  aria-label={`Preview screenshot for order #${reference}`}
+                                  title="Preview order screenshot"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightboxOrder(order);
+                                  }}
+                                >
+                                  <img
+                                    src={order.screenshotUrl}
+                                    alt={`#${reference} preview`}
+                                    loading="lazy"
+                                    decoding="async"
+                                  />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                            {order.orderDate || order.submittedAt.slice(0, 10)}
+                          </td>
+
+                          <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
+                            {formatSubmittedAt(order.createdAt || order.submittedAt)}
+                          </td>
+
+                          <td className="text-left whitespace-nowrap text-xs sm:text-sm text-ink">
+                            <span
+                              className="font-medium whitespace-nowrap"
+                              title={reviewerName}
+                            >
+                              {reviewerName}
+                            </span>
+                          </td>
+
+                          <td className="text-right whitespace-nowrap tabular-nums text-xs sm:text-sm">
+                            <div className="flex flex-col items-end gap-0.5 whitespace-nowrap">
+                              <span className="font-semibold text-ink whitespace-nowrap">
+                                {formatINR(order.orderAmount)}
+                              </span>
+                              <span
+                                className={`sv-micro font-medium whitespace-nowrap ${
+                                  isCommissionPaid
+                                    ? 'text-success'
+                                    : 'text-ink-secondary'
+                                }`}
+                              >
+                                Comm {formatINR(mediatorCommission)} ·{' '}
+                                {isCommissionPaid ? 'Paid' : 'Pending'}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="text-right whitespace-nowrap tabular-nums text-xs sm:text-sm">
+                            {visibleAmount === null ? (
+                              <span className="sv-micro text-ink-tertiary">
+                                Price on Request
+                              </span>
+                            ) : (
+                              <div className="flex flex-col items-end gap-0.5 whitespace-nowrap">
+                                <span className="font-bold text-accent whitespace-nowrap">
+                                  {formatINR(amountToPayUser)}
+                                </span>
+                                <span className="sv-micro text-ink-tertiary whitespace-nowrap">
+                                  Order {formatINR(order.orderAmount)} − Visible{' '}
+                                  {formatINR(visibleAmount)}
+                                </span>
+                              </div>
+                            )}
+                          </td>
+
+                          <td
+                            className="text-left whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {isUserPaid ? (
+                              <div className="flex flex-col items-start gap-1">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(rowBusy)}
+                                  onClick={() =>
+                                    handleToggleUserPaid(order, 'UNPAID')
+                                  }
+                                  title="Click to mark Unpaid"
+                                  className="bg-transparent border-0 p-0 cursor-pointer"
+                                >
+                                  <Chip tone="success">
+                                    <Check className="w-3 h-3" aria-hidden="true" />
+                                    <span>User Paid</span>
+                                  </Chip>
+                                </button>
+                                {paidDateLabel && (
+                                  <span className="sv-micro text-ink-tertiary tabular-nums">
+                                    {paidDateLabel}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-10 whitespace-nowrap"
+                                disabled={Boolean(rowBusy)}
+                                loading={busyRowKey === `${order.id}:user-payout`}
+                                onClick={() =>
+                                  handleToggleUserPaid(order, 'PAID')
+                                }
+                              >
+                                Mark User Paid
+                              </Button>
+                            )}
+                          </td>
+
+                          <td className="text-left text-xs sm:text-sm whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 whitespace-nowrap">
+                              <span className="font-medium text-ink whitespace-nowrap">
+                                {customerName}
+                              </span>
+                              <Chip tone="neutral">{roleLabel}</Chip>
+                              <ArrowRight
+                                className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="text-ink-secondary whitespace-nowrap">
+                                {order.mediatorName || 'Direct'}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="text-left whitespace-nowrap">
+                            <div className="flex flex-col gap-1.5 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
+                                <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                                {showWaitProgress && (
+                                  <Chip tone={reviewCountdown.tone}>
+                                    Day {waitProgress.elapsedDays} of{' '}
+                                    {waitProgress.totalDays}
+                                  </Chip>
+                                )}
+                              </div>
+                              {showWaitProgress && (
+                                <div className="sv-wait-progress-wrap">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="sv-micro text-ink-secondary whitespace-nowrap">
+                                      {reviewCountdown.label}
+                                    </span>
+                                    <span className="sv-micro text-ink-tertiary tabular-nums whitespace-nowrap">
+                                      {waitProgress.percent}%
+                                    </span>
+                                  </div>
+                                  <div className="sv-wait-progress-track" aria-hidden="true">
+                                    <div
+                                      className={`sv-wait-progress-fill ${
+                                        waitProgress.isComplete
+                                          ? 'sv-wait-progress-fill--done'
+                                          : ''
+                                      }`.trim()}
+                                      style={
+                                        {
+                                          '--sv-progress': `${waitProgress.percent}%`,
+                                        } as CSSProperties
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="text-left whitespace-nowrap">
+                            {order.screenshotUrl ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setLightboxOrder(order);
+                                }}
+                                className="sv-proof-thumb-link whitespace-nowrap bg-transparent border-0 p-0 cursor-pointer"
+                                aria-label={`Open screenshot preview for #${reference}`}
+                              >
+                                <img
+                                  src={order.screenshotUrl}
+                                  alt={`Order #${reference} proof`}
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                                <span>Preview</span>
+                                <ExternalLink
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : (
+                              <Chip tone="neutral">No proof</Chip>
+                            )}
+                          </td>
+
+                          <td
+                            className="text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="sv-quick-action-group">
+                              <button
+                                type="button"
+                                className="sv-quick-action-btn"
+                                aria-label={`View details for #${reference}`}
+                                title="View Details"
+                                onClick={() => setSelectedOrderId(order.id)}
+                              >
+                                <Eye className="w-4 h-4" aria-hidden="true" />
+                              </button>
+
+                              {adminStatus === 'PENDING' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(rowBusy)}
+                                    className="sv-quick-action-btn sv-quick-action-btn--success"
+                                    aria-label={`Verify order #${reference}`}
+                                    title="Verify Order"
+                                    onClick={() =>
+                                      handleVerifyOrder(order, 'VERIFIED')
+                                    }
+                                  >
+                                    <ShieldCheck
+                                      className="w-4 h-4"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(rowBusy)}
+                                    className="sv-quick-action-btn sv-quick-action-btn--danger"
+                                    aria-label={`Reject order #${reference}`}
+                                    title="Reject Order"
+                                    onClick={() =>
+                                      handleVerifyOrder(order, 'REJECTED')
+                                    }
+                                  >
+                                    <XCircle
+                                      className="w-4 h-4"
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                </>
+                              )}
+
+                              {order.finalReviewScreenshotUrl &&
+                                reviewApproval !== 'APPROVED' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(rowBusy)}
+                                      className="sv-quick-action-btn sv-quick-action-btn--success"
+                                      aria-label={`Approve review for #${reference}`}
+                                      title="Approve Review"
+                                      onClick={() =>
+                                        handleApproveReview(order, 'APPROVED')
+                                      }
+                                    >
+                                      <CheckCircle2
+                                        className="w-4 h-4"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    {reviewApproval !== 'REJECTED' && (
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(rowBusy)}
+                                        className="sv-quick-action-btn sv-quick-action-btn--danger"
+                                        aria-label={`Reject review for #${reference}`}
+                                        title="Reject Review"
+                                        onClick={() =>
+                                          handleApproveReview(order, 'REJECTED')
+                                        }
+                                      >
+                                        <XCircle
+                                          className="w-4 h-4"
+                                          aria-hidden="true"
+                                        />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                            </div>
+                          </td>
+                        </motion.tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Stacked Cards (zero overlap at 320px) */}
+              <div className="md:hidden flex flex-col gap-3 p-3">
+                {filteredRows.map((item, idx) => {
+                  const {
+                    order,
+                    productName,
+                    productImage,
+                    brandName,
+                    reference,
+                    customerName,
+                    roleLabel,
+                    escrow,
+                    stateLabel,
+                    visibleAmount,
+                    amountToPayUser,
+                  } = item;
+                  const isUserPaid = order.userPayoutStatus === 'PAID';
+                  const paidDateLabel = formatPaidDate(order.userPayoutPaidAt);
+                  const rowBusy = busyRowKey?.startsWith(`${order.id}:`);
+
+                  return (
+                    <motion.div
+                      key={order.id}
+                      initial={
+                        shouldReduceMotion
+                          ? { opacity: 1 }
+                          : { opacity: 0, y: 8 }
+                      }
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        duration: shouldReduceMotion ? 0.08 : 0.22,
+                        delay: shouldReduceMotion ? 0 : Math.min(idx * 0.03, 0.2),
+                      }}
                     >
-                      Product
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Order No.
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Order Date
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Submitted At
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Reviewer Name
-                    </th>
-                    <th scope="col" className="text-right whitespace-nowrap">
-                      Amount
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Parties
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Status
-                    </th>
-                    <th scope="col" className="text-left whitespace-nowrap">
-                      Order Proof
-                    </th>
-                    <th scope="col" className="text-right whitespace-nowrap">
-                      Action
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRows.map((item) => {
-                    const {
-                      order,
-                      productName,
-                      productImage,
-                      brandName,
-                      reference,
-                      customerName,
-                      roleLabel,
-                      escrow,
-                      stateLabel,
-                      reviewCountdown,
-                    } = item;
-
-                    const reviewerName =
-                      order.reviewerProfileName ||
-                      order.forUserName ||
-                      customerName;
-                    const mediatorCommission = Number(order.mediatorCommission) || 0;
-                    const isCommissionPaid =
-                      order.mediatorPayoutStatus === 'PAID' ||
-                      order.payoutStatus === 'COMMISSION_PAID';
-                    const waitProgress = getTenDayProgress(order);
-                    const adminStatus = order.adminVerificationStatus ?? 'PENDING';
-                    const reviewApproval = order.reviewApprovalStatus ?? 'NONE';
-                    const showWaitProgress =
-                      !order.finalReviewScreenshotUrl &&
-                      adminStatus !== 'REJECTED' &&
-                      order.refundStatus !== 'APPROVED';
-                    const rowBusy = busyRowKey?.startsWith(`${order.id}:`);
-
-                    return (
-                      <tr
-                        key={order.id}
-                        onClick={() => setSelectedOrderId(order.id)}
+                      <Card
+                        className="p-3 flex flex-col gap-2.5 sv-card-clickable"
+                        role="button"
                         tabIndex={0}
+                        onClick={() => setSelectedOrderId(order.id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
                             setSelectedOrderId(order.id);
                           }
                         }}
-                        className="sv-table-row--clickable transition-colors"
                       >
-                        <td className="text-left whitespace-nowrap text-xs sm:text-sm sv-sticky-col-cell">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="sv-ledger-thumb shrink-0">
-                              <img
-                                src={productImage || DEFAULT_PRODUCT_IMAGE}
-                                alt={productName}
-                                loading="lazy"
-                                decoding="async"
-                              />
-                            </div>
-                            <div className="flex flex-col min-w-0 max-w-52">
-                              <span
-                                className="font-semibold text-ink truncate"
-                                title={productName}
-                              >
-                                {productName}
-                              </span>
-                              <span className="sv-micro text-ink-secondary truncate">
-                                {brandName}
-                              </span>
-                            </div>
-                          </div>
-                        </td>
-
-                        <td className="text-left whitespace-nowrap tabular-nums font-semibold text-ink text-xs sm:text-sm">
-                          <div className="inline-flex items-center gap-2 whitespace-nowrap">
-                            <span>#{reference}</span>
-                            {order.screenshotUrl && (
-                              <button
-                                type="button"
-                                className="sv-order-proof-mini"
-                                aria-label={`Preview screenshot for order #${reference}`}
-                                title="Preview order screenshot"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setLightboxOrder(order);
-                                }}
-                              >
-                                <img
-                                  src={order.screenshotUrl}
-                                  alt={`#${reference} preview`}
-                                  loading="lazy"
-                                  decoding="async"
-                                />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
-                          {order.orderDate || order.submittedAt.slice(0, 10)}
-                        </td>
-
-                        <td className="text-left whitespace-nowrap tabular-nums text-ink-secondary text-xs sm:text-sm">
-                          {formatSubmittedAt(order.createdAt || order.submittedAt)}
-                        </td>
-
-                        <td className="text-left whitespace-nowrap text-xs sm:text-sm text-ink">
-                          <span
-                            className="font-medium whitespace-nowrap"
-                            title={reviewerName}
-                          >
-                            {reviewerName}
-                          </span>
-                        </td>
-
-                        <td className="text-right whitespace-nowrap tabular-nums text-xs sm:text-sm">
-                          <div className="flex flex-col items-end gap-0.5 whitespace-nowrap">
-                            <span className="font-semibold text-ink whitespace-nowrap">
-                              {formatINR(order.orderAmount)}
-                            </span>
-                            <span
-                              className={`sv-micro font-medium whitespace-nowrap ${
-                                isCommissionPaid
-                                  ? 'text-success'
-                                  : 'text-ink-secondary'
-                              }`}
-                            >
-                              Comm {formatINR(mediatorCommission)} ·{' '}
-                              {isCommissionPaid ? 'Paid' : 'Pending'}
-                            </span>
-                          </div>
-                        </td>
-
-                        <td className="text-left text-xs sm:text-sm whitespace-nowrap">
-                          <div className="flex items-center gap-1.5 whitespace-nowrap">
-                            <span className="font-medium text-ink whitespace-nowrap">
-                              {customerName}
-                            </span>
-                            <Chip tone="neutral">{roleLabel}</Chip>
-                            <ArrowRight
-                              className="w-3.5 h-3.5 text-ink-tertiary shrink-0"
-                              aria-hidden="true"
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="sv-ledger-thumb shrink-0">
+                            <img
+                              src={productImage || DEFAULT_PRODUCT_IMAGE}
+                              alt={productName}
+                              loading="lazy"
+                              decoding="async"
                             />
-                            <span className="text-ink-secondary whitespace-nowrap">
+                          </div>
+                          <div className="flex flex-col flex-1 min-w-0 gap-0.5">
+                            <span className="sv-label font-semibold text-ink truncate">
+                              {productName}
+                            </span>
+                            <span className="sv-micro text-ink-tertiary truncate tabular-nums">
+                              {brandName} · #{reference} ·{' '}
+                              {order.orderDate || order.submittedAt.slice(0, 10)}
+                            </span>
+                            <span className="sv-micro text-ink-secondary truncate">
+                              {customerName} ({roleLabel}) →{' '}
                               {order.mediatorName || 'Direct'}
                             </span>
                           </div>
-                        </td>
+                        </div>
 
-                        <td className="text-left whitespace-nowrap">
-                          <div className="flex flex-col gap-1.5 whitespace-nowrap">
-                            <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
-                              <Chip tone={escrow.tone}>{stateLabel}</Chip>
-                              {showWaitProgress && (
-                                <Chip tone={reviewCountdown.tone}>
-                                  Day {waitProgress.elapsedDays} of{' '}
-                                  {waitProgress.totalDays}
-                                </Chip>
-                              )}
-                            </div>
-                            {showWaitProgress && (
-                              <div className="sv-wait-progress-wrap">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="sv-micro text-ink-secondary whitespace-nowrap">
-                                    {reviewCountdown.label}
-                                  </span>
-                                  <span className="sv-micro text-ink-tertiary tabular-nums whitespace-nowrap">
-                                    {waitProgress.percent}%
-                                  </span>
-                                </div>
-                                <div className="sv-wait-progress-track" aria-hidden="true">
-                                  <div
-                                    className={`sv-wait-progress-fill ${
-                                      waitProgress.isComplete
-                                        ? 'sv-wait-progress-fill--done'
-                                        : ''
-                                    }`.trim()}
-                                    style={
-                                      {
-                                        '--sv-progress': `${waitProgress.percent}%`,
-                                      } as CSSProperties
-                                    }
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="text-left whitespace-nowrap">
-                          {order.screenshotUrl ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setLightboxOrder(order);
-                              }}
-                              className="sv-proof-thumb-link whitespace-nowrap bg-transparent border-0 p-0 cursor-pointer"
-                              aria-label={`Open screenshot preview for #${reference}`}
-                            >
-                              <img
-                                src={order.screenshotUrl}
-                                alt={`Order #${reference} proof`}
-                                loading="lazy"
-                                decoding="async"
-                              />
-                              <span>Preview</span>
-                              <ExternalLink
-                                className="w-3.5 h-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                            </button>
-                          ) : (
-                            <Chip tone="neutral">No proof</Chip>
-                          )}
-                        </td>
-
-                        <td
-                          className="text-right whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="sv-quick-action-group">
-                            <button
-                              type="button"
-                              className="sv-quick-action-btn"
-                              aria-label={`View details for #${reference}`}
-                              title="View Details"
-                              onClick={() => setSelectedOrderId(order.id)}
-                            >
-                              <Eye className="w-4 h-4" aria-hidden="true" />
-                            </button>
-
-                            {adminStatus === 'PENDING' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                          <Chip tone={escrow.tone}>{stateLabel}</Chip>
+                          <div className="flex flex-col items-end">
+                            <span className="sv-micro text-ink-tertiary">
+                              Payable to User
+                            </span>
+                            {visibleAmount === null ? (
+                              <span className="sv-label font-semibold text-ink-secondary">
+                                Price on Request
+                              </span>
+                            ) : (
                               <>
-                                <button
-                                  type="button"
-                                  disabled={Boolean(rowBusy)}
-                                  className="sv-quick-action-btn sv-quick-action-btn--success"
-                                  aria-label={`Verify order #${reference}`}
-                                  title="Verify Order"
-                                  onClick={() =>
-                                    handleVerifyOrder(order, 'VERIFIED')
-                                  }
-                                >
-                                  <ShieldCheck
-                                    className="w-4 h-4"
-                                    aria-hidden="true"
-                                  />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={Boolean(rowBusy)}
-                                  className="sv-quick-action-btn sv-quick-action-btn--danger"
-                                  aria-label={`Reject order #${reference}`}
-                                  title="Reject Order"
-                                  onClick={() =>
-                                    handleVerifyOrder(order, 'REJECTED')
-                                  }
-                                >
-                                  <XCircle
-                                    className="w-4 h-4"
-                                    aria-hidden="true"
-                                  />
-                                </button>
+                                <span className="sv-body font-bold text-accent tabular-nums">
+                                  {formatINR(amountToPayUser)}
+                                </span>
+                                <span className="sv-micro text-ink-tertiary tabular-nums">
+                                  Order {formatINR(order.orderAmount)} − Visible{' '}
+                                  {formatINR(visibleAmount)}
+                                </span>
                               </>
                             )}
-
-                            {order.finalReviewScreenshotUrl &&
-                              reviewApproval !== 'APPROVED' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={Boolean(rowBusy)}
-                                    className="sv-quick-action-btn sv-quick-action-btn--success"
-                                    aria-label={`Approve review for #${reference}`}
-                                    title="Approve Review"
-                                    onClick={() =>
-                                      handleApproveReview(order, 'APPROVED')
-                                    }
-                                  >
-                                    <CheckCircle2
-                                      className="w-4 h-4"
-                                      aria-hidden="true"
-                                    />
-                                  </button>
-                                  {reviewApproval !== 'REJECTED' && (
-                                    <button
-                                      type="button"
-                                      disabled={Boolean(rowBusy)}
-                                      className="sv-quick-action-btn sv-quick-action-btn--danger"
-                                      aria-label={`Reject review for #${reference}`}
-                                      title="Reject Review"
-                                      onClick={() =>
-                                        handleApproveReview(order, 'REJECTED')
-                                      }
-                                    >
-                                      <XCircle
-                                        className="w-4 h-4"
-                                        aria-hidden="true"
-                                      />
-                                    </button>
-                                  )}
-                                </>
-                              )}
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+
+                        <div
+                          className="pt-1"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isUserPaid ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <Chip tone="success">
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  User Paid{paidDateLabel ? ` · ${paidDateLabel}` : ''}
+                                </span>
+                              </Chip>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11"
+                                disabled={Boolean(rowBusy)}
+                                onClick={() =>
+                                  handleToggleUserPaid(order, 'UNPAID')
+                                }
+                              >
+                                Undo
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              fullWidth
+                              className="min-h-11"
+                              disabled={Boolean(rowBusy)}
+                              loading={busyRowKey === `${order.id}:user-payout`}
+                              onClick={() =>
+                                handleToggleUserPaid(order, 'PAID')
+                              }
+                            >
+                              Mark User Paid
+                            </Button>
+                          )}
+                        </div>
+                      </Card>
+                    </motion.div>
+                  );
+                })}
+              </div>
+            </>
           )}
 
           {/* Anchored Footer */}

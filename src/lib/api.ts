@@ -1833,16 +1833,48 @@ export async function fetchMediatorOrders(params?: {
   return orders.map(normalizeOrder);
 }
 
+export type AdminCompletionFilter =
+  | 'ALL'
+  | 'COMPLETED'
+  | 'COMPLETED_UNPAID'
+  | 'USER_PAID'
+  | 'NOT_COMPLETED';
+
+export interface AdminOrderFilterCounts {
+  total: number;
+  completed: number;
+  completedUnpaid: number;
+  userPaid: number;
+  notCompleted: number;
+}
+
+export interface AdminOrderUserOption {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  role: string;
+}
+
+export interface AdminOrdersEnvelope {
+  items: OrderSubmission[];
+  counts: AdminOrderFilterCounts;
+  users: AdminOrderUserOption[];
+}
+
 export async function fetchAllOrders(filters?: {
   submittedStartDate?: string;
   submittedEndDate?: string;
   brandId?: string;
   productId?: string;
+  userId?: string;
+  userSearch?: string;
   mediatorId?: string;
   startDate?: string;
   endDate?: string;
   search?: string;
   completedOnly?: boolean;
+  completionFilter?: AdminCompletionFilter;
   take?: number;
   skip?: number;
 }): Promise<OrderSubmission[]> {
@@ -1856,11 +1888,16 @@ export async function fetchAllOrders(filters?: {
   }
   if (filters?.brandId) params.set('brandId', filters.brandId);
   if (filters?.productId) params.set('productId', filters.productId);
+  if (filters?.userId) params.set('userId', filters.userId);
+  if (filters?.userSearch) params.set('userSearch', filters.userSearch);
   if (filters?.mediatorId) params.set('mediatorId', filters.mediatorId);
   if (filters?.startDate) params.set('startDate', filters.startDate);
   if (filters?.endDate) params.set('endDate', filters.endDate);
   if (filters?.search) params.set('search', filters.search);
   if (filters?.completedOnly) params.set('completedOnly', 'true');
+  if (filters?.completionFilter) {
+    params.set('completionFilter', filters.completionFilter);
+  }
   if (typeof filters?.take === 'number') params.set('take', String(filters.take));
   if (typeof filters?.skip === 'number') params.set('skip', String(filters.skip));
   const qs = params.toString();
@@ -1868,6 +1905,71 @@ export async function fetchAllOrders(filters?: {
     qs ? `/api/orders/admin?${qs}` : '/api/orders/admin',
   );
   return orders.map(normalizeOrder);
+}
+
+export async function fetchAllOrdersWithMeta(filters?: {
+  submittedStartDate?: string;
+  submittedEndDate?: string;
+  brandId?: string;
+  productId?: string;
+  userId?: string;
+  userSearch?: string;
+  mediatorId?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+  completionFilter?: AdminCompletionFilter;
+  take?: number;
+  skip?: number;
+}): Promise<AdminOrdersEnvelope> {
+  if (!getAuthToken()) {
+    return {
+      items: [],
+      counts: {
+        total: 0,
+        completed: 0,
+        completedUnpaid: 0,
+        userPaid: 0,
+        notCompleted: 0,
+      },
+      users: [],
+    };
+  }
+  const params = new URLSearchParams();
+  params.set('includeMeta', 'true');
+  if (filters?.submittedStartDate) {
+    params.set('submittedStartDate', filters.submittedStartDate);
+  }
+  if (filters?.submittedEndDate) {
+    params.set('submittedEndDate', filters.submittedEndDate);
+  }
+  if (filters?.brandId) params.set('brandId', filters.brandId);
+  if (filters?.productId) params.set('productId', filters.productId);
+  if (filters?.userId) params.set('userId', filters.userId);
+  if (filters?.userSearch) params.set('userSearch', filters.userSearch);
+  if (filters?.mediatorId) params.set('mediatorId', filters.mediatorId);
+  if (filters?.startDate) params.set('startDate', filters.startDate);
+  if (filters?.endDate) params.set('endDate', filters.endDate);
+  if (filters?.search) params.set('search', filters.search);
+  if (filters?.completionFilter) {
+    params.set('completionFilter', filters.completionFilter);
+  }
+  if (typeof filters?.take === 'number') params.set('take', String(filters.take));
+  if (typeof filters?.skip === 'number') params.set('skip', String(filters.skip));
+  const data = await apiClient<AdminOrdersEnvelope>(
+    `/api/orders/admin?${params.toString()}`,
+  );
+  return {
+    items: (data.items ?? []).map(normalizeOrder),
+    counts: data.counts ?? {
+      total: 0,
+      completed: 0,
+      completedUnpaid: 0,
+      userPaid: 0,
+      notCompleted: 0,
+    },
+    users: data.users ?? [],
+  };
 }
 
 export async function fetchCompletedAdminOrders(filters?: {
@@ -2166,6 +2268,24 @@ export async function fetchAllSupportTickets(): Promise<SupportTicket[]> {
   if (!getAuthToken()) return [];
   const list = await apiClient<SupportTicket[]>('/api/support/all');
   return list.map(normalizeTicket);
+}
+
+export async function updateOrderUserPayout(
+  orderId: string,
+  status: TriplePayoutStatus,
+  note?: string,
+): Promise<OrderSubmission & { message?: string }> {
+  const updated = await apiClient<OrderSubmission & { message?: string }>(
+    `/api/orders/admin/${encodeURIComponent(orderId)}/user-payout`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status, ...(note ? { note } : {}) }),
+    },
+  );
+  return {
+    ...normalizeOrder(updated),
+    ...(updated.message ? { message: updated.message } : {}),
+  };
 }
 
 export async function updateOrderTriplePayoutStatus(

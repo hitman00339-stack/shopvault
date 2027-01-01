@@ -164,6 +164,10 @@ export interface OrderSubmission {
   orderDate: string;
   orderAmount: number;
   offerPrice?: number;
+  visibleAmount?: number | null;
+  amountToPayUser?: number;
+  amountToPayUserUnavailable?: boolean;
+  isCompleted?: boolean;
   dealType: DealType;
   submittedDealType?: SubmittedDealType;
   mediatorName: string;
@@ -176,6 +180,7 @@ export interface OrderSubmission {
   adminVerificationStatus?: AdminVerificationStatus;
   payoutStatus?: PayoutStatus;
   userPayoutStatus?: TriplePayoutStatus;
+  userPayoutPaidAt?: string | null;
   mediatorPayoutStatus?: TriplePayoutStatus;
   sellerPaymentStatus?: TriplePayoutStatus;
   refundStatus?: RefundStatus;
@@ -194,7 +199,8 @@ export interface OrderSubmission {
     id?: string;
     name: string;
     email: string;
-    phone?: string;
+    phone?: string | null;
+    role?: string;
   };
   mediator?: {
     id?: string;
