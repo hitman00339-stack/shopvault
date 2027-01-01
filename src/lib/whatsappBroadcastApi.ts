@@ -10,6 +10,7 @@ export interface BroadcastPreviewItem {
   category: string;
   sourcePlatform: string;
   pricingMode: string;
+  catalogType?: string;
   offerPrice: number;
   actualPrice: number;
   dealFee: number | null;
@@ -20,6 +21,9 @@ export interface BroadcastPreviewItem {
   publicUrl: string;
   orderLink: string;
   caption: string;
+  channelPost: string;
+  waOrderLink: string | null;
+  dealTypeLabel: string;
 }
 
 export interface BroadcastProductFilter {
@@ -119,6 +123,7 @@ export function previewWhatsappBroadcast(payload: {
     total: number;
     publicAppUrl: string;
     orderWhatsappNumber?: string | null;
+    channelPostsAll?: string | null;
     senderStatus: WhatsappSenderStatus;
   }>('/preview', {
     method: 'POST',
@@ -138,6 +143,7 @@ export function createWhatsappBroadcast(payload: {
     broadcast: BroadcastRecord;
     items: BroadcastPreviewItem[];
     orderWhatsappNumber?: string | null;
+    channelPostsAll?: string | null;
   }>('/create', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -160,6 +166,7 @@ export function getWhatsappBroadcastDetail(id: string) {
     broadcast: BroadcastRecord;
     items: BroadcastDetailItem[];
     orderWhatsappNumber?: string | null;
+    channelPostsAll?: string | null;
     copyReadyText: string;
   }>(`/${encodeURIComponent(id)}`);
 }

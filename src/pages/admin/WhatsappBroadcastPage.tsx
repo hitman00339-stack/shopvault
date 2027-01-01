@@ -2,8 +2,11 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   History,
   Image as ImageIcon,
   Info,
@@ -459,6 +462,7 @@ export function WhatsappBroadcastPage() {
   const [deactivateTarget, setDeactivateTarget] = useState<BroadcastSubscriber | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
+  const [howToOpen, setHowToOpen] = useState(false);
 
   const showToast = (msg: string, tone: 'success' | 'danger' = 'success') => {
     setToastTone(tone);
@@ -544,6 +548,33 @@ export function WhatsappBroadcastPage() {
     if (selectedItems.length === 0) return;
     const joined = selectedItems.map((p) => p.caption).join('\n\n──────────\n\n');
     await copyText(joined, `${selectedItems.length} captions`);
+  };
+
+  const handleCopyAllChannelPosts = async () => {
+    if (selectedItems.length === 0) return;
+    const capped = selectedItems.slice(0, 10);
+    const joined = capped
+      .map((p) => p.channelPost || p.caption)
+      .join('\n\n————————————\n\n');
+    try {
+      await navigator.clipboard.writeText(joined);
+      showToast(
+        selectedItems.length > 10
+          ? `All channel posts copied ✅ (first 10 of ${selectedItems.length})`
+          : `All channel posts copied ✅ (${capped.length} products)`,
+      );
+    } catch {
+      showToast('Could not copy channel posts.', 'danger');
+    }
+  };
+
+  const handleCopyChannelPost = async (item: BroadcastPreviewItem) => {
+    try {
+      await navigator.clipboard.writeText(item.channelPost || item.caption);
+      showToast('Channel post copied ✅');
+    } catch {
+      showToast('Could not copy channel post.', 'danger');
+    }
   };
 
   const fetchThumbnailBlob = async (
@@ -1051,17 +1082,56 @@ export function WhatsappBroadcastPage() {
                   <h2 className="sv-h2 text-ink m-0">
                     WhatsApp Preview ({selectedItems.length})
                   </h2>
-                  {selectedItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="primary"
                       size="sm"
+                      disabled={selectedItems.length === 0}
                       leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
-                      onClick={() => void handleCopyAll()}
+                      onClick={() => void handleCopyAllChannelPosts()}
                       className="min-h-11"
                     >
-                      Copy All Captions
+                      Copy All Channel Posts
                     </Button>
+                    {selectedItems.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                        onClick={() => void handleCopyAll()}
+                        className="min-h-11"
+                      >
+                        Copy All Captions
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-[var(--r-md)] border border-line bg-canvas">
+                  <button
+                    type="button"
+                    onClick={() => setHowToOpen((v) => !v)}
+                    className="w-full min-h-11 px-3 py-2 flex items-center justify-between gap-2 text-left sv-label font-medium text-ink focus:outline-none focus:ring-2 focus:ring-accent/40 rounded-[var(--r-md)]"
+                    aria-expanded={howToOpen}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Info className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+                      How to post in WhatsApp Channel
+                    </span>
+                    {howToOpen ? (
+                      <ChevronUp className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-ink-secondary shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                  {howToOpen && (
+                    <ol className="m-0 px-8 pb-3 pt-0 sv-label text-ink-secondary flex flex-col gap-1 list-decimal">
+                      <li>Copy Channel Post</li>
+                      <li>Open Image (save)</li>
+                      <li>WhatsApp Channel → attach image → paste caption → Post</li>
+                    </ol>
                   )}
                 </div>
 
@@ -1112,6 +1182,9 @@ export function WhatsappBroadcastPage() {
                                 <span className="sv-micro text-ink-secondary">
                                   Code: {item.productCode}
                                 </span>
+                                {item.dealTypeLabel && (
+                                  <Chip tone="info">{item.dealTypeLabel}</Chip>
+                                )}
                                 {(item.imageMissing || !resolveSafeImageUrl(item.imageUrl)) && (
                                   <Chip tone="warning">No HTTPS image (text fallback)</Chip>
                                 )}
@@ -1119,12 +1192,33 @@ export function WhatsappBroadcastPage() {
                             </div>
                           </div>
                           <pre className="m-0 whitespace-pre-wrap break-words font-sans sv-label text-ink bg-surface border border-line rounded-[var(--r-sm)] p-3 leading-relaxed">
-                            {item.caption}
+                            {item.channelPost || item.caption}
                           </pre>
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
                               type="button"
                               variant="primary"
+                              size="sm"
+                              leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                              onClick={() => void handleCopyChannelPost(item)}
+                              className="min-h-11"
+                            >
+                              Copy Channel Post
+                            </Button>
+                            {resolveSafeImageUrl(item.imageUrl) && (
+                              <a
+                                href={resolveSafeImageUrl(item.imageUrl)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-[var(--r-md)] border border-line bg-surface sv-label font-medium text-ink hover:bg-accent-soft transition-colors focus:outline-none focus:ring-2 focus:ring-accent/40"
+                              >
+                                <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                                Open Image
+                              </a>
+                            )}
+                            <Button
+                              type="button"
+                              variant="secondary"
                               size="sm"
                               loading={actionBusyId === `share:${item.productId}`}
                               leftIcon={<Share2 className="w-4 h-4" aria-hidden="true" />}
@@ -1350,6 +1444,22 @@ export function WhatsappBroadcastPage() {
             <Skeleton variant="card" />
           ) : (
             <>
+              {detailQuery.data?.channelPostsAll && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  leftIcon={<Copy className="w-4 h-4" aria-hidden="true" />}
+                  onClick={() =>
+                    void copyText(
+                      detailQuery.data!.channelPostsAll!,
+                      'All channel posts',
+                    )
+                  }
+                  className="min-h-11"
+                >
+                  Copy All Channel Posts
+                </Button>
+              )}
               {detailQuery.data?.copyReadyText && (
                 <Button
                   type="button"
@@ -1379,7 +1489,12 @@ export function WhatsappBroadcastPage() {
                         <span className="sv-label font-semibold text-ink break-words">
                           {item.preview?.name || item.productId}
                         </span>
-                        <Chip tone={chip.tone}>{chip.label}</Chip>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.preview?.dealTypeLabel && (
+                            <Chip tone="info">{item.preview.dealTypeLabel}</Chip>
+                          )}
+                          <Chip tone={chip.tone}>{chip.label}</Chip>
+                        </div>
                       </div>
                     </div>
                     {item.error && !item.error.startsWith('TEXT_FALLBACK:') && (
@@ -1395,6 +1510,27 @@ export function WhatsappBroadcastPage() {
                         <Button
                           type="button"
                           variant="primary"
+                          size="sm"
+                          leftIcon={<Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+                          onClick={() => void handleCopyChannelPost(item.preview!)}
+                          className="min-h-11"
+                        >
+                          Copy Channel Post
+                        </Button>
+                        {resolveSafeImageUrl(item.preview.imageUrl) && (
+                          <a
+                            href={resolveSafeImageUrl(item.preview.imageUrl)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-[var(--r-md)] border border-line bg-surface sv-label font-medium text-ink hover:bg-accent-soft transition-colors focus:outline-none focus:ring-2 focus:ring-accent/40"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            Open Image
+                          </a>
+                        )}
+                        <Button
+                          type="button"
+                          variant="secondary"
                           size="sm"
                           loading={actionBusyId === `share:${item.preview.productId}`}
                           leftIcon={<Share2 className="w-3.5 h-3.5" aria-hidden="true" />}

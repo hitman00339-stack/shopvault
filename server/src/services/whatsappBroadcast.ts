@@ -58,6 +58,7 @@ export interface BroadcastPreviewItem {
   category: string;
   sourcePlatform: string;
   pricingMode: string;
+  catalogType: string;
   offerPrice: number;
   actualPrice: number;
   dealFee: number | null;
@@ -68,6 +69,9 @@ export interface BroadcastPreviewItem {
   publicUrl: string;
   orderLink: string;
   caption: string;
+  channelPost: string;
+  waOrderLink: string | null;
+  dealTypeLabel: string;
 }
 
 const BROADCAST_PRODUCT_SELECT = {
@@ -97,8 +101,194 @@ const BROADCAST_BATCH_SIZE = 20;
 const BROADCAST_BATCH_DELAY_MS = 350;
 const MAX_PRODUCTS_PER_BROADCAST = 100;
 const MAX_CAPTION_LEN = 900;
+const MAX_CHANNEL_POST_LEN = 700;
+const MAX_COPY_ALL_CHANNEL_POSTS = 10;
+const CHANNEL_POST_SEPARATOR = '\n\n————————————\n\n';
 const MAX_DELIVERY_IDEMPOTENCY_KEYS = 20_000;
 const ASYNC_QUEUE_THRESHOLD = 20;
+
+function isValidHttpUrl(raw: string | null | undefined): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function getEnvWhatsappChannelUrl(): string {
+  return (
+    isValidHttpUrl(process.env.WHATSAPP_CHANNEL_URL) ||
+    isValidHttpUrl(process.env.REFERRAL_WHATSAPP_CHANNEL_URL)
+  );
+}
+
+async function resolveBroadcastChannelUrl(): Promise<string> {
+  const envUrl = getEnvWhatsappChannelUrl();
+  if (envUrl) return envUrl;
+  try {
+    const campaign = await prisma.referralCampaign.findFirst({
+      where: {
+        status: 'ACTIVE',
+        whatsappChannelUrl: { not: null },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: { whatsappChannelUrl: true },
+    });
+    return isValidHttpUrl(campaign?.whatsappChannelUrl);
+  } catch {
+    return '';
+  }
+}
+
+export function resolveBroadcastDealTypeLabel(product: {
+  catalogType?: string | null;
+  dealType?: string | null;
+}): string {
+  if (String(product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED') {
+    return 'Direct Buy';
+  }
+  const dt = String(product.dealType ?? '').trim().toUpperCase();
+  if (dt === 'RATING') return 'Rating';
+  if (dt === 'BOTH') return 'Review + Rating';
+  return 'Review';
+}
+
+export function buildWaOrderLink(
+  orderWhatsappNumber: string | null | undefined,
+  productCode: string,
+): string | null {
+  const digits = String(orderWhatsappNumber ?? '').replace(/\D/g, '');
+  if (digits.length < 8) return null;
+  const cleanCode = String(productCode ?? '').trim();
+  if (!cleanCode) return null;
+  return `https://wa.me/${digits}?text=BUY%20${encodeURIComponent(cleanCode)}`;
+}
+
+/**
+ * Builds a clean, copy-ready WhatsApp Channel post caption for both Normal deals
+ * and Fixed Store products. Never trims productCode or wa.me tap-to-order link.
+ */
+export function buildChannelPostCaption(
+  product: Pick<
+    BroadcastPublicProduct,
+    | 'id'
+    | 'name'
+    | 'pricingMode'
+    | 'catalogType'
+    | 'offerPrice'
+    | 'actualPrice'
+    | 'dealFee'
+    | 'dealModel'
+    | 'dealCategory'
+    | 'dealType'
+    | 'amazonAsin'
+    | 'productCode'
+  >,
+  orderWhatsappNumber: string | null | undefined,
+  _publicAppUrl: string,
+  channelUrl?: string | null,
+): string {
+  const uniqueCode = resolveBroadcastProductCode(product);
+  const waOrderLink = buildWaOrderLink(orderWhatsappNumber, uniqueCode);
+  const resolvedChannelUrl = isValidHttpUrl(
+    channelUrl !== undefined ? channelUrl : getEnvWhatsappChannelUrl(),
+  );
+
+  const isFixed = String(product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
+  const isRequest = String(product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
+  const isCommission = String(product.dealModel ?? '').toUpperCase() === 'COMMISSION';
+  const dealCat = String(product.dealCategory ?? '').trim().toUpperCase();
+  const mrp = Number(product.actualPrice ?? 0);
+  const offer = Number(product.offerPrice ?? 0);
+  const fee = Number(product.dealFee ?? 0);
+  const dealTypeLabel = resolveBroadcastDealTypeLabel(product);
+
+  const priceLines: string[] = [];
+  if (isRequest) {
+    priceLines.push('💰 Price: Price on Request');
+    if (fee > 0) priceLines.push(`💼 Deal Fee: ₹${formatMoney(fee)}`);
+  } else {
+    const offerDisplay = isCommission && fee > 0 && offer <= 0 ? 0 : Math.max(0, offer);
+    priceLines.push(`💰 Offer Price: ₹${formatMoney(offerDisplay)}`);
+    if (mrp > offerDisplay && mrp > 0) {
+      priceLines.push(`🏷️ Original Price: ₹${formatMoney(mrp)}`);
+    }
+    if (fee > 0) {
+      priceLines.push(`💼 Deal Fee: ₹${formatMoney(fee)}`);
+    }
+  }
+
+  const typeLines: string[] = [];
+  if (isFixed) {
+    typeLines.push('🛒 *Type:* Direct Buy (Fixed Catalog)');
+  } else {
+    typeLines.push(`🔥 Deal Type: ${dealTypeLabel}`);
+  }
+  if (dealCat === 'EXCHANGE') {
+    typeLines.push('🔁 *Type:* Exchange Deal');
+  } else if (dealCat === 'EMPTY_BOX') {
+    typeLines.push('📦 *Type:* Empty Box Deal');
+  }
+
+  const tailLines: string[] = [
+    ...priceLines,
+    ...typeLines,
+    `🔖 Code: ${uniqueCode}`,
+    ...(waOrderLink
+      ? ['', '👉 Tap to Order on WhatsApp:', waOrderLink]
+      : []),
+    ...(resolvedChannelUrl
+      ? ['', `📢 Join our channel for daily deals: ${resolvedChannelUrl}`]
+      : []),
+  ];
+  const tailBlock = tailLines.join('\n');
+
+  const nameBudgets = [80, 64, 48, 36];
+  for (const maxLen of nameBudgets) {
+    const title = sanitizeCaptionLine(product.name, maxLen) || 'ShopVault Deal';
+    const candidate = `🛍️ ${title}\n\n${tailBlock}`.trim();
+    if (candidate.length <= MAX_CHANNEL_POST_LEN) {
+      return candidate;
+    }
+  }
+  const shortTitle = sanitizeCaptionLine(product.name, 28) || 'ShopVault Deal';
+  return `🛍️ ${shortTitle}\n\n${tailBlock}`.trim();
+}
+
+/**
+ * Joins up to 10 channel posts with a clean visual separator for one-click Copy All.
+ */
+export function buildChannelPostsAll(
+  products: Array<
+    Pick<
+      BroadcastPublicProduct,
+      | 'id'
+      | 'name'
+      | 'pricingMode'
+      | 'catalogType'
+      | 'offerPrice'
+      | 'actualPrice'
+      | 'dealFee'
+      | 'dealModel'
+      | 'dealCategory'
+      | 'dealType'
+      | 'amazonAsin'
+      | 'productCode'
+    >
+  >,
+  orderWhatsappNumber: string | null | undefined,
+  publicAppUrl: string,
+  channelUrl?: string | null,
+): string | null {
+  if (!Array.isArray(products) || products.length === 0) return null;
+  const posts = products
+    .slice(0, MAX_COPY_ALL_CHANNEL_POSTS)
+    .map((p) => buildChannelPostCaption(p, orderWhatsappNumber, publicAppUrl, channelUrl));
+  return posts.join(CHANNEL_POST_SEPARATOR);
+}
 
 /**
  * Resolves the ShopVault WhatsApp order number used in broadcast captions & Post Cards.
@@ -351,11 +541,16 @@ function toPreviewItem(
   messageTemplate?: string | null,
   reqBaseUrl?: string,
   orderWhatsappNumber?: string | null,
+  channelUrl?: string | null,
 ): BroadcastPreviewItem {
   const productCode = resolveBroadcastProductCode(product);
   const publicUrl = `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
   const orderLink = buildBroadcastOrderLink(product, publicAppUrl);
   const { imageUrl, imageMissing } = resolveBroadcastImageUrl(product, reqBaseUrl);
+  const resolvedWaNumber =
+    orderWhatsappNumber !== undefined ? orderWhatsappNumber : getOrderWhatsappNumber();
+  const waOrderLink = buildWaOrderLink(resolvedWaNumber, productCode);
+  const dealTypeLabel = resolveBroadcastDealTypeLabel(product);
   return {
     productId: product.id,
     name: product.name,
@@ -364,6 +559,7 @@ function toPreviewItem(
     category: product.category,
     sourcePlatform: product.sourcePlatform,
     pricingMode: product.pricingMode,
+    catalogType: product.catalogType,
     offerPrice: product.offerPrice,
     actualPrice: product.actualPrice,
     dealFee: product.dealFee,
@@ -377,8 +573,16 @@ function toPreviewItem(
       product,
       publicAppUrl,
       messageTemplate,
-      orderWhatsappNumber,
+      resolvedWaNumber,
     ),
+    channelPost: buildChannelPostCaption(
+      product,
+      resolvedWaNumber,
+      publicAppUrl,
+      channelUrl,
+    ),
+    waOrderLink,
+    dealTypeLabel,
   };
 }
 
@@ -447,13 +651,17 @@ export async function previewBroadcastProducts(params: {
   total: number;
   publicAppUrl: string;
   orderWhatsappNumber: string | null;
+  channelPostsAll: string | null;
 }> {
   const publicAppUrl = getPublicAppUrl();
   const orderWhatsappNumber = getOrderWhatsappNumber();
-  const products = await fetchBroadcastProducts({
-    productIds: params.productIds,
-    filter: params.filter,
-  });
+  const [channelUrl, products] = await Promise.all([
+    resolveBroadcastChannelUrl(),
+    fetchBroadcastProducts({
+      productIds: params.productIds,
+      filter: params.filter,
+    }),
+  ]);
   const items = products.map((p) =>
     toPreviewItem(
       p,
@@ -461,9 +669,16 @@ export async function previewBroadcastProducts(params: {
       params.messageTemplate,
       params.reqBaseUrl,
       orderWhatsappNumber,
+      channelUrl,
     ),
   );
-  return { items, total: items.length, publicAppUrl, orderWhatsappNumber };
+  const channelPostsAll = buildChannelPostsAll(
+    products,
+    orderWhatsappNumber,
+    publicAppUrl,
+    channelUrl,
+  );
+  return { items, total: items.length, publicAppUrl, orderWhatsappNumber, channelPostsAll };
 }
 
 export async function createProductBroadcast(params: {
@@ -518,6 +733,7 @@ export async function createProductBroadcast(params: {
   });
 
   const orderWhatsappNumber = getOrderWhatsappNumber();
+  const channelUrl = await resolveBroadcastChannelUrl();
   const previews = products.map((p) =>
     toPreviewItem(
       p,
@@ -525,6 +741,7 @@ export async function createProductBroadcast(params: {
       broadcast.messageTemplate,
       params.reqBaseUrl,
       orderWhatsappNumber,
+      channelUrl,
     ),
   );
 
@@ -532,6 +749,12 @@ export async function createProductBroadcast(params: {
     broadcast,
     items: previews,
     orderWhatsappNumber,
+    channelPostsAll: buildChannelPostsAll(
+      products,
+      orderWhatsappNumber,
+      publicAppUrl,
+      channelUrl,
+    ),
   };
 }
 
@@ -564,6 +787,7 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
 
   const publicAppUrl = getPublicAppUrl();
   const orderWhatsappNumber = getOrderWhatsappNumber();
+  const channelUrl = await resolveBroadcastChannelUrl();
   const ids = Array.from(new Set(broadcast.items.map((item) => item.productId)));
   const products = ids.length
     ? ((await prisma.product.findMany({
@@ -582,6 +806,7 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
           broadcast.messageTemplate,
           reqBaseUrl,
           orderWhatsappNumber,
+          channelUrl,
         )
       : null;
     const deliveryMode =
@@ -603,10 +828,18 @@ export async function getProductBroadcastDetails(id: string, reqBaseUrl?: string
     };
   });
 
+  const detailChannelPosts = detailedItems
+    .map((i) => i.preview?.channelPost)
+    .filter((c): c is string => Boolean(c));
+
   return {
     broadcast,
     items: detailedItems,
     orderWhatsappNumber,
+    channelPostsAll:
+      detailChannelPosts.length > 0
+        ? detailChannelPosts.slice(0, MAX_COPY_ALL_CHANNEL_POSTS).join(CHANNEL_POST_SEPARATOR)
+        : null,
     copyReadyText: detailedItems
       .map((i) => i.preview?.caption)
       .filter((c): c is string => Boolean(c))
