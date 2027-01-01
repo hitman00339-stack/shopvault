@@ -86,6 +86,8 @@ import {
   getFinalSubmissionType,
   getFinalSubmissionTypeLabel,
   resolveOrderDisplayProduct,
+  sortMediatorNamesKaleenFirst,
+  sortMediatorsKaleenFirst,
 } from '../../lib/utils';
 import { queryKeys } from '../../lib/queryClient';
 import { resolveAssetUrl } from '../../lib/apiClient';
@@ -307,7 +309,7 @@ export function DashboardPage() {
   });
 
   const {
-    data: mediators = [],
+    data: rawMediators = [],
     isLoading: mediatorsLoading,
     isError: mediatorsError,
     error: mediatorsErrorObj,
@@ -315,6 +317,14 @@ export function DashboardPage() {
     queryKey: queryKeys.mediators,
     queryFn: fetchMediators,
   });
+
+  const mediators = useMemo(
+    () =>
+      sortMediatorsKaleenFirst(
+        rawMediators.filter((m) => m.status.toLowerCase() === 'approved'),
+      ),
+    [rawMediators],
+  );
 
   const {
     data: users = [],
@@ -1138,11 +1148,13 @@ export function DashboardPage() {
   }, [brands, productById, orders]);
 
   const mediatorRows: MediatorAggregate[] = useMemo(() => {
-    const names = Array.from(
-      new Set([
-        ...mediators.map((m) => m.name),
-        ...orders.map((o) => o.mediatorName).filter(Boolean),
-      ]),
+    const names = sortMediatorNamesKaleenFirst(
+      Array.from(
+        new Set([
+          ...mediators.map((m) => m.name),
+          ...orders.map((o) => o.mediatorName).filter(Boolean),
+        ]),
+      ),
     );
     return names.map((name) => {
       const matching = orders.filter(

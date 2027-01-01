@@ -29,10 +29,10 @@ import type {
 import type { MediatorProfile, MediatorStatus } from '../../data/mediator';
 import {
   fetchAllUsers,
-  fetchMediators,
+  fetchUserMediators,
   updateMediatorStatus,
 } from '../../lib/api';
-import { formatINR } from '../../lib/utils';
+import { formatINR, sortMediatorsKaleenFirst } from '../../lib/utils';
 
 type UserFilter = 'All' | 'Pending Mediators' | UserStanding;
 const FILTERS: UserFilter[] = [
@@ -110,7 +110,7 @@ export function UsersPage() {
     let active = true;
     Promise.all([
       fetchAllUsers().catch(() => []),
-      fetchMediators().catch(() => []),
+      fetchUserMediators().catch(() => []),
     ]).then(([userList, medList]) => {
       if (!active) return;
       setUsers(
@@ -137,7 +137,7 @@ export function UsersPage() {
           };
         }),
       );
-      setMediators(medList);
+      setMediators(sortMediatorsKaleenFirst(medList));
     }).finally(() => {
       if (active) setLoading(false);
     });
@@ -168,7 +168,9 @@ export function UsersPage() {
     try {
       const updated = await updateMediatorStatus(med.id, decision);
       setMediators((prev) =>
-        prev.map((m) => (m.id === updated.id ? updated : m)),
+        sortMediatorsKaleenFirst(
+          prev.map((m) => (m.id === updated.id ? updated : m)),
+        ),
       );
       setUsers((prev) =>
         prev.map((u) =>

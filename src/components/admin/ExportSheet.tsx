@@ -17,6 +17,7 @@ import {
   calculateOrderFinances,
   getFinalSubmissionType,
   resolveOrderDisplayProduct,
+  sortMediatorNamesKaleenFirst,
 } from '../../lib/utils';
 
 export interface ExportSheetProps {
@@ -91,7 +92,17 @@ export function ExportSheet({ open, onClose, onExported }: ExportSheetProps) {
       setProducts(p);
       setOrders(o);
       setDirectOrders(dOrders);
-      setMediators(Array.from(new Set(m.map((item) => item.name))));
+      setMediators(
+        sortMediatorNamesKaleenFirst(
+          Array.from(
+            new Set(
+              m
+                .filter((item) => item.status.toLowerCase() === 'approved')
+                .map((item) => item.name),
+            ),
+          ),
+        ),
+      );
     });
     return () => {
       active = false;

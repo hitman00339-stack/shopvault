@@ -31,7 +31,7 @@ import {
   saveProductMediatorCommissions,
 } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
-import { formatINR } from '../../lib/utils';
+import { formatINR, sortMediatorsKaleenFirst } from '../../lib/utils';
 
 const EMPTY_PRODUCTS: Product[] = [];
 const EMPTY_MEDIATORS: MediatorProfile[] = [];
@@ -88,15 +88,9 @@ export function CommissionsPage() {
 
   const mediators = useMemo(
     () =>
-      rawMediators
-        .filter((m) => m.status.toLowerCase() !== 'rejected')
-        .sort((a, b) => {
-          const aApproved = a.status.toLowerCase() === 'approved';
-          const bApproved = b.status.toLowerCase() === 'approved';
-          if (aApproved && !bApproved) return -1;
-          if (!aApproved && bApproved) return 1;
-          return a.name.localeCompare(b.name);
-        }),
+      sortMediatorsKaleenFirst(
+        rawMediators.filter((m) => m.status.toLowerCase() === 'approved'),
+      ),
     [rawMediators],
   );
 

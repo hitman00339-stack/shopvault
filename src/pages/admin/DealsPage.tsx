@@ -59,6 +59,7 @@ import {
   getReviewCountdownInfo,
   getTenDayProgress,
   resolveOrderDisplayProduct,
+  sortMediatorsKaleenFirst,
 } from '../../lib/utils';
 
 type LedgerFilter = 'All' | DealStatus;
@@ -201,10 +202,18 @@ export function AdminDealsPage() {
     queryFn: fetchBrands,
   });
 
-  const { data: mediators = [], isLoading: mediatorsLoading } = useQuery({
+  const { data: rawMediators = [], isLoading: mediatorsLoading } = useQuery({
     queryKey: ['users', 'mediators'] as const,
     queryFn: fetchUserMediators,
   });
+
+  const mediators = useMemo(
+    () =>
+      sortMediatorsKaleenFirst(
+        rawMediators.filter((m) => m.status.toLowerCase() === 'approved'),
+      ),
+    [rawMediators],
+  );
 
   const loading =
     ordersLoading || productsLoading || brandsLoading || mediatorsLoading;

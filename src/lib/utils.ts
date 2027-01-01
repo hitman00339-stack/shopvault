@@ -6,6 +6,34 @@ export const formatINR = (amount: number): string => {
   }).format(Number.isFinite(amount) ? amount : 0);
 };
 
+/**
+ * Pins "Kaleen" (case-insensitive, trimmed) at index 0, then sorts all other
+ * mediators alphabetically A-Z (case-insensitive).
+ */
+export function sortMediatorsKaleenFirst<T extends { name: string }>(
+  list: T[],
+): T[] {
+  return [...list].sort((a, b) => {
+    const aName = String(a.name ?? '').trim();
+    const bName = String(b.name ?? '').trim();
+    const aRank = aName.toLowerCase() === 'kaleen' ? 0 : 1;
+    const bRank = bName.toLowerCase() === 'kaleen' ? 0 : 1;
+    if (aRank !== bRank) return aRank - bRank;
+    return aName.localeCompare(bName, undefined, { sensitivity: 'base' });
+  });
+}
+
+export function sortMediatorNamesKaleenFirst(names: string[]): string[] {
+  return [...names].sort((a, b) => {
+    const aName = String(a ?? '').trim();
+    const bName = String(b ?? '').trim();
+    const aRank = aName.toLowerCase() === 'kaleen' ? 0 : 1;
+    const bRank = bName.toLowerCase() === 'kaleen' ? 0 : 1;
+    if (aRank !== bRank) return aRank - bRank;
+    return aName.localeCompare(bName, undefined, { sensitivity: 'base' });
+  });
+}
+
 export interface OrderFinances {
   sellerPaysAdmin: number;
   dealFee: number;

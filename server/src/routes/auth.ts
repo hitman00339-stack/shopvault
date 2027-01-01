@@ -15,6 +15,10 @@ import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 import { sendEmailOtp } from '../utils/mailer';
 import { getLast10Digits, normalizePhone } from '../utils/referral/phone';
 import { sendVoiceOtp } from '../utils/voiceOtp';
+import {
+  isApprovedMediator,
+  sortMediatorsKaleenFirst,
+} from '../utils/mediators';
 
 const router = Router();
 
@@ -776,38 +780,28 @@ router.get('/me', authenticate, async (req: AuthenticatedRequest, res: Response)
 
 router.get('/mediators', async (_req, res: Response): Promise<void> => {
   try {
-    const mediators = await prisma.user.findMany({
+    const rows = await prisma.user.findMany({
       where: {
-        OR: [
-          { role: { in: ['mediator', 'MEDIATOR'] } },
-          {
-            mediatorStatus: {
-              in: ['pending', 'PENDING', 'approved', 'APPROVED', 'rejected', 'REJECTED'],
-            },
-          },
-        ],
+        role: { in: ['mediator', 'MEDIATOR'] },
+        mediatorStatus: { in: ['approved', 'APPROVED'] },
       },
       select: {
         id: true,
         name: true,
         email: true,
+        role: true,
         mediatorStatus: true,
         joinedAt: true,
         trustScore: true,
       },
-      orderBy: { joinedAt: 'desc' },
     });
+    const approved = sortMediatorsKaleenFirst(rows.filter(isApprovedMediator));
     res.json(
-      mediators.map((m) => ({
+      approved.map((m) => ({
         id: m.id,
         name: m.name,
         email: m.email,
-        status: ((m.mediatorStatus ?? 'pending').toLowerCase() === 'none'
-          ? 'pending'
-          : (m.mediatorStatus ?? 'pending').toLowerCase()) as
-          | 'pending'
-          | 'approved'
-          | 'rejected',
+        status: 'approved' as const,
         joinedAt: m.joinedAt.toISOString(),
         trustScore: m.trustScore,
       })),

@@ -50,7 +50,10 @@ import {
   RequestTimeoutError,
 } from '../../lib/apiClient';
 import { queryClient, queryKeys } from '../../lib/queryClient';
-import { getCommissionRefundDisplay } from '../../lib/utils';
+import {
+  getCommissionRefundDisplay,
+  sortMediatorsKaleenFirst,
+} from '../../lib/utils';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
@@ -240,8 +243,20 @@ export function BuyNowSheet({
     let active = true;
     fetchMediators()
       .then((list) => {
-        if (active) {
-          setApprovedMediators(list.filter((m) => m.status === 'approved'));
+        if (!active) return;
+        const approved = sortMediatorsKaleenFirst(
+          list.filter((m) => String(m.status).toLowerCase() === 'approved'),
+        );
+        setApprovedMediators(approved);
+        if (!isMediator) {
+          const approvedNames = new Set(
+            approved.map((m) => m.name.trim().toLowerCase()),
+          );
+          setMediatorName((prev) => {
+            const clean = prev.trim().toLowerCase();
+            if (!clean || approvedNames.has(clean)) return prev;
+            return '';
+          });
         }
       })
       .catch(() => {

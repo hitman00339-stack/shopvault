@@ -6,6 +6,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
+import { sortMediatorsKaleenFirst } from '../utils/mediators';
 
 const router = Router();
 
@@ -95,8 +96,10 @@ router.get(
         orderBy: { joinedAt: 'desc' },
       });
 
+      const sortedMediators = sortMediatorsKaleenFirst(mediators);
+
       res.json(
-        mediators.map((m) => ({
+        sortedMediators.map((m) => ({
           id: m.id,
           name: m.name,
           email: m.email,
