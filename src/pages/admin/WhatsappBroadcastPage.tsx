@@ -68,14 +68,14 @@ function statusChipTone(status: string): 'success' | 'warning' | 'danger' | 'inf
 
 function formatPriceLabel(item: BroadcastPreviewItem): string {
   if (item.pricingMode.toUpperCase() === 'REQUEST') return 'Price on Request';
+  const mrp = Number(item.actualPrice ?? 0);
+  const offer = Number(item.offerPrice ?? 0);
   if ((item.dealModel ?? '').toUpperCase() === 'COMMISSION') {
+    if (offer > 0) return `₹${offer}`;
     const fee = Number(item.dealFee ?? 0);
     return fee > 0 ? `Deal Fee ₹${fee}` : 'Full Refund';
   }
-  const mrp = Number(item.actualPrice ?? 0);
-  const offer = Number(item.offerPrice ?? 0);
-  const net = offer > 0 && mrp > offer ? mrp - offer : offer;
-  return net > 0 ? `₹${net}` : mrp > 0 ? `₹${mrp}` : 'Check link';
+  return offer > 0 ? `₹${offer}` : mrp > 0 ? `₹${mrp}` : 'Check link';
 }
 
 function resolveSafeImageUrl(raw: string | null | undefined): string | null {
@@ -312,7 +312,11 @@ async function generateBroadcastPostCardBlob(
   const priceText = formatPriceLabel(item);
   ctx.fillText(priceText, 88, priceY);
   const priceW = ctx.measureText(priceText).width;
-  if (item.actualPrice > 0 && item.pricingMode.toUpperCase() !== 'REQUEST') {
+  if (
+    item.actualPrice > Math.max(0, Number(item.offerPrice ?? 0)) &&
+    item.actualPrice > 0 &&
+    item.pricingMode.toUpperCase() !== 'REQUEST'
+  ) {
     const mrpText = `MRP ₹${item.actualPrice}`;
     ctx.fillStyle = inkSecondary;
     ctx.font = '500 30px Inter, system-ui, sans-serif';

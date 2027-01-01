@@ -208,16 +208,16 @@ export function buildChannelPostCaption(
 
   const priceLines: string[] = [];
   if (isRequest) {
-    priceLines.push('💰 Price: Price on Request');
-    if (fee > 0) priceLines.push(`💼 Deal Fee: ₹${formatMoney(fee)}`);
+    priceLines.push('💰 *Price:* Price on Request');
+    if (fee > 0) priceLines.push(`💼 *Deal Fee:* ₹${formatMoney(fee)}`);
   } else {
     const offerDisplay = isCommission && fee > 0 && offer <= 0 ? 0 : Math.max(0, offer);
-    priceLines.push(`💰 Offer Price: ₹${formatMoney(offerDisplay)}`);
+    priceLines.push(`💰 *Offer Price:* ₹${formatMoney(offerDisplay)}`);
     if (mrp > offerDisplay && mrp > 0) {
-      priceLines.push(`🏷️ Original Price: ₹${formatMoney(mrp)}`);
+      priceLines.push(`🏷️ *Original Price:* ~₹${formatMoney(mrp)}~`);
     }
     if (fee > 0) {
-      priceLines.push(`💼 Deal Fee: ₹${formatMoney(fee)}`);
+      priceLines.push(`💼 *Deal Fee:* ₹${formatMoney(fee)}`);
     }
   }
 
@@ -441,9 +441,10 @@ export function buildBroadcastCaption(
   orderWhatsappNumber?: string | null,
 ): string {
   const uniqueCode = resolveBroadcastProductCode(product);
-  const publicUrl = `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
-  const orderLink = buildBroadcastOrderLink(product, publicAppUrl);
-  const targetUrl = orderLink || publicUrl;
+  const isFixed = String(product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
+  const publicUrl = isFixed
+    ? `${publicAppUrl}/fixed-product/${encodeURIComponent(product.id)}`
+    : `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
   const isRequest = String(product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
   const isCommission = String(product.dealModel ?? '').toUpperCase() === 'COMMISSION';
   const safeName = sanitizeCaptionLine(product.name, 90) || 'ShopVault Deal';
@@ -451,34 +452,25 @@ export function buildBroadcastCaption(
   const mrp = Number(product.actualPrice ?? 0);
   const offer = Number(product.offerPrice ?? 0);
   const fee = Number(product.dealFee ?? 0);
-  const displayOffer = isCommission && fee > 0 ? fee : offer;
   const resolvedWaNumber =
     orderWhatsappNumber !== undefined ? orderWhatsappNumber : getOrderWhatsappNumber();
 
   const priceLines: string[] = [];
   if (isRequest) {
-    priceLines.push('• Price: Price on Request');
-  } else if (isCommission) {
-    if (fee > 0) {
-      priceLines.push(`• Deal Fee: ₹${formatMoney(fee)}`);
-    } else {
-      priceLines.push('• Offer Price: ₹0 (Full Refund)');
-    }
-    if (mrp > 0) {
-      priceLines.push(`• MRP: ~₹${formatMoney(mrp)}~`);
-    }
+    priceLines.push('• *Price:* Price on Request');
   } else {
-    const netPrice = offer > 0 && mrp > offer ? mrp - offer : offer;
-    if (netPrice > 0) {
-      priceLines.push(`• Offer Price: ₹${formatMoney(netPrice)}`);
-    } else if (displayOffer > 0) {
-      priceLines.push(`• Offer Price: ₹${formatMoney(displayOffer)}`);
+    if (isCommission && offer <= 0) {
+      priceLines.push(
+        fee > 0 ? '• *Offer Price:* ₹0' : '• *Offer Price:* ₹0 (Full Refund)',
+      );
+    } else if (offer > 0) {
+      priceLines.push(`• *Offer Price:* ₹${formatMoney(offer)}`);
     }
-    if (mrp > Math.max(0, netPrice)) {
-      priceLines.push(`• MRP: ~₹${formatMoney(mrp)}~`);
+    if (mrp > Math.max(0, offer) && mrp > 0) {
+      priceLines.push(`• *MRP:* ~₹${formatMoney(mrp)}~`);
     }
     if (fee > 0) {
-      priceLines.push(`• Deal Fee: ₹${formatMoney(fee)}`);
+      priceLines.push(`• *Deal Fee:* ₹${formatMoney(fee)}`);
     }
   }
 
@@ -511,9 +503,8 @@ export function buildBroadcastCaption(
       `• Category: ${safeCategory}`,
       `• Stock: ${stockText}`,
       '',
-      '🛒 Order / View:',
-      targetUrl,
-      ...(targetUrl !== publicUrl ? ['', '🔗 Product Page:', publicUrl] : []),
+      '🔗 *Product Page / Order Here:*',
+      publicUrl,
     ].join('\n');
   };
 

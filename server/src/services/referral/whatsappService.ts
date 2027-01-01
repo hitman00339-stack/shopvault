@@ -1,7 +1,6 @@
 import { prisma } from '../../prisma';
 import { getPublicAppUrl } from '../../utils/appUrl';
 import {
-  buildCanonicalAmazonProductUrl,
   extractAmazonAsinFromUrl,
   normalizeAmazonAsin,
   type AmazonMarketplace,
@@ -1061,46 +1060,38 @@ interface PublicProductCandidate {
   updatedAt: Date;
 }
 
-function buildProductOrderLink(
-  product: PublicProductCandidate,
+function formatProductMoney(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function getShopVaultProductPageUrl(
+  product: Pick<PublicProductCandidate, 'id' | 'catalogType'>,
   publicAppUrl: string,
 ): string {
   const isFixed = (product.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
-  if (isFixed) {
-    return `${publicAppUrl}/fixed-product/${encodeURIComponent(product.id)}`;
-  }
-
-  const storedAsin = normalizeAmazonAsin(product.amazonAsin);
-  if (storedAsin) {
-    const marketplace: AmazonMarketplace =
-      typeof product.sourceUrl === 'string' && /amazon\.com/i.test(product.sourceUrl)
-        ? 'amazon.com'
-        : 'amazon.in';
-    return buildCanonicalAmazonProductUrl(storedAsin, marketplace);
-  }
-
-  const extracted = extractAmazonAsinFromUrl(product.sourceUrl);
-  if (extracted) {
-    return buildCanonicalAmazonProductUrl(extracted.asin, extracted.marketplace);
-  }
-
-  return `${publicAppUrl}/product/${encodeURIComponent(product.id)}`;
+  const encodedId = encodeURIComponent(product.id);
+  return isFixed
+    ? `${publicAppUrl}/fixed-product/${encodedId}`
+    : `${publicAppUrl}/product/${encodedId}`;
 }
 
 function formatProductPriceLine(product: PublicProductCandidate): string {
   const isRequest = (product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
-  if (isRequest) return 'Price: Price on Request';
+  if (isRequest) return '*Price:* Price on Request';
   const parts: string[] = [];
   const isCommission = (product.dealModel ?? '').toUpperCase() === 'COMMISSION';
-  if (isCommission && Number.isFinite(product.dealFee) && Number(product.dealFee) > 0) {
-    parts.push(`Deal Fee: ₹${Number(product.dealFee)}`);
-  } else if (Number.isFinite(product.offerPrice) && product.offerPrice > 0) {
-    parts.push(`Offer: ₹${product.offerPrice}`);
+  const offer = Number(product.offerPrice ?? 0);
+  const mrp = Number(product.actualPrice ?? 0);
+  if (Number.isFinite(offer) && offer > 0) {
+    parts.push(`*Offer:* ₹${formatProductMoney(offer)}`);
+  } else if (isCommission && Number.isFinite(offer) && offer === 0) {
+    parts.push('*Offer:* ₹0');
   }
-  if (Number.isFinite(product.actualPrice) && product.actualPrice > 0) {
-    parts.push(`MRP: ₹${product.actualPrice}`);
+  if (Number.isFinite(mrp) && mrp > Math.max(0, offer) && mrp > 0) {
+    parts.push(`*MRP:* ~₹${formatProductMoney(mrp)}~`);
   }
-  return parts.length > 0 ? parts.join(' · ') : 'Price: Check link';
+  return parts.length > 0 ? parts.join('  • ') : '*Price:* Check link';
 }
 
 function resolveSendableProductImageUrl(
@@ -1229,35 +1220,42 @@ export async function handleProductInquiry(params: {
 
   if (products.length === 1) {
     const p = products[0];
-    const orderLink = buildProductOrderLink(p, publicAppUrl);
-    const productPageLink = `${publicAppUrl}/product/${encodeURIComponent(p.id)}`;
-    const isFixed = (p.catalogType ?? 'NORMAL').toUpperCase() === 'FIXED';
+    const productPageLink = getShopVaultProductPageUrl(p, publicAppUrl);
     const isRequest = (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
     const hasDealFee = !isRequest && Number.isFinite(p.dealFee) && Number(p.dealFee) > 0;
-    const secondaryDealLink =
-      !isFixed && orderLink === productPageLink
-        ? `${publicAppUrl}/user/deal/${encodeURIComponent(p.id)}`
-        : null;
     const uniqueRef = getPublicProductUniqueRef(p);
     const shortDesc = cleanShortDescription(p.description, 140);
     const stockLine =
       Number.isFinite(p.available) && p.available > 0
         ? `• *Available:* ${p.available} unit(s)`
         : '• *Available:* Currently out of stock';
+    const howToOrderLines = isHindi
+      ? [
+          '📝 *How to Order (कैसे ऑर्डर करें):*',
+          '• लिंक खोलें → *Order / Buy Now* पर क्लिक करें',
+          '• ऑर्डर फॉर्म भरें (Order ID + Screenshot अपलोड करें)',
+          '• Submit करें और *Orders* में ट्रैक करें',
+        ]
+      : [
+          '📝 *How to Order:*',
+          '• Open link → click *Order / Buy Now*',
+          '• Fill order form (Order ID + Screenshot upload)',
+          '• Submit & track in *Orders*',
+        ];
     const lines = [
       ...(isHindi ? ['यहाँ आपका चुना हुआ प्रोडक्ट है:', ''] : []),
       `🛍️ *${p.name}*`,
       '',
       `• *Unique No (${uniqueRef.label}):* ${uniqueRef.value}`,
-      `• *${formatProductPriceLine(p)}*`,
-      ...(hasDealFee ? [`• *Deal Fee:* ₹${Number(p.dealFee)}`] : []),
+      `• ${formatProductPriceLine(p)}`,
+      ...(hasDealFee ? [`• *Deal Fee:* ₹${formatProductMoney(Number(p.dealFee))}`] : []),
       stockLine,
       ...(shortDesc ? ['', shortDesc] : []),
       '',
-      orderLink === productPageLink ? '🔗 *Product Page:*' : '🛒 *Order Link:*',
-      orderLink,
-      ...(orderLink !== productPageLink ? ['', '🔗 *Product Page:*', productPageLink] : []),
-      ...(secondaryDealLink ? ['', '🛒 *Claim Deal (Login):*', secondaryDealLink] : []),
+      '🔗 *Product Page / Order Here:*',
+      productPageLink,
+      '',
+      ...howToOrderLines,
     ];
     const caption = lines.join('\n');
     const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
@@ -1283,8 +1281,8 @@ export async function handleProductInquiry(params: {
       `${idx + 1}. *${shortTitle}*`,
       `• *${ref.label}:* ${ref.value}`,
       `• ${formatProductPriceLine(p)}`,
-      ...(hasDealFee ? [`• *Deal Fee:* ₹${Number(p.dealFee)}`] : []),
-      `• ${publicAppUrl}/product/${encodeURIComponent(p.id)}`,
+      ...(hasDealFee ? [`• *Deal Fee:* ₹${formatProductMoney(Number(p.dealFee))}`] : []),
+      `• ${getShopVaultProductPageUrl(p, publicAppUrl)}`,
     ].join('\n');
   });
   const listRes = await sendWhatsAppText(
