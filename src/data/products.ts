@@ -181,6 +181,7 @@ export interface OrderSubmission {
   payoutStatus?: PayoutStatus;
   userPayoutStatus?: TriplePayoutStatus;
   userPayoutPaidAt?: string | null;
+  userPayoutNotifiedAt?: string | null;
   mediatorPayoutStatus?: TriplePayoutStatus;
   sellerPaymentStatus?: TriplePayoutStatus;
   refundStatus?: RefundStatus;

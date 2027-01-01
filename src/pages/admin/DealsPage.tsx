@@ -770,56 +770,75 @@ export function AdminDealsPage() {
     mutationFn: ({
       order,
       nextStatus,
+      resend,
     }: {
       order: OrderSubmission;
       nextStatus: TriplePayoutStatus;
-    }) => updateOrderUserPayout(order.id, nextStatus),
-    onMutate: async ({ order, nextStatus }) => {
+      resend?: boolean;
+    }) =>
+      updateOrderUserPayout(
+        order.id,
+        nextStatus,
+        resend ? { resend: true } : undefined,
+      ),
+    onMutate: async ({ order, nextStatus, resend }) => {
       setBusyRowKey(`${order.id}:user-payout`);
       await queryClient.cancelQueries({ queryKey: ordersQueryKey });
       const previousEnvelope =
         queryClient.getQueryData<AdminOrdersEnvelope>(ordersQueryKey);
-      const wasPaid = order.userPayoutStatus === 'PAID';
-      const nowPaid = nextStatus === 'PAID';
-      const done = isOrderCompletedStrict(order);
-      queryClient.setQueryData<AdminOrdersEnvelope>(ordersQueryKey, (prev) => {
-        if (!prev) return prev;
-        const deltaPaid = (nowPaid ? 1 : 0) - (wasPaid ? 1 : 0);
-        return {
-          ...prev,
-          items: prev.items.map((it) =>
-            it.id === order.id
-              ? {
-                  ...it,
-                  userPayoutStatus: nextStatus,
-                  userPayoutPaidAt: nowPaid ? new Date().toISOString() : null,
-                  payoutStatus: nowPaid
-                    ? 'PAID_TO_USER'
-                    : it.payoutStatus === 'PAID_TO_USER'
-                      ? 'PENDING'
-                      : it.payoutStatus,
-                }
-              : it,
-          ),
-          counts: {
-            ...prev.counts,
-            userPaid: Math.max(0, prev.counts.userPaid + deltaPaid),
-            completedUnpaid: done
-              ? Math.max(0, prev.counts.completedUnpaid - deltaPaid)
-              : prev.counts.completedUnpaid,
-          },
-        };
-      });
+      if (!resend) {
+        const wasPaid = order.userPayoutStatus === 'PAID';
+        const nowPaid = nextStatus === 'PAID';
+        const done = isOrderCompletedStrict(order);
+        queryClient.setQueryData<AdminOrdersEnvelope>(ordersQueryKey, (prev) => {
+          if (!prev) return prev;
+          const deltaPaid = (nowPaid ? 1 : 0) - (wasPaid ? 1 : 0);
+          return {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === order.id
+                ? {
+                    ...it,
+                    userPayoutStatus: nextStatus,
+                    userPayoutPaidAt: nowPaid ? new Date().toISOString() : null,
+                    payoutStatus: nowPaid
+                      ? 'PAID_TO_USER'
+                      : it.payoutStatus === 'PAID_TO_USER'
+                        ? 'PENDING'
+                        : it.payoutStatus,
+                  }
+                : it,
+            ),
+            counts: {
+              ...prev.counts,
+              userPaid: Math.max(0, prev.counts.userPaid + deltaPaid),
+              completedUnpaid: done
+                ? Math.max(0, prev.counts.completedUnpaid - deltaPaid)
+                : prev.counts.completedUnpaid,
+            },
+          };
+        });
+      }
       return { previousEnvelope };
     },
-    onSuccess: (updated, { nextStatus }) => {
-      replaceOrderInCache(updated);
+    onSuccess: (updated, { nextStatus, resend }) => {
+      replaceOrderInCache(updated.order ?? updated);
       setToastTone('success');
-      setToast(
-        nextStatus === 'PAID'
-          ? 'Marked User Paid ✅'
-          : 'Marked User Unpaid',
-      );
+      if (nextStatus === 'UNPAID') {
+        setToast('Marked User Unpaid');
+      } else if (resend) {
+        setToast(
+          updated.whatsappSent
+            ? 'Payout WhatsApp resent ✅'
+            : 'No user WhatsApp number found',
+        );
+      } else if (updated.whatsappSent) {
+        setToast('Marked User Paid & WhatsApp sent ✅');
+      } else if (updated.whatsappReason === 'no_phone') {
+        setToast('Marked User Paid (no user WhatsApp number found)');
+      } else {
+        setToast('Marked User Paid ✅');
+      }
     },
     onError: (err, _vars, context) => {
       if (context?.previousEnvelope) {
@@ -839,8 +858,9 @@ export function AdminDealsPage() {
   const handleToggleUserPaid = (
     order: OrderSubmission,
     nextStatus: TriplePayoutStatus,
+    resend?: boolean,
   ) => {
-    userPayoutMutation.mutate({ order, nextStatus });
+    userPayoutMutation.mutate({ order, nextStatus, resend });
   };
 
   const handleVerifyOrder = (
@@ -1481,6 +1501,16 @@ export function AdminDealsPage() {
                                     {paidDateLabel}
                                   </span>
                                 )}
+                                <button
+                                  type="button"
+                                  disabled={Boolean(rowBusy)}
+                                  onClick={() =>
+                                    handleToggleUserPaid(order, 'PAID', true)
+                                  }
+                                  className="sv-micro text-accent bg-transparent border-0 p-0 cursor-pointer underline"
+                                >
+                                  Resend WhatsApp
+                                </button>
                               </div>
                             ) : (
                               <Button
@@ -1778,25 +1808,39 @@ export function AdminDealsPage() {
                           onClick={(e) => e.stopPropagation()}
                         >
                           {isUserPaid ? (
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <Chip tone="success">
                                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>
                                   User Paid{paidDateLabel ? ` · ${paidDateLabel}` : ''}
                                 </span>
                               </Chip>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="min-h-11"
-                                disabled={Boolean(rowBusy)}
-                                onClick={() =>
-                                  handleToggleUserPaid(order, 'UNPAID')
-                                }
-                              >
-                                Undo
-                              </Button>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="min-h-11"
+                                  disabled={Boolean(rowBusy)}
+                                  onClick={() =>
+                                    handleToggleUserPaid(order, 'PAID', true)
+                                  }
+                                >
+                                  Resend WhatsApp
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="min-h-11"
+                                  disabled={Boolean(rowBusy)}
+                                  onClick={() =>
+                                    handleToggleUserPaid(order, 'UNPAID')
+                                  }
+                                >
+                                  Undo
+                                </Button>
+                              </div>
                             </div>
                           ) : (
                             <Button

@@ -31,6 +31,8 @@ import { getPublicVisiblePrice } from '../utils/publicPrice';
 import {
   createAndSendOrderConfirmation,
   notifySellerOrderVerified,
+  resolveUserPayoutWhatsappPhone,
+  sendUserPayoutPaidWhatsApp,
 } from '../services/referral/whatsappOrders';
 import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 
@@ -79,6 +81,7 @@ type OrderRecordWithUser = {
   payoutStatus: string;
   userPayoutStatus: string;
   userPayoutPaidAt?: Date | null;
+  userPayoutNotifiedAt?: Date | null;
   mediatorPayoutStatus: string;
   sellerPaymentStatus: string;
   refundStatus: string;
@@ -149,6 +152,7 @@ const ORDER_LIST_SELECT = {
   payoutStatus: true,
   userPayoutStatus: true,
   userPayoutPaidAt: true,
+  userPayoutNotifiedAt: true,
   mediatorPayoutStatus: true,
   sellerPaymentStatus: true,
   refundStatus: true,
@@ -473,6 +477,9 @@ function serializeOrder(
     userPayoutStatus: (o.userPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
     userPayoutPaidAt: o.userPayoutPaidAt
       ? o.userPayoutPaidAt.toISOString()
+      : null,
+    userPayoutNotifiedAt: o.userPayoutNotifiedAt
+      ? o.userPayoutNotifiedAt.toISOString()
       : null,
     mediatorPayoutStatus: (o.mediatorPayoutStatus || 'UNPAID') as 'UNPAID' | 'PAID',
     sellerPaymentStatus: (o.sellerPaymentStatus || 'UNPAID') as 'UNPAID' | 'PAID',
@@ -3652,8 +3659,13 @@ async function handleUpdateUserPayout(
 ): Promise<void> {
   try {
     const id = String(req.params.id);
-    const body = (req.body ?? {}) as { status?: string; note?: string };
+    const body = (req.body ?? {}) as {
+      status?: string;
+      note?: string;
+      resend?: boolean;
+    };
     const rawStatus = String(body.status ?? '').trim().toUpperCase();
+    const isResend = body.resend === true;
     if (rawStatus !== 'PAID' && rawStatus !== 'UNPAID') {
       res.status(400).json({ error: 'status must be PAID or UNPAID.' });
       return;
@@ -3661,7 +3673,12 @@ async function handleUpdateUserPayout(
 
     const existing = await prisma.order.findUnique({
       where: { id },
-      select: { id: true, payoutStatus: true },
+      select: {
+        id: true,
+        payoutStatus: true,
+        userPayoutStatus: true,
+        userPayoutNotifiedAt: true,
+      },
     });
     if (!existing) {
       res.status(404).json({ error: 'Order not found.' });
@@ -3679,7 +3696,11 @@ async function handleUpdateUserPayout(
       where: { id },
       data: {
         userPayoutStatus: rawStatus,
-        userPayoutPaidAt: rawStatus === 'PAID' ? new Date() : null,
+        ...(rawStatus === 'PAID'
+          ? isResend
+            ? {}
+            : { userPayoutPaidAt: new Date() }
+          : { userPayoutPaidAt: null }),
         payoutStatus: nextPayoutStatus,
       },
       include: {
@@ -3699,9 +3720,115 @@ async function handleUpdateUserPayout(
       },
     });
 
+    const serialized = serializeOrder(updated, true, req);
+    let whatsappSent = false;
+    let whatsappReason: string | undefined;
+
+    if (rawStatus === 'PAID') {
+      const targetPhone = resolveUserPayoutWhatsappPhone({
+        whatsappNumber: updated.whatsappNumber,
+        forUserPhone: updated.forUserPhone,
+        userPhone: updated.user?.phone ?? null,
+      });
+
+      if (!targetPhone) {
+        whatsappSent = false;
+        whatsappReason = 'no_phone';
+        console.log(
+          `[user-payout-wa] order=${id} skipped (no_phone)`,
+        );
+      } else {
+        let shouldSend = false;
+        const notifiedAt = new Date();
+        if (isResend) {
+          await prisma.order.update({
+            where: { id },
+            data: { userPayoutNotifiedAt: notifiedAt },
+          });
+          shouldSend = true;
+        } else if (!existing.userPayoutNotifiedAt) {
+          const claim = await prisma.order.updateMany({
+            where: { id, userPayoutNotifiedAt: null },
+            data: { userPayoutNotifiedAt: notifiedAt },
+          });
+          shouldSend = claim.count > 0;
+        }
+
+        if (shouldSend) {
+          serialized.userPayoutNotifiedAt = notifiedAt.toISOString();
+          const payable = computeOrderUserPayable(
+            updated.orderAmount,
+            updated.product as SerializableProductRecord | null | undefined,
+          );
+          const recipientName =
+            updated.forUserName ||
+            updated.reviewerProfileName ||
+            updated.user?.name ||
+            'Member';
+          const orderNumber = updated.orderId || updated.id.slice(-6);
+          const productName =
+            (updated.product as SerializableProductRecord | null | undefined)
+              ?.name || 'ShopVault Product';
+
+          whatsappSent = true;
+          if (isResend) whatsappReason = 'resent';
+
+          // Fire-and-forget so Admin UI never blocks on WhatsApp provider latency.
+          void sendUserPayoutPaidWhatsApp({
+            recipientName,
+            whatsappNumber: updated.whatsappNumber,
+            forUserPhone: updated.forUserPhone,
+            userPhone: updated.user?.phone ?? null,
+            orderNumber,
+            productName,
+            orderAmount: payable.orderAmount,
+            visibleAmount: payable.visibleAmount,
+            amountToPayUser: payable.amountToPayUser,
+            createdByRole: updated.createdByRole,
+            userRole: updated.user?.role ?? null,
+          })
+            .then((waRes) => {
+              if (!waRes.ok) {
+                console.warn(
+                  `[user-payout-wa] order=${id} send failed: ${waRes.reason || waRes.error || 'unknown'}`,
+                );
+              }
+            })
+            .catch((waErr) => {
+              console.warn(
+                `[user-payout-wa] order=${id} error:`,
+                waErr instanceof Error ? waErr.message : waErr,
+              );
+            });
+        } else {
+          whatsappSent = false;
+          whatsappReason = 'already_notified';
+        }
+      }
+    } else {
+      whatsappReason = 'unpaid';
+    }
+
+    const message =
+      rawStatus === 'UNPAID'
+        ? 'Marked User Unpaid'
+        : isResend
+          ? whatsappSent
+            ? 'Payout WhatsApp resent ✅'
+            : 'No user WhatsApp number found'
+          : whatsappSent
+            ? 'Marked User Paid & WhatsApp sent ✅'
+            : whatsappReason === 'no_phone'
+              ? 'Marked User Paid (no user WhatsApp number found)'
+              : 'Marked User Paid ✅';
+
     res.json({
-      ...serializeOrder(updated, true, req),
-      message: rawStatus === 'PAID' ? 'Marked User Paid ✅' : 'Marked User Unpaid',
+      ...serialized,
+      ok: true,
+      order: serialized,
+      whatsappSent,
+      ...(whatsappReason ? { whatsappReason } : {}),
+      message,
     });
   } catch (err) {
     console.error('Update user payout error:', err);

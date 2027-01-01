@@ -17,6 +17,7 @@ import {
 import { uploadPdfToSupabase } from '../../utils/supabaseStorage';
 import {
   getLast10Digits,
+  normalizePhone,
   phonesMatchStrictOrIndianLast10,
 } from '../../utils/referral/phone';
 import {
@@ -1782,6 +1783,94 @@ export async function sendBrandLedgerWhatsapp(params: {
     itemCount: params.orders.length,
     thumbnailsSent,
   };
+}
+
+export function resolveUserPayoutWhatsappPhone(params: {
+  whatsappNumber?: string | null;
+  forUserPhone?: string | null;
+  userPhone?: string | null;
+}): string | null {
+  const candidates = [
+    params.whatsappNumber,
+    params.forUserPhone,
+    params.userPhone,
+  ];
+  for (const raw of candidates) {
+    const normalized = normalizePhone(raw);
+    if (normalized) {
+      return normalized.replace(/^\+/, '');
+    }
+    const digits = String(raw ?? '').replace(/\D/g, '');
+    if (digits.length >= 10) {
+      return digits.length === 10 ? `91${digits}` : digits;
+    }
+  }
+  return null;
+}
+
+export async function sendUserPayoutPaidWhatsApp(params: {
+  recipientName?: string | null;
+  whatsappNumber?: string | null;
+  forUserPhone?: string | null;
+  userPhone?: string | null;
+  orderNumber: string;
+  productName: string;
+  orderAmount: number;
+  visibleAmount: number | null;
+  amountToPayUser: number;
+  createdByRole?: string | null;
+  userRole?: string | null;
+}): Promise<{
+  ok: boolean;
+  sentTo: string;
+  reason?: 'no_phone' | 'timelocked' | 'send_failed';
+  error?: string;
+}> {
+  const phone = resolveUserPayoutWhatsappPhone(params);
+  if (!phone) {
+    return { ok: false, sentTo: '', reason: 'no_phone' };
+  }
+  const maskedPhone = maskPhoneForPrivacy(phone);
+  const name = sanitizeWaText(params.recipientName || 'Member', 48) || 'Member';
+  const orderNo = sanitizeWaText(params.orderNumber, 32) || 'Order';
+  const productName = sanitizeWaText(params.productName, 80) || 'ShopVault Product';
+  const roleStr = String(params.userRole || params.createdByRole || 'user').toLowerCase();
+  const isMediator = roleStr === 'mediator';
+  const ordersPath = isMediator ? '/mediator/orders' : '/user/orders';
+  const ordersUrl = `${getPublicAppUrl()}${ordersPath}`;
+  const visibleCostLine =
+    params.visibleAmount === null
+      ? '• *Your Cost/Fee:* Price on Request'
+      : `• *Your Cost/Fee:* ₹${formatLedgerMoney(params.visibleAmount)}`;
+
+  const message = [
+    '💸 *Payment Sent — ShopVault*',
+    '',
+    `Hi *${name}*,`,
+    `We have sent your payout/refund for Order *#${orderNo}*.`,
+    '',
+    `• *Product:* ${productName}`,
+    `• *Order Amount:* ₹${formatLedgerMoney(params.orderAmount)}`,
+    visibleCostLine,
+    `• *Amount Paid to You:* ₹${formatLedgerMoney(params.amountToPayUser)}`,
+    '• *Status:* Paid ✓',
+    '',
+    '🔗 *Track in Orders:*',
+    ordersUrl,
+    '',
+    'Thank you for shopping with ShopVault 💚',
+  ].join('\n');
+
+  const res = await sendWhatsAppText(phone, message);
+  if (!res.ok) {
+    return {
+      ok: false,
+      sentTo: maskedPhone,
+      reason: res.timelocked ? 'timelocked' : 'send_failed',
+      error: res.error || 'Failed to send payout confirmation on WhatsApp.',
+    };
+  }
+  return { ok: true, sentTo: maskedPhone };
 }
 
 function resolveInvoiceThumbnailInput(params: {

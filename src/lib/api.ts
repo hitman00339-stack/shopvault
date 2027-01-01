@@ -2273,17 +2273,39 @@ export async function fetchAllSupportTickets(): Promise<SupportTicket[]> {
 export async function updateOrderUserPayout(
   orderId: string,
   status: TriplePayoutStatus,
-  note?: string,
-): Promise<OrderSubmission & { message?: string }> {
-  const updated = await apiClient<OrderSubmission & { message?: string }>(
-    `/api/orders/admin/${encodeURIComponent(orderId)}/user-payout`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ status, ...(note ? { note } : {}) }),
-    },
-  );
+  options?: { note?: string; resend?: boolean },
+): Promise<
+  OrderSubmission & {
+    ok?: boolean;
+    order?: OrderSubmission;
+    whatsappSent?: boolean;
+    whatsappReason?: string;
+    message?: string;
+  }
+> {
+  const updated = await apiClient<
+    OrderSubmission & {
+      ok?: boolean;
+      order?: OrderSubmission;
+      whatsappSent?: boolean;
+      whatsappReason?: string;
+      message?: string;
+    }
+  >(`/api/orders/admin/${encodeURIComponent(orderId)}/user-payout`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      status,
+      ...(options?.note ? { note: options.note } : {}),
+      ...(options?.resend ? { resend: true } : {}),
+    }),
+  });
+  const baseOrder = updated.order ? normalizeOrder(updated.order) : normalizeOrder(updated);
   return {
-    ...normalizeOrder(updated),
+    ...baseOrder,
+    ok: updated.ok,
+    order: baseOrder,
+    whatsappSent: updated.whatsappSent,
+    whatsappReason: updated.whatsappReason,
     ...(updated.message ? { message: updated.message } : {}),
   };
 }
