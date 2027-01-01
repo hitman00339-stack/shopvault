@@ -2075,42 +2075,9 @@ export async function handleOrderConfirmationReply(params: {
     return { handled: true, status: 'DECLINED', repliesSent: r.ok ? 1 : 0 };
   }
 
-  // No PENDING confirmation exists:
-  // - NEVER treat NO/NAHI/CANCEL/DECLINE as an order decline on an already-CONFIRMED order.
-  // - Only return the polite already-confirmed note for explicit ACCEPT/CONFIRM verbs.
-  // - Casual OK/YES/NO/NAHI fall through to the concise Hinglish conversational handler.
-  if (params.decision === 'DECLINE') {
-    return { handled: false, repliesSent: 0 };
-  }
-  if (!isExplicitConfirmKeyword(params.rawText ?? '')) {
-    return { handled: false, repliesSent: 0 };
-  }
-
-  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const recentConfirmed = await prisma.whatsappOrderConfirmation.findFirst({
-    where: {
-      status: 'CONFIRMED',
-      buyerPhone: { endsWith: last10 },
-      requestSentAt: { gte: sevenDaysAgo },
-    },
-    orderBy: { requestSentAt: 'desc' },
-  });
-
-  if (!recentConfirmed) return { handled: false, repliesSent: 0 };
-
-  const meta = await resolveOrderMeta(recentConfirmed);
-  const trackUrl = resolveOrdersTrackUrl(meta.orderedByRole);
-  const alreadyMsg = [
-    `Your order is already confirmed ✅ Invoice sent above.`,
-    '',
-    `• *Order No:* #${recentConfirmed.orderNumber}`,
-    `Reply *INVOICE ${recentConfirmed.orderNumber}* if you need it sent again.`,
-    '',
-    '📊 *Track:*',
-    trackUrl,
-  ].join('\n');
-  const r = await sendWhatsAppText(params.replyTo, alreadyMsg);
-  return { handled: true, status: 'ALREADY_CONFIRMED', repliesSent: r.ok ? 1 : 0 };
+  // Pending-only confirmation/decline rule:
+  // If no PENDING confirmation exists for this phone, return silently (no reply, no decline, no spam).
+  return { handled: false, repliesSent: 0 };
 }
 
 /**

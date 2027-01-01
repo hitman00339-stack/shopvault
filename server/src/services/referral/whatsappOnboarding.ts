@@ -303,6 +303,33 @@ export async function sendOnboardingOnce(
 
   inFlightPhones.add(normalizedPhone);
   try {
+    // Respect human takeover / bot pause cooldown so onboarding never interrupts live human chats
+    if (!force) {
+      try {
+        const chatState = await prisma.whatsappChatState.findUnique({
+          where: { phone: normalizedPhone },
+          select: { botPaused: true, humanActiveUntil: true },
+        });
+        if (
+          chatState &&
+          (chatState.botPaused ||
+            (chatState.humanActiveUntil && chatState.humanActiveUntil.getTime() > now.getTime()))
+        ) {
+          logOnboarding(normalizedPhone, source, 'SKIPPED_EXISTING', {
+            reason: chatState.botPaused ? 'bot-paused' : 'human-active',
+          });
+          return {
+            sent: false,
+            status: 'SKIPPED_EXISTING',
+            phone: normalizedPhone,
+            reason: chatState.botPaused ? 'bot-paused' : 'human-active',
+          };
+        }
+      } catch {
+        // Fail open if chat state table is unavailable in mocked environments
+      }
+    }
+
     const existing = await prisma.whatsappOnboardedContact.findUnique({
       where: { phone: normalizedPhone },
     });

@@ -939,3 +939,17 @@ model WhatsappOnboardedContact {
   @@index([status, createdAt])
   @@map("whatsapp_onboarded_contacts")
 }
+
+model WhatsappChatState {
+  id               String    @id @default(uuid())
+  phone            String    @unique // normalized last 10 digits
+  humanActiveUntil DateTime?
+  lastHelpMenuAt   DateTime?
+  lastBotReplyAt   DateTime?
+  botPaused        Boolean   @default(false)
+  updatedAt        DateTime  @updatedAt
+  createdAt        DateTime  @default(now())
+
+  @@index([humanActiveUntil])
+  @@map("whatsapp_chat_states")
+}

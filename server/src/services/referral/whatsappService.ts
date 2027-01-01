@@ -46,6 +46,7 @@ import {
 import { sendOnboardingOnce } from './whatsappOnboarding';
 import {
   getWhatsappSenderStatus,
+  isRecentBotOutboundEcho,
   resolveOpenWaContactPhone,
   sendWhatsAppImage,
   sendWhatsAppText,
@@ -53,7 +54,8 @@ import {
 } from './whatsappSender';
 
 const VERIFY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const DEDUPE_MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEDUPE_MESSAGE_TTL_MS = 10 * 60 * 1000;
+const DEDUPE_LRU_MAX_SIZE = 1000;
 const REFERRER_NOTIFY_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
 const INVALID_JOIN_COOLDOWN_MS = 10 * 60 * 1000;
 const REFERRER_ELIGIBLE_STATES = [
@@ -64,7 +66,7 @@ const REFERRER_ELIGIBLE_STATES = [
   'REWARD_DELIVERED',
 ];
 const AI_REPLY_COOLDOWN_MS = 30 * 1000;
-const HELP_MENU_COOLDOWN_MS = 15 * 60 * 1000;
+const HELP_MENU_COOLDOWN_MS = 30 * 60 * 1000;
 const OUTBOUND_DEDUPE_WINDOW_MS = 15 * 1000;
 const SEEN_SENDER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CONVERSATION_TTL_MS = 30 * 60 * 1000;
@@ -72,6 +74,16 @@ const CONVERSATION_MAX_TURNS = 6;
 const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
 const MAX_TRACKED_KEYS = 10_000;
+
+function getHumanTakeoverCooldownMs(): number {
+  const raw = Number(
+    process.env.WHATSAPP_HUMAN_TAKEOVER_MINUTES ??
+      process.env.WHATSAPP_HUMAN_COOLDOWN_MINUTES ??
+      60,
+  );
+  const mins = Number.isFinite(raw) && raw > 0 ? raw : 60;
+  return mins * 60 * 1000;
+}
 
 function formatParticipantDisplayName(rawName: string | null | undefined): string {
   const cleaned = String(rawName ?? '')
@@ -314,6 +326,8 @@ export interface NormalizedIncomingMessage {
   fromPhone: string;
   replyTo: string;
   textBody: string;
+  fromMe?: boolean;
+  toPhone?: string;
 }
 
 export interface ProcessIncomingResult {
@@ -422,6 +436,72 @@ async function sendDeduplicatedWhatsappText(
   return { ok: sendRes.ok };
 }
 
+const humanActiveCache = new Map<string, { humanActiveUntil: number; botPaused: boolean }>();
+
+async function getPersistedChatState(phoneKey: string): Promise<{
+  humanActiveUntil: number;
+  lastHelpMenuAt: number;
+  botPaused: boolean;
+}> {
+  const now = Date.now();
+  try {
+    const row = await prisma.whatsappChatState.findUnique({
+      where: { phone: phoneKey },
+      select: { humanActiveUntil: true, lastHelpMenuAt: true, botPaused: true },
+    });
+    if (row) {
+      const humanMs = row.humanActiveUntil ? row.humanActiveUntil.getTime() : 0;
+      const helpMs = row.lastHelpMenuAt ? row.lastHelpMenuAt.getTime() : 0;
+      if (humanMs > now || row.botPaused) {
+        humanActiveCache.set(phoneKey, { humanActiveUntil: humanMs, botPaused: row.botPaused });
+      } else {
+        humanActiveCache.delete(phoneKey);
+      }
+      if (helpMs > 0) {
+        recordBoundedMap(lastHelpMenuAtByPhone, phoneKey, helpMs);
+      }
+      return { humanActiveUntil: humanMs, lastHelpMenuAt: helpMs, botPaused: row.botPaused };
+    }
+  } catch {
+    // Fallback to in-memory cache if DB table is unavailable in mocked unit tests
+  }
+  const cached = humanActiveCache.get(phoneKey);
+  return {
+    humanActiveUntil: cached?.humanActiveUntil ?? 0,
+    lastHelpMenuAt: lastHelpMenuAtByPhone.get(phoneKey) ?? 0,
+    botPaused: cached?.botPaused ?? false,
+  };
+}
+
+async function markHumanActive(phoneKey: string): Promise<Date> {
+  const until = new Date(Date.now() + getHumanTakeoverCooldownMs());
+  humanActiveCache.set(phoneKey, { humanActiveUntil: until.getTime(), botPaused: false });
+  try {
+    await prisma.whatsappChatState.upsert({
+      where: { phone: phoneKey },
+      create: { phone: phoneKey, humanActiveUntil: until },
+      update: { humanActiveUntil: until },
+    });
+  } catch {
+    // Keep memory cache active even if DB write fails transiently
+  }
+  return until;
+}
+
+async function persistHelpMenuSent(phoneKey: string): Promise<void> {
+  const now = new Date();
+  markHelpMenuSent(phoneKey);
+  try {
+    await prisma.whatsappChatState.upsert({
+      where: { phone: phoneKey },
+      create: { phone: phoneKey, lastHelpMenuAt: now, lastBotReplyAt: now },
+      update: { lastHelpMenuAt: now, lastBotReplyAt: now },
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
 export function __resetWhatsappAntiSpamStateForTests(): void {
   processedMessageIds.clear();
   invalidJoinCooldowns.clear();
@@ -429,6 +509,7 @@ export function __resetWhatsappAntiSpamStateForTests(): void {
   seenSendersByPhone.clear();
   recentOutboundReplies.clear();
   recentConversationByPhone.clear();
+  humanActiveCache.clear();
 }
 const notifiedReferrerPairs = new Map<string, number>();
 const phoneReplyBuckets = new Map<string, ReplyBucket>();
@@ -474,15 +555,25 @@ function isDuplicateMessageId(messageId: string): boolean {
   if (!cleanId) return false;
   const existing = processedMessageIds.get(cleanId);
   if (existing && existing > Date.now()) {
+    // Refresh LRU position on hit
+    processedMessageIds.delete(cleanId);
+    processedMessageIds.set(cleanId, existing);
     return true;
   }
+  if (existing) processedMessageIds.delete(cleanId);
   return false;
 }
 
 function markMessageProcessed(messageId: string): void {
   const cleanId = messageId.trim();
   if (!cleanId) return;
-  recordBoundedMap(processedMessageIds, cleanId, Date.now() + DEDUPE_MESSAGE_TTL_MS);
+  if (processedMessageIds.has(cleanId)) processedMessageIds.delete(cleanId);
+  while (processedMessageIds.size >= DEDUPE_LRU_MAX_SIZE) {
+    const oldest = processedMessageIds.keys().next().value;
+    if (oldest === undefined) break;
+    processedMessageIds.delete(oldest);
+  }
+  processedMessageIds.set(cleanId, Date.now() + DEDUPE_MESSAGE_TTL_MS);
 }
 
 function shouldSendCooldownReply(
@@ -601,7 +692,76 @@ export function normalizeIncomingWebhookPayload(
       ? (rawData.message as Record<string, unknown>)
       : rawData;
 
-  if (candidate.fromMe === true || candidate.isGroupMsg === true) {
+  if (candidate.isGroupMsg === true || rawData.isGroupMsg === true) {
+    return results;
+  }
+
+  const keyObj =
+    candidate.key && typeof candidate.key === 'object'
+      ? (candidate.key as Record<string, unknown>)
+      : rawData.key && typeof rawData.key === 'object'
+        ? (rawData.key as Record<string, unknown>)
+        : null;
+  const isFromMe =
+    candidate.fromMe === true || rawData.fromMe === true || keyObj?.fromMe === true;
+  const messageId =
+    extractOpenWaMessageId(keyObj?.id) ||
+    extractOpenWaMessageId(candidate.id) ||
+    extractOpenWaMessageId(candidate.messageId) ||
+    extractOpenWaMessageId(rawData.id) ||
+    extractOpenWaMessageId(rawData.messageId);
+  const extTextObj =
+    candidate.extendedTextMessage && typeof candidate.extendedTextMessage === 'object'
+      ? (candidate.extendedTextMessage as { text?: unknown })
+      : null;
+  const textBody =
+    typeof candidate.body === 'string'
+      ? candidate.body.trim()
+      : typeof candidate.conversation === 'string'
+        ? candidate.conversation.trim()
+        : typeof extTextObj?.text === 'string'
+          ? extTextObj.text.trim()
+          : typeof candidate.text === 'string'
+            ? candidate.text.trim()
+            : candidate.text &&
+                typeof candidate.text === 'object' &&
+                typeof (candidate.text as { body?: unknown }).body === 'string'
+              ? (candidate.text as { body: string }).body.trim()
+              : typeof rawData.body === 'string'
+                ? rawData.body.trim()
+                : '';
+
+  // Outbound `fromMe: true` event: emit so human-takeover cooldown activates
+  // (bot echoes are filtered in processIncomingWhatsappMessage via recordBotOutboundEcho).
+  if (isFromMe) {
+    const rawTo =
+      typeof candidate.to === 'string'
+        ? candidate.to.trim()
+        : typeof rawData.to === 'string'
+          ? rawData.to.trim()
+          : typeof candidate.chatId === 'string'
+            ? candidate.chatId.trim()
+            : typeof rawData.chatId === 'string'
+              ? rawData.chatId.trim()
+              : typeof keyObj?.remoteJid === 'string'
+                ? keyObj.remoteJid.trim()
+                : typeof candidate.recipient === 'string'
+                  ? candidate.recipient.trim()
+                  : '';
+    if (!rawTo || /@(g\.us|broadcast)$/i.test(rawTo)) {
+      return results;
+    }
+    const toPhoneClean = stripWaJidSuffix(rawTo);
+    if (!toPhoneClean) return results;
+    results.push({
+      provider: 'openwa',
+      messageId: messageId || `fromme:${toPhoneClean}:${Date.now()}`,
+      fromPhone: toPhoneClean,
+      replyTo: rawTo,
+      textBody,
+      fromMe: true,
+      toPhone: rawTo,
+    });
     return results;
   }
 
@@ -613,7 +773,7 @@ export function normalizeIncomingWebhookPayload(
         : typeof candidate.chatId === 'string'
           ? candidate.chatId.trim()
           : '';
-  if (!rawFrom || /@g\.us$/i.test(rawFrom)) {
+  if (!rawFrom || /@(g\.us|broadcast)$/i.test(rawFrom)) {
     return results;
   }
 
@@ -623,28 +783,11 @@ export function normalizeIncomingWebhookPayload(
     return results;
   }
 
-  const textBody =
-    typeof candidate.body === 'string'
-      ? candidate.body.trim()
-      : typeof candidate.text === 'string'
-        ? candidate.text.trim()
-        : candidate.text &&
-            typeof candidate.text === 'object' &&
-            typeof (candidate.text as { body?: unknown }).body === 'string'
-          ? (candidate.text as { body: string }).body.trim()
-          : '';
-  const messageId =
-    extractOpenWaMessageId(candidate.id) ||
-    extractOpenWaMessageId(candidate.messageId);
   let fromPhone = stripWaJidSuffix(rawFrom);
 
   // If OpenWA sent a privacy @lid JID, check common embedded alternate real-phone fields
   // while keeping replyTo as the original @lid chat ID for outbound replies.
   if (/@lid$/i.test(rawFrom)) {
-    const keyObj =
-      candidate.key && typeof candidate.key === 'object'
-        ? (candidate.key as Record<string, unknown>)
-        : null;
     const senderObj =
       candidate.sender && typeof candidate.sender === 'object'
         ? (candidate.sender as Record<string, unknown>)
@@ -1285,21 +1428,41 @@ export async function processIncomingWhatsappMessage(params: {
   replyTo?: string;
   textBody: string;
   messageId: string;
+  fromMe?: boolean;
+  toPhone?: string;
   reqBaseUrl?: string;
 }): Promise<ProcessIncomingResult> {
   const messageId = params.messageId.trim();
   const fromPhone = params.fromPhone.trim();
-  const replyTarget = (params.replyTo?.trim() || fromPhone);
+  const replyTarget = (params.replyTo?.trim() || params.toPhone?.trim() || fromPhone);
   const textBody = params.textBody.trim();
+
+  // Outbound `fromMe: true` events detect real human takeover (while ignoring bot echoes).
+  if (params.fromMe === true) {
+    const recipientRaw = params.toPhone?.trim() || replyTarget || fromPhone;
+    const recipientKey = normalizePhoneCacheKey(recipientRaw);
+    if (!recipientKey) {
+      return { matched: false, kind: 'ignored', reason: 'fromme-empty', repliesSent: 0 };
+    }
+    if (isRecentBotOutboundEcho({ messageId, toPhone: recipientRaw, text: textBody })) {
+      return { matched: false, kind: 'ignored', reason: 'bot-outbound-echo', repliesSent: 0 };
+    }
+    const until = await markHumanActive(recipientKey);
+    console.info('[whatsapp-human-takeover]', {
+      phoneLast4: getLast10Digits(recipientKey).slice(-4) || '????',
+      humanActiveUntil: until.toISOString(),
+    });
+    return { matched: false, kind: 'ignored', reason: 'human-takeover-activated', repliesSent: 0 };
+  }
 
   if (!fromPhone || !textBody) {
     return { matched: false, kind: 'ignored', reason: 'empty', repliesSent: 0 };
   }
 
   const senderKey = normalizePhoneCacheKey(replyTarget || fromPhone);
-  const dedupeKey =
-    messageId ||
-    `fallback:${hmacSha256(`${senderKey}:${textBody.toLowerCase().replace(/\s+/g, ' ')}:${Math.floor(Date.now() / 60_000)}`, 'wa-msg-id').slice(0, 32)}`;
+  const dedupeKey = messageId
+    ? `${senderKey}:${messageId}`
+    : `fallback:${hmacSha256(`${senderKey}:${textBody.toLowerCase().replace(/\s+/g, ' ')}:${Math.floor(Date.now() / 60_000)}`, 'wa-msg-id').slice(0, 32)}`;
 
   if (isDuplicateMessageId(dedupeKey)) {
     console.info('[whatsapp-idempotency]', {
@@ -1311,7 +1474,17 @@ export async function processIncomingWhatsappMessage(params: {
   // Mark synchronously BEFORE any async await so concurrent retries cannot double-reply.
   markMessageProcessed(dedupeKey);
 
-  const isFirstMessage = isFirstEverMessageFromSender(senderKey);
+  // Check persistent human takeover / bot pause state BEFORE onboarding or ANY command reply.
+  const chatState = await getPersistedChatState(senderKey);
+  if (chatState.botPaused || chatState.humanActiveUntil > Date.now()) {
+    console.info('[whatsapp-bot-suppressed]', {
+      reason: chatState.botPaused ? 'bot-paused' : 'human-active',
+      phoneLast4: getLast10Digits(senderKey).slice(-4) || '????',
+    });
+    return { matched: false, kind: 'ignored', reason: 'human-active', repliesSent: 0 };
+  }
+
+  const isFirstMessage = isFirstEverMessageFromSender(senderKey) && chatState.lastHelpMenuAt === 0;
   markSenderSeen(senderKey);
   recordConversationTurn(senderKey, 'user', textBody);
 
@@ -1835,8 +2008,18 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Priority 5.5: Explicit greeting / help menu (rate-limited: max once per 15 min per phone)
+  // Priority 5.5: Explicit greeting / help menu (persisted rate limit: max once per 30 min per phone)
   if (isGreetingOrHelpMessage(textBody)) {
+    const withinHelpCooldown =
+      chatState.lastHelpMenuAt > 0 && Date.now() - chatState.lastHelpMenuAt < HELP_MENU_COOLDOWN_MS;
+    if (withinHelpCooldown || !canSendFullHelpMenuNow(senderKey)) {
+      return {
+        matched: false,
+        kind: 'help',
+        reason: 'help-menu-rate-limited',
+        repliesSent: 0,
+      };
+    }
     if (!consumePhoneReplyQuota(replyTarget)) {
       return {
         matched: false,
@@ -1846,74 +2029,56 @@ export async function processIncomingWhatsappMessage(params: {
         rateLimited: true,
       };
     }
-    if (canSendFullHelpMenuNow(senderKey)) {
-      const helpRes = await sendDeduplicatedWhatsappText(
-        replyTarget,
-        buildHelpMenuReply(dashboardUrl, publicAppUrl),
-        senderKey,
-      );
-      if (helpRes.ok) {
-        markHelpMenuSent(senderKey);
-      }
-      return {
-        matched: true,
-        kind: 'help',
-        reason: helpRes.suppressed ? 'help-menu-suppressed' : 'help-menu-sent',
-        repliesSent: helpRes.ok && !helpRes.suppressed ? 1 : 0,
-      };
-    }
-    const shortHint = await sendDeduplicatedWhatsappText(
+    const helpRes = await sendDeduplicatedWhatsappText(
       replyTarget,
-      '👋 Main yahin hoon! Seedha *BUY <product>*, *ORDER <no>*, ya *ORDERS* bhejein.',
+      buildHelpMenuReply(dashboardUrl, publicAppUrl),
       senderKey,
     );
+    if (helpRes.ok) {
+      await persistHelpMenuSent(senderKey);
+    }
     return {
       matched: true,
       kind: 'help',
-      reason: 'help-menu-rate-limited',
-      repliesSent: shortHint.ok && !shortHint.suppressed ? 1 : 0,
+      reason: helpRes.suppressed ? 'help-menu-suppressed' : 'help-menu-sent',
+      repliesSent: helpRes.ok && !helpRes.suppressed ? 1 : 0,
     };
   }
 
-  // Priority 5.6: Lightweight Hindi/Hinglish casual replies (never spam full help menu or false declines)
+  // Priority 5.6: Casual short Hindi/Hinglish messages ("Hm", "Nahi", "Lenge phir", etc.)
+  // SILENT IGNORE — never spam help menus, short acks, or false declines.
   const casualMatch = matchCasualConversationReply(textBody);
   if (casualMatch) {
-    if (!consumePhoneReplyQuota(replyTarget)) {
-      return {
-        matched: false,
-        kind: 'ignored',
-        reason: 'rate-limited',
-        repliesSent: 0,
-        rateLimited: true,
-      };
-    }
-    const casualRes = await sendDeduplicatedWhatsappText(
-      replyTarget,
-      casualMatch.reply,
-      senderKey,
-    );
     return {
-      matched: true,
-      kind: 'ai',
-      reason: casualRes.suppressed ? `${casualMatch.kind}-suppressed` : casualMatch.kind,
-      repliesSent: casualRes.ok && !casualRes.suppressed ? 1 : 0,
+      matched: false,
+      kind: 'ignored',
+      reason: `silent-${casualMatch.kind}`,
+      repliesSent: 0,
     };
   }
 
-  // Priority 6: AI conversation reply (with recent context, anti-spam help-menu suppression)
+  // Priority 6: Unrecognized messages — silent ignore unless AI provider returns a genuine answer.
+  // Never fall back to the static help menu or spam replies.
+  const aiConfigured = Boolean(
+    process.env.AI_API_KEY?.trim() ||
+      process.env.OPENAI_API_KEY?.trim() ||
+      process.env.GEMINI_API_KEY?.trim(),
+  );
+  if (!aiConfigured) {
+    return { matched: false, kind: 'ignored', reason: 'silent-unrecognized', repliesSent: 0 };
+  }
   if (!shouldSendCooldownReply(replyTarget, 'ai', AI_REPLY_COOLDOWN_MS)) {
     return { matched: false, kind: 'ignored', reason: 'ai-cooldown', repliesSent: 0 };
   }
   if (!consumePhoneReplyQuota(replyTarget)) {
     return { matched: false, kind: 'ignored', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
   }
-  const allowHelpFallback = isFirstMessage && canSendFullHelpMenuNow(senderKey);
   const aiRes = await generateWhatsappAiReply({
     userText: textBody,
     dashboardUrl,
     browseUrl: publicAppUrl,
     recentTurns: getRecentConversationTurns(senderKey).slice(0, -1),
-    suppressFullHelpFallback: !allowHelpFallback,
+    suppressFullHelpFallback: !isFirstMessage,
   });
   if (aiRes.needsEscalation) {
     const escRes = await handleCriticalSupportEscalation({
@@ -1930,22 +2095,23 @@ export async function processIncomingWhatsappMessage(params: {
       repliesSent: escRes.repliesSent,
     };
   }
+  if (!aiRes.ok) {
+    return {
+      matched: false,
+      kind: 'ignored',
+      reason: `silent-ai-${aiRes.reason ?? 'unavailable'}`,
+      repliesSent: 0,
+    };
+  }
   const sendRes = await sendDeduplicatedWhatsappText(
     replyTarget,
     aiRes.reply,
     senderKey,
   );
-  if (sendRes.ok && !aiRes.ok && allowHelpFallback) {
-    markHelpMenuSent(senderKey);
-  }
   return {
-    matched: aiRes.ok,
+    matched: true,
     kind: 'ai',
-    reason: sendRes.suppressed
-      ? 'ai-duplicate-suppressed'
-      : aiRes.ok
-        ? `ai-${aiRes.provider}`
-        : `ai-fallback-${aiRes.reason ?? 'unknown'}`,
+    reason: sendRes.suppressed ? 'ai-duplicate-suppressed' : `ai-${aiRes.provider}`,
     repliesSent: sendRes.ok && !sendRes.suppressed ? 1 : 0,
   };
 }

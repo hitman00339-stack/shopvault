@@ -197,6 +197,8 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
                 replyTo: msg.replyTo,
                 textBody: msg.textBody,
                 messageId: msg.messageId,
+                fromMe: msg.fromMe,
+                toPhone: msg.toPhone,
                 reqBaseUrl,
               });
               const outcomeLabel =

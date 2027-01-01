@@ -402,6 +402,82 @@ async function sendMetaPayload(
   );
 }
 
+const BOT_ECHO_TTL_MS = 2 * 60 * 1000;
+const BOT_ECHO_MAX_KEYS = 1000;
+const recentBotMessageIds = new Map<string, number>();
+const recentBotTextKeys = new Map<string, number>();
+
+function normalizeEchoKey(phone: string, text: string): string {
+  const digits = String(phone ?? '').replace(/\D/g, '');
+  const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  const cleanText = String(text ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return `${last10}:${cleanText}`;
+}
+
+function setEchoBounded(map: Map<string, number>, key: string, expiresAt: number): void {
+  if (!key) return;
+  if (map.has(key)) map.delete(key);
+  while (map.size >= BOT_ECHO_MAX_KEYS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, expiresAt);
+}
+
+/**
+ * Records an outbound message sent by the bot so subsequent `fromMe: true`
+ * provider echoes are NOT misclassified as human takeover events.
+ */
+export function recordBotOutboundEcho(params: {
+  messageId?: string | null;
+  toPhone?: string | null;
+  text?: string | null;
+}): void {
+  const expiresAt = Date.now() + BOT_ECHO_TTL_MS;
+  const msgId = String(params.messageId ?? '').trim();
+  if (msgId) {
+    setEchoBounded(recentBotMessageIds, msgId, expiresAt);
+  }
+  if (params.toPhone && params.text !== undefined) {
+    setEchoBounded(
+      recentBotTextKeys,
+      normalizeEchoKey(params.toPhone, params.text ?? ''),
+      expiresAt,
+    );
+  }
+}
+
+export function isRecentBotOutboundEcho(params: {
+  messageId?: string | null;
+  toPhone?: string | null;
+  text?: string | null;
+}): boolean {
+  const now = Date.now();
+  const msgId = String(params.messageId ?? '').trim();
+  if (msgId) {
+    const exp = recentBotMessageIds.get(msgId);
+    if (exp && exp > now) return true;
+    if (exp) recentBotMessageIds.delete(msgId);
+  }
+  if (params.toPhone && params.text !== undefined) {
+    const key = normalizeEchoKey(params.toPhone, params.text ?? '');
+    const exp = recentBotTextKeys.get(key);
+    if (exp && exp > now) return true;
+    if (exp) recentBotTextKeys.delete(key);
+  }
+  return false;
+}
+
+export function __resetBotEchoStateForTests(): void {
+  recentBotMessageIds.clear();
+  recentBotTextKeys.clear();
+}
+
 async function sendOpenWaPayload(
   endpoint: 'send-text' | 'send-image' | 'send-document',
   body: Record<string, unknown>,
@@ -437,8 +513,18 @@ async function sendOpenWaPayload(
     });
   }
   const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages/${endpoint}`;
+  const echoText =
+    typeof body.text === 'string'
+      ? body.text
+      : typeof body.caption === 'string'
+        ? body.caption
+        : '';
+  // Pre-record before fetch so ultra-fast webhook echoes arriving mid-request still match
+  if (timelockRecipient) {
+    recordBotOutboundEcho({ toPhone: timelockRecipient, text: echoText });
+  }
   // Never log apiKey or OTP/sensitive bodies
-  return postJsonWithTimeout(
+  const result = await postJsonWithTimeout(
     url,
     {
       'Content-Type': 'application/json',
@@ -450,6 +536,14 @@ async function sendOpenWaPayload(
     apiKey,
     timelockRecipient,
   );
+  if (result.ok && result.messageId) {
+    recordBotOutboundEcho({
+      messageId: result.messageId,
+      toPhone: timelockRecipient,
+      text: echoText,
+    });
+  }
+  return result;
 }
 
 /**
