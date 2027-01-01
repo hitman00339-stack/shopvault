@@ -953,3 +953,40 @@ model WhatsappChatState {
   @@index([humanActiveUntil])
   @@map("whatsapp_chat_states")
 }
+
+model WhatsappPersonalizedCampaign {
+  id           String                             @id @default(uuid())
+  title        String
+  audience     String                             // "USERS" | "MEDIATORS" | "BOTH" | "SELECTED"
+  templateText String                             // with {{name}} / {{first_name}} / {{phone_last4}} placeholders
+  imageUrl     String?
+  status       String                             @default("DRAFT") // DRAFT | READY | SENDING | SENT | PARTIAL | FAILED
+  totalCount   Int                                @default(0)
+  sentCount    Int                                @default(0)
+  failedCount  Int                                @default(0)
+  skippedCount Int                                @default(0)
+  createdBy    String?
+  createdAt    DateTime                           @default(now())
+  sentAt       DateTime?
+  items        WhatsappPersonalizedCampaignItem[]
+
+  @@index([status, createdAt])
+  @@map("whatsapp_personalized_campaigns")
+}
+
+model WhatsappPersonalizedCampaignItem {
+  id              String                       @id @default(uuid())
+  campaignId      String
+  campaign        WhatsappPersonalizedCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId          String?
+  name            String
+  role            String                       // USER | MEDIATOR
+  phone           String
+  normalizedPhone String
+  status          String                       @default("PENDING") // PENDING | SENT | FAILED | SKIPPED_HUMAN_ACTIVE | SKIPPED_NO_PHONE | SKIPPED_QUIET_HOURS | SKIPPED_OPT_OUT
+  error           String?
+  sentAt          DateTime?
+
+  @@index([campaignId, status])
+  @@map("whatsapp_personalized_campaign_items")
+}

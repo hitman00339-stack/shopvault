@@ -21,6 +21,7 @@ import {
   PanelLeftOpen,
   Scale,
   Search,
+  Send,
   Settings,
   ShoppingBag,
   Sparkles,
@@ -269,6 +270,12 @@ const PORTAL_NAV: Record<PortalVariant, NavItem[]> = {
       label: 'WA Onboarding',
       shortLabel: 'Onboard',
       icon: <UserPlus className="w-5 h-5 shrink-0" aria-hidden="true" />,
+    },
+    {
+      to: '/admin/whatsapp-personalized',
+      label: 'WA Personalized',
+      shortLabel: 'Campaigns',
+      icon: <Send className="w-5 h-5 shrink-0" aria-hidden="true" />,
     },
     {
       to: '/admin/settings',

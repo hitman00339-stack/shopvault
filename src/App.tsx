@@ -133,6 +133,11 @@ const ReferralAdminParticipantsPage = lazy(() =>
     default: m.ReferralAdminParticipantsPage,
   })),
 );
+const WhatsappPersonalizedPage = lazy(() =>
+  import('./pages/admin/WhatsappPersonalizedPage').then((m) => ({
+    default: m.WhatsappPersonalizedPage,
+  })),
+);
 const ReferralAdminFraudPage = lazy(() =>
   import('./modules/referral/admin/ReferralAdminFraudPage').then((m) => ({
     default: m.ReferralAdminFraudPage,
@@ -629,6 +634,18 @@ export function App() {
                 <RequireAdmin>
                   <Suspense fallback={<RouteSkeletonFallback />}>
                     <WhatsappOnboardingPage />
+                  </Suspense>
+                </RequireAdmin>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/whatsapp-personalized"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <RequireAdmin>
+                  <Suspense fallback={<RouteSkeletonFallback />}>
+                    <WhatsappPersonalizedPage />
                   </Suspense>
                 </RequireAdmin>
               </ProtectedRoute>

@@ -32,7 +32,7 @@ function getSupabaseClient(): SupabaseClient {
  */
 export async function uploadImageToSupabase(
   file: Express.Multer.File,
-  folder: 'orders' | 'reviews' | 'support' | 'products',
+  folder: 'orders' | 'reviews' | 'support' | 'products' | 'wa-campaigns',
 ): Promise<string> {
   const byteSize = file.buffer?.byteLength ?? file.size ?? 0;
   if (!file.buffer || byteSize <= 0) {
