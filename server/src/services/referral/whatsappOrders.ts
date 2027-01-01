@@ -2106,6 +2106,25 @@ export async function processPendingOrderConfirmationReminders(): Promise<{
   const remindedIds: string[] = [];
   for (const row of dueRows) {
     if (row.invoiceSentAt) continue;
+    // Skip reminder if a human team member is active in this chat (or bot paused)
+    try {
+      const last10 = getLast10Digits(row.buyerPhone);
+      if (last10.length === 10) {
+        const chatState = await prisma.whatsappChatState.findUnique({
+          where: { phone: last10 },
+          select: { humanActiveUntil: true, botPaused: true },
+        });
+        if (
+          chatState &&
+          (chatState.botPaused ||
+            (chatState.humanActiveUntil && chatState.humanActiveUntil.getTime() > Date.now()))
+        ) {
+          continue;
+        }
+      }
+    } catch {
+      // Fail open in mocked environments
+    }
     const msg = [
       'ℹ️ *ShopVault Order Update*',
       '',

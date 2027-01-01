@@ -77,11 +77,12 @@ const MAX_TRACKED_KEYS = 10_000;
 
 function getHumanTakeoverCooldownMs(): number {
   const raw = Number(
-    process.env.WHATSAPP_HUMAN_TAKEOVER_MINUTES ??
+    process.env.WHATSAPP_HUMAN_TAKEOVER_COOLDOWN_MINUTES ??
+      process.env.WHATSAPP_HUMAN_TAKEOVER_MINUTES ??
       process.env.WHATSAPP_HUMAN_COOLDOWN_MINUTES ??
-      60,
+      10,
   );
-  const mins = Number.isFinite(raw) && raw > 0 ? raw : 60;
+  const mins = Number.isFinite(raw) && raw > 0 ? raw : 10;
   return mins * 60 * 1000;
 }
 
@@ -703,7 +704,13 @@ export function normalizeIncomingWebhookPayload(
         ? (rawData.key as Record<string, unknown>)
         : null;
   const isFromMe =
-    candidate.fromMe === true || rawData.fromMe === true || keyObj?.fromMe === true;
+    candidate.fromMe === true ||
+    candidate.isFromMe === true ||
+    rawData.fromMe === true ||
+    rawData.isFromMe === true ||
+    keyObj?.fromMe === true ||
+    String(candidate.direction ?? rawData.direction ?? '').trim().toLowerCase() === 'outbound' ||
+    String(candidate.source ?? rawData.source ?? '').trim().toLowerCase() === 'business_app';
   const messageId =
     extractOpenWaMessageId(keyObj?.id) ||
     extractOpenWaMessageId(candidate.id) ||
@@ -1477,9 +1484,13 @@ export async function processIncomingWhatsappMessage(params: {
   // Check persistent human takeover / bot pause state BEFORE onboarding or ANY command reply.
   const chatState = await getPersistedChatState(senderKey);
   if (chatState.botPaused || chatState.humanActiveUntil > Date.now()) {
-    console.info('[whatsapp-bot-suppressed]', {
-      reason: chatState.botPaused ? 'bot-paused' : 'human-active',
+    const remainingMinutes = chatState.botPaused
+      ? -1
+      : Math.max(1, Math.ceil((chatState.humanActiveUntil - Date.now()) / 60_000));
+    console.info('[wa-human-takeover]', {
       phoneLast4: getLast10Digits(senderKey).slice(-4) || '????',
+      reason: chatState.botPaused ? 'bot-paused' : 'human-active',
+      ...(remainingMinutes > 0 ? { remainingMinutes } : {}),
     });
     return { matched: false, kind: 'ignored', reason: 'human-active', repliesSent: 0 };
   }
@@ -2049,6 +2060,10 @@ export async function processIncomingWhatsappMessage(params: {
   // SILENT IGNORE — never spam help menus, short acks, or false declines.
   const casualMatch = matchCasualConversationReply(textBody);
   if (casualMatch) {
+    console.info('[wa-ignore]', {
+      phoneLast4: getLast10Digits(senderKey).slice(-4) || '????',
+      reason: casualMatch.kind,
+    });
     return {
       matched: false,
       kind: 'ignored',
@@ -2057,63 +2072,12 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Priority 6: Unrecognized messages — silent ignore unless AI provider returns a genuine answer.
-  // Never fall back to the static help menu or spam replies.
-  const aiConfigured = Boolean(
-    process.env.AI_API_KEY?.trim() ||
-      process.env.OPENAI_API_KEY?.trim() ||
-      process.env.GEMINI_API_KEY?.trim(),
-  );
-  if (!aiConfigured) {
-    return { matched: false, kind: 'ignored', reason: 'silent-unrecognized', repliesSent: 0 };
-  }
-  if (!shouldSendCooldownReply(replyTarget, 'ai', AI_REPLY_COOLDOWN_MS)) {
-    return { matched: false, kind: 'ignored', reason: 'ai-cooldown', repliesSent: 0 };
-  }
-  if (!consumePhoneReplyQuota(replyTarget)) {
-    return { matched: false, kind: 'ignored', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
-  }
-  const aiRes = await generateWhatsappAiReply({
-    userText: textBody,
-    dashboardUrl,
-    browseUrl: publicAppUrl,
-    recentTurns: getRecentConversationTurns(senderKey).slice(0, -1),
-    suppressFullHelpFallback: !isFirstMessage,
+  // Priority 6: Unrecognized messages — ALWAYS stay silent (no repeated help menu, no generic AI filler).
+  console.info('[wa-ignore]', {
+    phoneLast4: getLast10Digits(senderKey).slice(-4) || '????',
+    reason: 'unrecognized-intent',
   });
-  if (aiRes.needsEscalation) {
-    const escRes = await handleCriticalSupportEscalation({
-      senderPhone: fromPhone,
-      replyTo: replyTarget,
-      messageText: textBody,
-      reasonLabel: 'AI Escalated Query',
-      dashboardUrl,
-    });
-    return {
-      matched: true,
-      kind: 'support',
-      reason: `ai-escalated-${aiRes.provider}`,
-      repliesSent: escRes.repliesSent,
-    };
-  }
-  if (!aiRes.ok) {
-    return {
-      matched: false,
-      kind: 'ignored',
-      reason: `silent-ai-${aiRes.reason ?? 'unavailable'}`,
-      repliesSent: 0,
-    };
-  }
-  const sendRes = await sendDeduplicatedWhatsappText(
-    replyTarget,
-    aiRes.reply,
-    senderKey,
-  );
-  return {
-    matched: true,
-    kind: 'ai',
-    reason: sendRes.suppressed ? 'ai-duplicate-suppressed' : `ai-${aiRes.provider}`,
-    repliesSent: sendRes.ok && !sendRes.suppressed ? 1 : 0,
-  };
+  return { matched: false, kind: 'ignored', reason: 'silent-unrecognized', repliesSent: 0 };
 }
 
 /**
