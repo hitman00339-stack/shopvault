@@ -20,6 +20,7 @@ import {
   normalizePhone,
   phonesMatchStrictOrIndianLast10,
 } from '../../utils/referral/phone';
+import { isSellerWhatsappNumber } from '../../utils/sellerPhone';
 import { logReferralAdminAudit, logReferralStatusHistory } from './auditService';
 import { transitionReferralRecord } from './stateMachine';
 import {
@@ -1442,6 +1443,27 @@ export async function processIncomingWhatsappMessage(params: {
   const fromPhone = params.fromPhone.trim();
   const replyTarget = (params.replyTo?.trim() || params.toPhone?.trim() || fromPhone);
   const textBody = params.textBody.trim();
+
+  // Seller WhatsApp isolation: NEVER send welcome, onboarding, help menu, AI, or auto-replies to sellers.
+  const sellerCheckPhone = params.fromMe === true
+    ? (params.toPhone?.trim() || replyTarget || fromPhone)
+    : fromPhone;
+  if (
+    (await isSellerWhatsappNumber(sellerCheckPhone)) ||
+    (params.fromMe !== true &&
+      replyTarget !== fromPhone &&
+      (await isSellerWhatsappNumber(replyTarget)))
+  ) {
+    console.info('[wa-seller-silent-ignore]', {
+      phoneLast4: getLast10Digits(sellerCheckPhone).slice(-4) || '????',
+    });
+    return {
+      matched: false,
+      kind: 'ignored',
+      reason: 'seller-silent-ignore',
+      repliesSent: 0,
+    };
+  }
 
   // Outbound `fromMe: true` events detect real human takeover (while ignoring bot echoes).
   if (params.fromMe === true) {

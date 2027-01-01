@@ -7,6 +7,7 @@ import {
   type AuthPayload,
 } from '../middleware/auth';
 import { sendBrandLedgerWhatsapp } from '../services/referral/whatsappOrders';
+import { invalidateSellerWhatsappCache } from '../utils/sellerPhone';
 import { parsePaginationParams } from '../utils/pagination';
 import {
   getRequestBaseUrl,
@@ -700,6 +701,7 @@ router.post(
           sellerWhatsappNumber: rawWhatsapp || null,
         },
       });
+      invalidateSellerWhatsappCache();
 
       res.status(201).json(serializeBrand(created));
     } catch (err) {
@@ -746,6 +748,7 @@ router.put(
             : {}),
         },
       });
+      invalidateSellerWhatsappCache();
 
       res.json(serializeBrand(updated));
     } catch (err) {

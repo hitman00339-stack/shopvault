@@ -1423,6 +1423,196 @@ export async function notifySellerForSpecialDealOrder(params: {
   return { sellerNotified, adminsNotified, ...(reason ? { reason } : {}) };
 }
 
+const sentSellerVerifiedKeys = new Set<string>();
+
+function rememberSellerVerifiedKey(key: string): void {
+  if (sentSellerVerifiedKeys.size >= MAX_SELLER_ALERT_DEDUPE_KEYS) {
+    const oldest = sentSellerVerifiedKeys.values().next().value;
+    if (oldest) sentSellerVerifiedKeys.delete(oldest);
+  }
+  sentSellerVerifiedKeys.add(key);
+}
+
+/**
+ * Automatically sends verified order details (with product thumbnail) to the Brand's
+ * sellerWhatsappNumber strictly AFTER Admin verification.
+ * DB-backed idempotency via Order/DirectOrder.sellerVerifiedNotifiedAt ensures re-verifying
+ * never double-sends. Non-blocking; never leaks adminProfit or Amazon links.
+ */
+export async function notifySellerOrderVerified(params: {
+  orderKind: 'ORDER' | 'DIRECT_ORDER';
+  orderRecordId: string;
+  reqBaseUrl?: string;
+}): Promise<{ sellerNotified: boolean; reason?: string }> {
+  const dedupeKey = `${params.orderKind}:${params.orderRecordId}`;
+  if (sentSellerVerifiedKeys.has(dedupeKey)) {
+    return { sellerNotified: false, reason: 'already-sent' };
+  }
+
+  let orderNumber = '';
+  let quantity = 1;
+  let amount = 0;
+  let buyerName: string | null | undefined = null;
+  let buyerPhone: string | null | undefined = null;
+  let product: {
+    id: string;
+    name: string;
+    imageUrl: string;
+    productCode: string | null;
+    amazonAsin: string | null;
+    updatedAt: Date;
+    brand: { id: string; name: string; sellerWhatsappNumber: string | null } | null;
+  } | null = null;
+
+  if (params.orderKind === 'ORDER') {
+    const order = await prisma.order.findUnique({
+      where: { id: params.orderRecordId },
+      select: {
+        id: true,
+        orderId: true,
+        orderAmount: true,
+        forUserName: true,
+        reviewerProfileName: true,
+        whatsappNumber: true,
+        sellerVerifiedNotifiedAt: true,
+        product: {
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            productCode: true,
+            amazonAsin: true,
+            updatedAt: true,
+            brand: { select: { id: true, name: true, sellerWhatsappNumber: true } },
+          },
+        },
+      },
+    });
+    if (!order) return { sellerNotified: false, reason: 'order-not-found' };
+    if (order.sellerVerifiedNotifiedAt) {
+      rememberSellerVerifiedKey(dedupeKey);
+      return { sellerNotified: false, reason: 'already-sent' };
+    }
+    orderNumber = order.orderId || order.id.slice(-6);
+    quantity = 1;
+    amount = order.orderAmount;
+    buyerName = order.forUserName || order.reviewerProfileName;
+    buyerPhone = order.whatsappNumber;
+    product = order.product;
+  } else {
+    const dOrder = await prisma.directOrder.findUnique({
+      where: { id: params.orderRecordId },
+      select: {
+        id: true,
+        orderNumber: true,
+        quantity: true,
+        totalAmount: true,
+        customerName: true,
+        phone: true,
+        sellerVerifiedNotifiedAt: true,
+        product: {
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            productCode: true,
+            amazonAsin: true,
+            updatedAt: true,
+            brand: { select: { id: true, name: true, sellerWhatsappNumber: true } },
+          },
+        },
+      },
+    });
+    if (!dOrder) return { sellerNotified: false, reason: 'order-not-found' };
+    if (dOrder.sellerVerifiedNotifiedAt) {
+      rememberSellerVerifiedKey(dedupeKey);
+      return { sellerNotified: false, reason: 'already-sent' };
+    }
+    orderNumber = dOrder.orderNumber;
+    quantity = dOrder.quantity;
+    amount = dOrder.totalAmount;
+    buyerName = dOrder.customerName;
+    buyerPhone = dOrder.phone;
+    product = dOrder.product;
+  }
+
+  const sellerPhone = product?.brand?.sellerWhatsappNumber?.trim() || '';
+  if (!sellerPhone) {
+    console.info('[wa-seller-verify-missing]', {
+      orderKind: params.orderKind,
+      orderNumber,
+      brandName: product?.brand?.name ?? null,
+    });
+    return { sellerNotified: false, reason: 'seller-whatsapp-missing' };
+  }
+
+  const brandName = sanitizeWaText(product?.brand?.name, 50) || 'ShopVault';
+  const productName = sanitizeWaText(product?.name, 70) || 'ShopVault Product';
+  const uniqueCode =
+    product?.productCode?.trim() ||
+    normalizeAmazonAsin(product?.amazonAsin) ||
+    product?.id ||
+    '—';
+  const maskedBuyer = `${maskBuyerName(buyerName)} (${maskPhoneForPrivacy(buyerPhone)})`;
+  const amountStr = formatLedgerMoney(amount);
+  const adminPortalUrl = `${getPublicAppUrl()}/admin/dashboard`;
+
+  const caption = [
+    `✅ *Order Verified — ${brandName}*`,
+    '',
+    `• *Order No:* ${orderNumber}`,
+    `• *Product:* ${productName}`,
+    `• *Code:* ${uniqueCode}`,
+    `• *Qty / Amount:* ${Math.max(1, quantity)} | ₹${amountStr}`,
+    `• *Buyer:* ${maskedBuyer}`,
+    '• *Status:* Admin Verified',
+    '',
+    '🔗 *Admin Portal:*',
+    adminPortalUrl,
+  ].join('\n');
+
+  const thumbUrl = product
+    ? resolveProductThumbnailUrl(product, params.reqBaseUrl)
+    : null;
+  const sendRes = thumbUrl
+    ? await sendWhatsAppImageOrText(sellerPhone, thumbUrl, caption)
+    : await sendWhatsAppText(sellerPhone, caption);
+
+  if (!sendRes.ok) {
+    console.warn('[wa-seller-verify-failed]', {
+      orderKind: params.orderKind,
+      orderNumber,
+      phoneLast4: getLast10Digits(sellerPhone).slice(-4) || '????',
+      reason: sendRes.timelocked ? 'timelocked' : (sendRes.error || 'send-failed').slice(0, 80),
+    });
+    return {
+      sellerNotified: false,
+      reason: sendRes.timelocked ? 'timelocked' : 'send-failed',
+    };
+  }
+
+  rememberSellerVerifiedKey(dedupeKey);
+  const notifiedAt = new Date();
+  if (params.orderKind === 'ORDER') {
+    await prisma.order.update({
+      where: { id: params.orderRecordId },
+      data: { sellerVerifiedNotifiedAt: notifiedAt, sentToSeller: true },
+    });
+  } else {
+    await prisma.directOrder.update({
+      where: { id: params.orderRecordId },
+      data: { sellerVerifiedNotifiedAt: notifiedAt },
+    });
+  }
+
+  console.info('[wa-seller-verify-sent]', {
+    orderKind: params.orderKind,
+    orderNumber,
+    phoneLast4: getLast10Digits(sellerPhone).slice(-4) || '????',
+  });
+  return { sellerNotified: true };
+}
+
 export interface BrandLedgerWhatsappOrderItem {
   productName: string;
   orderNumber: string;

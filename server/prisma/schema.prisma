@@ -132,6 +132,7 @@ model Order {
   reviewSubmittedAt        DateTime?
   reviewApprovalStatus     String    @default("NONE")
   sentToSeller             Boolean   @default(false)
+  sellerVerifiedNotifiedAt DateTime?
   pendingAdminCall         Boolean   @default(false)
   adminNotifiedAt          DateTime?
   mediatorReminderSentAt   DateTime?
@@ -290,9 +291,10 @@ model DirectOrder {
   unitPrice       Float
   totalAmount     Float
   note            String?
-  status          String   @default("PLACED")
-  priceRequestId  String?
-  createdAt       DateTime @default(now())
+  status                   String    @default("PLACED")
+  priceRequestId           String?
+  sellerVerifiedNotifiedAt DateTime?
+  createdAt                DateTime  @default(now())
   updatedAt       DateTime @updatedAt
 
   @@index([userId])

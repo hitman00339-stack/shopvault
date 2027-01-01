@@ -1,5 +1,6 @@
 import { prisma } from '../../prisma';
 import { getPublicAppUrl } from '../../utils/appUrl';
+import { isSellerWhatsappNumber } from '../../utils/sellerPhone';
 import { sendWhatsAppText } from './whatsappSender';
 
 export type OnboardingSource =
@@ -15,6 +16,7 @@ export type OnboardingStatus =
   | 'PENDING'
   | 'SENT'
   | 'SKIPPED_EXISTING'
+  | 'SKIPPED_SELLER'
   | 'SKIPPED_QUIET_HOURS'
   | 'FAILED';
 
@@ -285,6 +287,20 @@ export async function sendOnboardingOnce(
       status: 'INVALID_PHONE',
       phone: '',
       reason: 'invalid-or-lid-phone',
+    };
+  }
+
+  // Sellers receive ONLY transactional verified order details and manual ledgers — never onboarding.
+  if (await isSellerWhatsappNumber(normalizedPhone)) {
+    console.info('[wa-seller-silent-ignore]', {
+      phoneLast4: normalizedPhone.slice(-4),
+      context: 'onboarding',
+    });
+    return {
+      sent: false,
+      status: 'SKIPPED_SELLER',
+      phone: normalizedPhone,
+      reason: 'seller-whatsapp-number',
     };
   }
 

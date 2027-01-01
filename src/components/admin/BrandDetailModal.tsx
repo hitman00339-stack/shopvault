@@ -182,7 +182,6 @@ export function BrandDetailModal({
   const [fundsSaving, setFundsSaving] = useState(false);
 
   const [sendingLedger, setSendingLedger] = useState(false);
-  const [sendingThumbs, setSendingThumbs] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<BrandLedgerOrder | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -325,24 +324,18 @@ export function BrandDetailModal({
     }
   };
 
-  const handleSendLedger = async (includeThumbnails: boolean) => {
+  const handleSendLedger = async () => {
     if (!activeBrand || !hasSellerWhatsapp) return;
-    if (includeThumbnails) setSendingThumbs(true);
-    else setSendingLedger(true);
+    setSendingLedger(true);
     try {
       const res = await sendBrandLedgerWhatsapp(activeBrand.id, {
         status: statusFilter,
         fromDate: fromDate || undefined,
         toDate: toDate || undefined,
         q: debouncedSearch || undefined,
-        includeThumbnails,
       });
       setToastTone('success');
-      setToast(
-        includeThumbnails
-          ? `Sent ledger + ${res.thumbnailsSent} thumbnail(s) to ${res.sentTo} ✅`
-          : `Ledger sent to seller on WhatsApp ✅ (${res.sentTo})`,
-      );
+      setToast(`Ledger sent to seller on WhatsApp ✅ (${res.sentTo})`);
     } catch (err) {
       setToastTone('danger');
       setToast(
@@ -352,7 +345,6 @@ export function BrandDetailModal({
       );
     } finally {
       setSendingLedger(false);
-      setSendingThumbs(false);
     }
   };
 
@@ -558,58 +550,42 @@ export function BrandDetailModal({
               </header>
 
               {/* Actions Bar */}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="primary"
-                  className="min-h-11"
-                  leftIcon={<Wallet className="w-4 h-4" aria-hidden="true" />}
-                  onClick={() => {
-                    setFundsMode('ADD');
-                    setFundsAmount('');
-                    setFundsNote('');
-                    setFundsOpen(true);
-                  }}
-                >
-                  Add Received Amount
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="min-h-11"
-                  disabled={!hasSellerWhatsapp || sendingLedger || sendingThumbs}
-                  loading={sendingLedger}
-                  title={
-                    hasSellerWhatsapp
-                      ? 'Send filtered ledger summary to seller on WhatsApp'
-                      : 'Add a Seller WhatsApp number in Edit Brand first'
-                  }
-                  leftIcon={<MessageSquare className="w-4 h-4" aria-hidden="true" />}
-                  onClick={() => void handleSendLedger(false)}
-                >
-                  Send Ledger on WhatsApp
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="min-h-11"
-                  disabled={
-                    !hasSellerWhatsapp ||
-                    orders.length === 0 ||
-                    sendingLedger ||
-                    sendingThumbs
-                  }
-                  loading={sendingThumbs}
-                  title={
-                    hasSellerWhatsapp
-                      ? 'Send summary plus up to 5 recent order thumbnails'
-                      : 'Add a Seller WhatsApp number in Edit Brand first'
-                  }
-                  leftIcon={<ImageIcon className="w-4 h-4" aria-hidden="true" />}
-                  onClick={() => void handleSendLedger(true)}
-                >
-                  Send Product Thumbnails
-                </Button>
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    className="min-h-11"
+                    leftIcon={<Wallet className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => {
+                      setFundsMode('ADD');
+                      setFundsAmount('');
+                      setFundsNote('');
+                      setFundsOpen(true);
+                    }}
+                  >
+                    Add Received Amount
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="min-h-11"
+                    disabled={!hasSellerWhatsapp || sendingLedger}
+                    loading={sendingLedger}
+                    title={
+                      hasSellerWhatsapp
+                        ? 'Send filtered ledger summary to seller on WhatsApp'
+                        : 'Add a Seller WhatsApp number in Edit Brand first'
+                    }
+                    leftIcon={<MessageSquare className="w-4 h-4" aria-hidden="true" />}
+                    onClick={() => void handleSendLedger()}
+                  >
+                    Send Ledger on WhatsApp
+                  </Button>
+                </div>
+                <span className="sv-micro text-ink-tertiary">
+                  Order details are sent to seller automatically after Admin verification.
+                </span>
               </div>
 
               {/* KPI Row */}

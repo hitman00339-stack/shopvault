@@ -13,7 +13,7 @@ import { parsePaginationParams } from '../utils/pagination';
 import {
   createAndSendOrderConfirmation,
   isSpecialDealCategory,
-  notifySellerForSpecialDealOrder,
+  notifySellerOrderVerified,
 } from '../services/referral/whatsappOrders';
 import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 
@@ -355,20 +355,8 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
 
     const reqBaseUrl = getRequestBaseUrl(req);
     const specialCategory = isSpecialDealCategory(created.product.dealCategory);
-    void notifySellerForSpecialDealOrder({
-      orderKind: 'DIRECT_ORDER',
-      orderRecordId: created.id,
-      orderNumber: created.orderNumber,
-      productId: created.product.id,
-      dealCategory: specialCategory ?? 'FIXED',
-      buyerName: created.customerName,
-      buyerPhone: created.phone,
-      quantity: created.quantity,
-      orderAmount: created.totalAmount,
-      reqBaseUrl,
-    }).catch((err) => {
-      console.warn('Direct order seller WhatsApp alert warning:', err);
-    });
+    // Note: Seller WhatsApp order details are NOT sent on creation — they auto-fire
+    // strictly after Admin confirms/delivers the order (PATCH /api/direct-orders/:id/status).
 
     if (!specialCategory) {
       void createAndSendOrderConfirmation({
@@ -662,7 +650,7 @@ router.patch(
             },
           });
 
-          return { updated };
+          return { updated, previousStatus: existing.status };
         },
         { maxWait: 10000, timeout: 25000 },
       );
@@ -673,6 +661,18 @@ router.patch(
       }
 
       const updated = result.updated;
+      if (
+        (nextStatusRaw === 'CONFIRMED' || nextStatusRaw === 'DELIVERED') &&
+        result.previousStatus !== nextStatusRaw
+      ) {
+        void notifySellerOrderVerified({
+          orderKind: 'DIRECT_ORDER',
+          orderRecordId: updated.id,
+          reqBaseUrl: getRequestBaseUrl(req),
+        }).catch((err) => {
+          console.warn('Verified direct order seller WhatsApp alert warning:', err);
+        });
+      }
       if (updated.userId) {
         void prisma.notification
           .create({

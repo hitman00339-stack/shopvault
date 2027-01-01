@@ -12,6 +12,10 @@ import {
 } from '../utils/productImage';
 import { normalizePhone } from '../utils/referral/phone';
 import {
+  getSellerWhatsappLast10Set,
+  normalizeSellerPhoneLast10,
+} from '../utils/sellerPhone';
+import {
   getWhatsappSenderStatus,
   isRecipientTimelocked,
   sendWhatsAppImageOrText,
@@ -1007,14 +1011,20 @@ export async function sendProductBroadcast(params: {
     };
   }
 
-  const subscribers = await prisma.whatsappBroadcastSubscriber.findMany({
+  const rawSubscribers = await prisma.whatsappBroadcastSubscriber.findMany({
     where: { isActive: true },
     select: { id: true, phone: true },
     orderBy: { optedInAt: 'asc' },
   });
+  const sellerSet = await getSellerWhatsappLast10Set();
+  const subscribers = rawSubscribers.filter(
+    (s) => !sellerSet.has(normalizeSellerPhoneLast10(s.phone)),
+  );
   if (subscribers.length === 0) {
     const err = new Error(
-      'No active opted-in subscribers found. Add subscribers or use Copy-Ready mode for WhatsApp Channel.',
+      rawSubscribers.length > 0
+        ? 'All active subscribers match Brand seller numbers (skipped by default). Use Copy-Ready mode for WhatsApp Channel.'
+        : 'No active opted-in subscribers found. Add subscribers or use Copy-Ready mode for WhatsApp Channel.',
     );
     (err as Error & { status?: number }).status = 400;
     throw err;

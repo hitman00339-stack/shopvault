@@ -29,7 +29,7 @@ import {
 import { parsePaginationParams } from '../utils/pagination';
 import {
   createAndSendOrderConfirmation,
-  notifySellerForSpecialDealOrder,
+  notifySellerOrderVerified,
 } from '../services/referral/whatsappOrders';
 import { sendOnboardingOnce } from '../services/referral/whatsappOnboarding';
 
@@ -942,25 +942,8 @@ router.post(
       });
 
       const reqBaseUrl = getRequestBaseUrl(req);
-      const sellerCategory = isExchangeOrEmptyBox
-        ? productMeta?.dealCategory === 'EMPTY_BOX'
-          ? 'EMPTY_BOX'
-          : 'EXCHANGE'
-        : 'STANDARD';
-      void notifySellerForSpecialDealOrder({
-        orderKind: 'ORDER',
-        orderRecordId: created.id,
-        orderNumber: created.orderId || created.id.slice(-6),
-        productId,
-        dealCategory: sellerCategory,
-        buyerName: created.forUserName || created.reviewerProfileName,
-        buyerPhone: created.whatsappNumber,
-        quantity: 1,
-        orderAmount: created.orderAmount,
-        reqBaseUrl,
-      }).catch((err) => {
-        console.warn('Order seller WhatsApp alert warning:', err);
-      });
+      // Note: Seller WhatsApp order details are NOT sent on creation — they auto-fire
+      // strictly after Admin verifies the order (PATCH /api/orders/:id/verify).
 
       if (!isExchangeOrEmptyBox) {
         void createAndSendOrderConfirmation({
@@ -2930,6 +2913,16 @@ router.patch(
           product: { select: ADMIN_ORDER_PRODUCT_SELECT },
         },
       });
+
+      if (req.user?.role?.toLowerCase() === 'admin' && status === 'verified') {
+        void notifySellerOrderVerified({
+          orderKind: 'ORDER',
+          orderRecordId: updated.id,
+          reqBaseUrl: getRequestBaseUrl(req),
+        }).catch((err) => {
+          console.warn('Verified order seller WhatsApp alert warning:', err);
+        });
+      }
 
       res.json(serializeOrder(updated, req.user?.role?.toLowerCase() === 'admin'));
     } catch (err) {
