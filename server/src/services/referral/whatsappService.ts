@@ -1250,6 +1250,7 @@ export async function handleProductInquiry(params: {
       `• ${formatProductPriceLine(p)}`,
       ...(hasDealFee ? [`• *Deal Fee:* ₹${formatProductMoney(Number(p.dealFee))}`] : []),
       stockLine,
+      '👤 *Mediator:* Kaleen',
       ...(shortDesc ? ['', shortDesc] : []),
       '',
       '🔗 *Product Page / Order Here:*',

@@ -237,6 +237,7 @@ export function buildChannelPostCaption(
     ...priceLines,
     ...typeLines,
     `🔖 Code: ${uniqueCode}`,
+    '👤 *Mediator:* Kaleen',
     ...(waOrderLink
       ? ['', '👉 Tap to Order on WhatsApp:', waOrderLink]
       : []),
@@ -502,6 +503,7 @@ export function buildBroadcastCaption(
       ...priceLines,
       `• Category: ${safeCategory}`,
       `• Stock: ${stockText}`,
+      '👤 *Mediator:* Kaleen',
       '',
       '🔗 *Product Page / Order Here:*',
       publicUrl,
