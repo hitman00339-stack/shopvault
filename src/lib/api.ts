@@ -743,6 +743,170 @@ export async function addBrandFunds(id: string, amount: number): Promise<Brand> 
   });
 }
 
+export type BrandLedgerStatusFilter =
+  | 'ALL'
+  | 'COMPLETED'
+  | 'PENDING'
+  | 'PAID'
+  | 'UNPAID';
+
+export interface BrandLedgerSummary {
+  totalProducts: number;
+  totalOrders: number;
+  completedOrders: number;
+  pendingOrders: number;
+  totalOrderVolume: number;
+  completedVolume: number;
+  totalEarned: number;
+  amountReceivedFromSeller: number;
+  pendingAmount: number;
+  adminProfitTotal: number;
+}
+
+export interface BrandLedgerProduct {
+  id: string;
+  name: string;
+  imageUrl: string;
+  offerPrice: number;
+  actualPrice: number;
+  dealType: string;
+  dealCategory?: string;
+  category: string;
+  catalogType: string;
+  productCode: string | null;
+  totalOrders: number;
+  completedOrders: number;
+}
+
+export interface BrandLedgerOrder {
+  id: string;
+  type: 'NORMAL' | 'DIRECT';
+  orderNumber: string;
+  orderId: string;
+  orderDate: string;
+  createdAt: string;
+  submittedAt: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  productCode: string | null;
+  amazonAsin: string | null;
+  quantity: number;
+  amount: number;
+  sellerReceivable: number;
+  adminProfit: number;
+  dealFee: number;
+  statusLabel: string;
+  statusGroup: 'COMPLETED' | 'PENDING' | 'REJECTED';
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  submittedDealType: string | null;
+  reviewLink: string | null;
+  reviewScreenshotUrl: string | null;
+  orderScreenshotUrl: string | null;
+  reviewerName: string;
+  mediatorName: string;
+  userPayoutStatus: string;
+  mediatorPayoutStatus: string;
+  sellerPaymentStatus: string;
+  amountReceived: boolean;
+  deadline: string | null;
+  deliveryAddress: string | null;
+  directStatus: string | null;
+  dealType: string;
+  userEmail: string | null;
+  forUserName: string | null;
+  forUserPhone: string | null;
+  whatsappNumber: string;
+  createdByRole: string;
+  reviewSubmittedAt: string | null;
+  payoutStatus: string;
+  refundStatus: string;
+  verificationStatus: string;
+  mediatorCommission: number;
+}
+
+export interface BrandLedgerMonthTotal {
+  month: string;
+  label: string;
+  volume: number;
+  completedCount: number;
+  totalCount: number;
+}
+
+export interface BrandLedgerResponse {
+  brand: Brand;
+  summary: BrandLedgerSummary;
+  products: BrandLedgerProduct[];
+  orders: BrandLedgerOrder[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+  totalsByMonth: BrandLedgerMonthTotal[];
+}
+
+export async function fetchBrandLedger(
+  id: string,
+  params: {
+    status?: BrandLedgerStatusFilter;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  } = {},
+): Promise<BrandLedgerResponse> {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set('status', params.status);
+  if (params.fromDate) qs.set('fromDate', params.fromDate);
+  if (params.toDate) qs.set('toDate', params.toDate);
+  if (params.q) qs.set('q', params.q);
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiClient<BrandLedgerResponse>(
+    `/api/brands/${encodeURIComponent(id)}/ledger${suffix}`,
+  );
+}
+
+export async function recordBrandReceivedAmount(
+  id: string,
+  payload: { amount: number; mode?: 'ADD' | 'SET'; note?: string },
+): Promise<Brand & { brand: Brand; totalEarned: number; pendingAmount: number }> {
+  return apiClient(`/api/brands/${encodeURIComponent(id)}/received-amount`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function sendBrandLedgerWhatsapp(
+  id: string,
+  payload: {
+    status?: BrandLedgerStatusFilter;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    note?: string;
+    includeThumbnails?: boolean;
+  },
+): Promise<{
+  ok: boolean;
+  sentTo: string;
+  itemCount: number;
+  thumbnailsSent: number;
+}> {
+  return apiClient(
+    `/api/brands/${encodeURIComponent(id)}/send-ledger-whatsapp`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 function normalizeProduct(p: Product): Product {
   return {
     ...p,

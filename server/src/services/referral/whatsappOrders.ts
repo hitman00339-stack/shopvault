@@ -23,6 +23,7 @@ import {
   isRecipientTimelocked,
   sendWhatsAppDocument,
   sendWhatsAppImage,
+  sendWhatsAppImageOrText,
   sendWhatsAppText,
   setWhatsappTimelockAlertHandler,
 } from './whatsappSender';
@@ -1253,6 +1254,36 @@ export function buildWebsiteOrderOnlyReply(browseUrl: string): string {
  * - Creates a short Admin Notification ("Seller notified" or "SELLER WHATSAPP MISSING for order <no>").
  * - Sends ZERO WhatsApp messages to the buyer.
  */
+const MAX_SELLER_ALERT_DEDUPE_KEYS = 2000;
+const sentSellerOrderAlertKeys = new Set<string>();
+
+function rememberSellerOrderAlertKey(key: string): void {
+  if (sentSellerOrderAlertKeys.size >= MAX_SELLER_ALERT_DEDUPE_KEYS) {
+    const oldest = sentSellerOrderAlertKeys.values().next().value;
+    if (oldest) sentSellerOrderAlertKeys.delete(oldest);
+  }
+  sentSellerOrderAlertKeys.add(key);
+}
+
+async function isSellerHumanTakeoverActive(phone: string): Promise<boolean> {
+  const last10 = getLast10Digits(phone);
+  if (!last10) return false;
+  try {
+    const chatState = await prisma.whatsappChatState.findUnique({
+      where: { phone: last10 },
+      select: { humanActiveUntil: true, botPaused: true },
+    });
+    if (!chatState) return false;
+    return Boolean(
+      chatState.botPaused ||
+        (chatState.humanActiveUntil &&
+          chatState.humanActiveUntil.getTime() > Date.now()),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function notifySellerForSpecialDealOrder(params: {
   orderKind: 'ORDER' | 'DIRECT_ORDER';
   orderRecordId: string;
@@ -1280,9 +1311,15 @@ export async function notifySellerForSpecialDealOrder(params: {
       productCode: true,
       amazonAsin: true,
       updatedAt: true,
-      brand: { select: { name: true, sellerWhatsappNumber: true } },
+      brand: { select: { id: true, name: true, sellerWhatsappNumber: true } },
     },
   });
+
+  const brandKey = product?.brand?.id || 'no-brand';
+  const dedupeKey = `${params.orderKind}:${params.orderRecordId}:${brandKey}`;
+  if (sentSellerOrderAlertKeys.has(dedupeKey)) {
+    return { sellerNotified: true, adminsNotified: 0, reason: 'already-sent' };
+  }
 
   const dealLabel =
     params.dealCategory === 'EMPTY_BOX'
@@ -1326,16 +1363,21 @@ export async function notifySellerForSpecialDealOrder(params: {
 
   if (!sellerPhone) {
     reason = 'seller-whatsapp-missing';
+  } else if (await isSellerHumanTakeoverActive(sellerPhone)) {
+    reason = 'human-active-cooldown';
+    failureDetail = 'human-takeover-cooldown';
   } else {
     const sellerMsg = [
       heading,
       '',
       `• *Order No:* ${params.orderNumber}`,
       `• *Deal Type:* ${dealLabel}`,
+      `• *Status:* Order Placed`,
       `• *Product:* ${productName}`,
       `• *Unique No:* ${uniqueRef}`,
       `• *Qty / Amount:* ${qty} | ${amountStr}`,
       `• *Buyer:* ${maskedBuyerName} (${maskedBuyerPhone})`,
+      ...(product?.brand?.name ? [`• *Brand:* ${sanitizeWaText(product.brand.name, 40)}`] : []),
       '',
       '🔗 *Product Details:*',
       productDetailsLink,
@@ -1344,18 +1386,17 @@ export async function notifySellerForSpecialDealOrder(params: {
     ].join('\n');
 
     const thumbUrl = product ? resolveProductThumbnailUrl(product, params.reqBaseUrl) : null;
-    if (thumbUrl) {
-      const imgRes = await sendWhatsAppImage(sellerPhone, thumbUrl, sellerMsg);
-      sellerNotified = imgRes.ok;
-      if (!imgRes.ok) failureDetail = imgRes.timelocked ? 'timelocked' : (imgRes.error || 'image-send-failed');
-    }
-    if (!sellerNotified) {
-      const txtRes = await sendWhatsAppText(sellerPhone, sellerMsg);
-      sellerNotified = txtRes.ok;
-      if (!txtRes.ok) {
-        failureDetail = txtRes.timelocked ? 'timelocked' : (txtRes.error || 'text-send-failed');
-        reason = 'seller-whatsapp-send-failed';
-      }
+    const sendRes = thumbUrl
+      ? await sendWhatsAppImageOrText(sellerPhone, thumbUrl, sellerMsg)
+      : await sendWhatsAppText(sellerPhone, sellerMsg);
+    sellerNotified = sendRes.ok;
+    if (sendRes.ok) {
+      rememberSellerOrderAlertKey(dedupeKey);
+    } else {
+      failureDetail = sendRes.timelocked
+        ? 'timelocked'
+        : sendRes.error || 'send-failed';
+      reason = 'seller-whatsapp-send-failed';
     }
   }
 
@@ -1380,6 +1421,155 @@ export async function notifySellerForSpecialDealOrder(params: {
   });
 
   return { sellerNotified, adminsNotified, ...(reason ? { reason } : {}) };
+}
+
+export interface BrandLedgerWhatsappOrderItem {
+  productName: string;
+  orderNumber: string;
+  amount: number;
+  statusLabel: string;
+  productCode?: string | null;
+  productImageUrl?: string | null;
+  quantity?: number;
+}
+
+function formatLedgerMoney(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return Number.isInteger(safe)
+    ? safe.toLocaleString('en-IN')
+    : safe.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export async function sendBrandLedgerWhatsapp(params: {
+  brandName: string;
+  sellerPhone: string;
+  filterLabel: string;
+  totalOrders: number;
+  completedOrders: number;
+  totalOrderVolume: number;
+  amountReceivedFromSeller: number;
+  pendingAmount: number;
+  orders: BrandLedgerWhatsappOrderItem[];
+  note?: string;
+  includeThumbnails?: boolean;
+}): Promise<{
+  ok: boolean;
+  sentTo: string;
+  itemCount: number;
+  thumbnailsSent: number;
+  skipped?: boolean;
+  timelocked?: boolean;
+  error?: string;
+}> {
+  const sellerPhone = String(params.sellerPhone ?? '').trim();
+  const maskedPhone = maskPhoneForPrivacy(sellerPhone);
+  if (!sellerPhone) {
+    return {
+      ok: false,
+      sentTo: maskedPhone,
+      itemCount: 0,
+      thumbnailsSent: 0,
+      error: 'Seller WhatsApp number not set for this brand.',
+    };
+  }
+
+  if (await isSellerHumanTakeoverActive(sellerPhone)) {
+    return {
+      ok: false,
+      sentTo: maskedPhone,
+      itemCount: 0,
+      thumbnailsSent: 0,
+      skipped: true,
+      error: 'Human takeover cooldown is active for this seller chat. Try again later.',
+    };
+  }
+
+  const maxRows = 12;
+  const shown = params.orders.slice(0, maxRows);
+  const extraCount = Math.max(0, params.orders.length - shown.length);
+  const orderLines =
+    shown.length > 0
+      ? shown.map((o) => {
+          const name = sanitizeWaText(o.productName, 36) || 'Product';
+          const ref = sanitizeWaText(o.orderNumber, 24) || '—';
+          const st = sanitizeWaText(o.statusLabel, 24) || 'Pending';
+          return `• ${name} | #${ref} | ₹${formatLedgerMoney(o.amount)} | ${st}`;
+        })
+      : ['• No orders match this filter.'];
+  if (extraCount > 0) {
+    orderLines.push(`• +${extraCount} more order(s)`);
+  }
+
+  const safeNote = params.note ? sanitizeWaText(params.note, 200) : '';
+  const message = [
+    `📊 *ShopVault Brand Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
+    `Filter: ${sanitizeWaText(params.filterLabel, 60) || 'ALL'}`,
+    `• *Total Orders:* ${params.totalOrders}`,
+    `• *Completed Orders:* ${params.completedOrders}`,
+    `• *Order Volume:* ₹${formatLedgerMoney(params.totalOrderVolume)}`,
+    `• *Received from you:* ₹${formatLedgerMoney(params.amountReceivedFromSeller)}`,
+    `• *Pending:* ₹${formatLedgerMoney(params.pendingAmount)}`,
+    '',
+    '🧾 *Recent/Completed Orders:*',
+    ...orderLines,
+    ...(safeNote ? ['', `📝 *Note:* ${safeNote}`] : []),
+    '',
+    '🌐 *View portal:*',
+    getPublicAppUrl(),
+  ].join('\n');
+
+  const firstThumb =
+    params.orders.find((o) => /^https?:\/\//i.test(String(o.productImageUrl ?? '')))
+      ?.productImageUrl ?? null;
+
+  const summaryRes = firstThumb
+    ? await sendWhatsAppImageOrText(sellerPhone, firstThumb, message)
+    : await sendWhatsAppText(sellerPhone, message);
+
+  if (!summaryRes.ok) {
+    return {
+      ok: false,
+      sentTo: maskedPhone,
+      itemCount: shown.length,
+      thumbnailsSent: 0,
+      timelocked: summaryRes.timelocked,
+      error: summaryRes.timelocked
+        ? 'WhatsApp reach-out timelock active for this seller number.'
+        : summaryRes.error || 'Failed to send ledger via WhatsApp.',
+    };
+  }
+
+  let thumbnailsSent = firstThumb && summaryRes.ok ? 1 : 0;
+  if (params.includeThumbnails) {
+    const thumbOrders = params.orders
+      .filter((o) => /^https?:\/\//i.test(String(o.productImageUrl ?? '')))
+      .slice(0, 5);
+    thumbnailsSent = 0;
+    for (const item of thumbOrders) {
+      const cap = [
+        `🧾 *Order #${sanitizeWaText(item.orderNumber, 28)}*`,
+        `• *Product:* ${sanitizeWaText(item.productName, 60)}`,
+        ...(item.productCode ? [`• *Code:* ${sanitizeWaText(item.productCode, 24)}`] : []),
+        `• *Qty / Amount:* ${Math.max(1, item.quantity ?? 1)} | ₹${formatLedgerMoney(item.amount)}`,
+        `• *Status:* ${sanitizeWaText(item.statusLabel, 30)}`,
+      ].join('\n');
+      const r = await sendWhatsAppImageOrText(
+        sellerPhone,
+        item.productImageUrl!,
+        cap,
+      );
+      if (r.ok) thumbnailsSent += 1;
+      if (r.timelocked) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  return {
+    ok: true,
+    sentTo: maskedPhone,
+    itemCount: params.orders.length,
+    thumbnailsSent,
+  };
 }
 
 function resolveInvoiceThumbnailInput(params: {

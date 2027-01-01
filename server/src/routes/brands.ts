@@ -6,6 +6,13 @@ import {
   requireRole,
   type AuthPayload,
 } from '../middleware/auth';
+import { sendBrandLedgerWhatsapp } from '../services/referral/whatsappOrders';
+import { parsePaginationParams } from '../utils/pagination';
+import {
+  getRequestBaseUrl,
+  resolveAbsoluteAssetUrl,
+  resolveProductImageUrl,
+} from '../utils/productImage';
 
 const router = express.Router();
 
@@ -47,6 +54,548 @@ function serializeBrand(b: {
   };
 }
 
+interface NormalizedLedgerOrder {
+  id: string;
+  type: 'NORMAL' | 'DIRECT';
+  orderNumber: string;
+  orderId: string;
+  orderDate: string;
+  createdAt: string;
+  productId: string;
+  productName: string;
+  productImageUrl: string;
+  productCode: string | null;
+  amazonAsin: string | null;
+  quantity: number;
+  amount: number;
+  sellerReceivable: number;
+  adminProfit: number;
+  dealFee: number;
+  statusLabel: string;
+  statusGroup: 'COMPLETED' | 'PENDING' | 'REJECTED';
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  submittedDealType: string | null;
+  reviewLink: string | null;
+  reviewScreenshotUrl: string | null;
+  orderScreenshotUrl: string | null;
+  reviewerName: string;
+  mediatorName: string;
+  userPayoutStatus: string;
+  mediatorPayoutStatus: string;
+  sellerPaymentStatus: string;
+  amountReceived: boolean;
+  deadline: string | null;
+  deliveryAddress: string | null;
+  directStatus: string | null;
+  dealType: string;
+  userEmail: string | null;
+  forUserName: string | null;
+  forUserPhone: string | null;
+  whatsappNumber: string;
+  createdByRole: string;
+  reviewSubmittedAt: string | null;
+  payoutStatus: string;
+  refundStatus: string;
+  verificationStatus: string;
+  submittedAt: string;
+  mediatorCommission: number;
+}
+
+function deriveNormalOrderStatus(o: {
+  status: string;
+  adminVerificationStatus: string;
+  reviewApprovalStatus: string;
+  reviewSubmittedAt: Date | null;
+  payoutStatus: string;
+  deadline: Date;
+}): { label: string; group: 'COMPLETED' | 'PENDING' | 'REJECTED' } {
+  const adminSt = (o.adminVerificationStatus ?? '').toUpperCase();
+  const revSt = (o.reviewApprovalStatus ?? '').toUpperCase();
+  const baseSt = (o.status ?? '').toLowerCase();
+  const paySt = (o.payoutStatus ?? '').toUpperCase();
+
+  if (adminSt === 'REJECTED' || baseSt === 'rejected') {
+    return { label: 'Rejected', group: 'REJECTED' };
+  }
+  if (revSt === 'APPROVED' || paySt === 'PAID_TO_USER') {
+    return { label: 'Completed / Approved', group: 'COMPLETED' };
+  }
+  if (revSt === 'REJECTED') {
+    return { label: 'Review Rejected', group: 'PENDING' };
+  }
+  if (o.reviewSubmittedAt) {
+    return { label: 'Review Submitted', group: 'PENDING' };
+  }
+  if (adminSt === 'VERIFIED') {
+    const passed = o.deadline && o.deadline.getTime() <= Date.now();
+    return {
+      label: passed ? 'Pending Review/Rating' : 'Verified - 10 Day Wait',
+      group: 'PENDING',
+    };
+  }
+  return { label: 'Pending Admin Verification', group: 'PENDING' };
+}
+
+function deriveDirectOrderStatus(status: string): {
+  label: string;
+  group: 'COMPLETED' | 'PENDING' | 'REJECTED';
+} {
+  const st = (status ?? '').toUpperCase();
+  if (st === 'CANCELLED') return { label: 'Cancelled', group: 'REJECTED' };
+  if (st === 'DELIVERED' || st === 'COMPLETED') {
+    return { label: 'Delivered / Completed', group: 'COMPLETED' };
+  }
+  if (st === 'CONFIRMED') return { label: 'Confirmed (Direct)', group: 'PENDING' };
+  return { label: 'Direct Order (Placed)', group: 'PENDING' };
+}
+
+function computeNormalFinances(
+  order: { orderAmount: number; dealFee: number; mediatorCommission: number },
+  product: {
+    dealModel: string;
+    adminEarningType: string;
+    offerPrice: number;
+    sellerCommission: number;
+    sellerDealAmount: number;
+    dealFee: number;
+  },
+) {
+  const isCommission =
+    (product.dealModel || product.adminEarningType) === 'COMMISSION';
+  const dealFee = isCommission
+    ? Math.max(0, order.dealFee || product.dealFee || 0)
+    : 0;
+  const sellerPaysAdmin = isCommission
+    ? order.orderAmount + (product.sellerCommission || 0)
+    : product.sellerDealAmount || 0;
+  const userPayout = isCommission
+    ? order.orderAmount
+    : Math.max(0, product.offerPrice || 0);
+  const adminProfit =
+    sellerPaysAdmin + dealFee - (userPayout + (order.mediatorCommission || 0));
+  return { sellerPaysAdmin, dealFee, userPayout, adminProfit };
+}
+
+function parseDateBoundary(raw: unknown, endOfDay: boolean): number | null {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return null;
+  const suffix = /^\d{4}-\d{2}-\d{2}$/.test(clean)
+    ? endOfDay
+      ? 'T23:59:59.999'
+      : 'T00:00:00.000'
+    : '';
+  const d = new Date(`${clean}${suffix}`);
+  return Number.isNaN(d.getTime()) ? null : d.getTime();
+}
+
+function resolveAbsProductImg(
+  product: { id: string; imageUrl: string; updatedAt: Date },
+  req: Request,
+): string {
+  const resolved = resolveProductImageUrl(
+    product.id,
+    product.imageUrl,
+    product.updatedAt,
+  );
+  if (!resolved) return '';
+  if (/^https?:\/\//i.test(resolved)) return resolved;
+  const base = getRequestBaseUrl(req);
+  if (resolved.startsWith('/') && base) return `${base}${resolved}`;
+  return resolveAbsoluteAssetUrl(resolved, req) || resolved;
+}
+
+async function buildBrandLedgerData(params: {
+  brandId: string;
+  status?: string;
+  fromDate?: string;
+  toDate?: string;
+  q?: string;
+  page?: number;
+  limit?: number;
+  req: Request;
+}) {
+  const brand = await prisma.brand.findUnique({ where: { id: params.brandId } });
+  if (!brand) return null;
+
+  const [products, normalOrders, directOrders] = await Promise.all([
+    prisma.product.findMany({
+      where: { brandId: brand.id },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        name: true,
+        imageUrl: true,
+        offerPrice: true,
+        actualPrice: true,
+        dealType: true,
+        dealCategory: true,
+        category: true,
+        catalogType: true,
+        productCode: true,
+        amazonAsin: true,
+        dealModel: true,
+        adminEarningType: true,
+        sellerCommission: true,
+        sellerDealAmount: true,
+        dealFee: true,
+        updatedAt: true,
+      },
+    }),
+    prisma.order.findMany({
+      where: { product: { brandId: brand.id } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        orderId: true,
+        orderDate: true,
+        orderAmount: true,
+        dealType: true,
+        dealFee: true,
+        mediatorName: true,
+        mediatorCommission: true,
+        reviewerProfileName: true,
+        forUserName: true,
+        forUserPhone: true,
+        userEmail: true,
+        whatsappNumber: true,
+        createdByRole: true,
+        screenshotUrl: true,
+        status: true,
+        verificationStatus: true,
+        adminVerificationStatus: true,
+        reviewApprovalStatus: true,
+        reviewSubmittedAt: true,
+        submittedDealType: true,
+        reviewLink: true,
+        finalReviewScreenshotUrl: true,
+        payoutStatus: true,
+        userPayoutStatus: true,
+        mediatorPayoutStatus: true,
+        sellerPaymentStatus: true,
+        refundStatus: true,
+        amountReceived: true,
+        deadline: true,
+        submittedAt: true,
+        createdAt: true,
+        product: {
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            productCode: true,
+            amazonAsin: true,
+            dealModel: true,
+            adminEarningType: true,
+            offerPrice: true,
+            sellerCommission: true,
+            sellerDealAmount: true,
+            dealFee: true,
+            updatedAt: true,
+          },
+        },
+      },
+    }),
+    prisma.directOrder.findMany({
+      where: { product: { brandId: brand.id } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        orderNumber: true,
+        customerName: true,
+        phone: true,
+        deliveryAddress: true,
+        orderedByRole: true,
+        quantity: true,
+        unitPrice: true,
+        totalAmount: true,
+        status: true,
+        createdAt: true,
+        product: {
+          select: {
+            id: true,
+            name: true,
+            imageUrl: true,
+            productCode: true,
+            amazonAsin: true,
+            updatedAt: true,
+          },
+        },
+      },
+    }),
+  ]);
+
+  const productStats = new Map<string, { total: number; completed: number }>();
+  for (const p of products) {
+    productStats.set(p.id, { total: 0, completed: 0 });
+  }
+
+  const allOrders: NormalizedLedgerOrder[] = [];
+  let totalOrderVolume = 0;
+  let completedVolume = 0;
+  let completedOrders = 0;
+  let pendingOrders = 0;
+  let totalEarned = 0;
+  let adminProfitTotal = 0;
+  const monthBuckets = new Map<
+    string,
+    { month: string; label: string; volume: number; completedCount: number; totalCount: number }
+  >();
+
+  const bumpMonth = (date: Date, volume: number, isCompleted: boolean) => {
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const existing = monthBuckets.get(key) ?? {
+      month: key,
+      label: date.toLocaleString('en-IN', { month: 'short', year: 'numeric' }),
+      volume: 0,
+      completedCount: 0,
+      totalCount: 0,
+    };
+    existing.volume += volume;
+    existing.totalCount += 1;
+    if (isCompleted) existing.completedCount += 1;
+    monthBuckets.set(key, existing);
+  };
+
+  for (const o of normalOrders) {
+    const st = deriveNormalOrderStatus(o);
+    const fin = computeNormalFinances(o, o.product);
+    const stat = productStats.get(o.product.id) ?? { total: 0, completed: 0 };
+    stat.total += 1;
+    if (st.group === 'COMPLETED') stat.completed += 1;
+    productStats.set(o.product.id, stat);
+
+    if (st.group !== 'REJECTED') {
+      totalOrderVolume += o.orderAmount;
+      totalEarned += fin.sellerPaysAdmin;
+      adminProfitTotal += fin.adminProfit;
+    }
+    if (st.group === 'COMPLETED') {
+      completedOrders += 1;
+      completedVolume += o.orderAmount;
+    } else if (st.group === 'PENDING') {
+      pendingOrders += 1;
+    }
+
+    bumpMonth(o.createdAt, st.group !== 'REJECTED' ? o.orderAmount : 0, st.group === 'COMPLETED');
+
+    const orderNum = o.orderId || o.id.slice(-6);
+    allOrders.push({
+      id: o.id,
+      type: 'NORMAL',
+      orderNumber: orderNum,
+      orderId: o.orderId || orderNum,
+      orderDate: o.orderDate || o.createdAt.toISOString().slice(0, 10),
+      createdAt: o.createdAt.toISOString(),
+      submittedAt: o.submittedAt.toISOString(),
+      productId: o.product.id,
+      productName: o.product.name,
+      productImageUrl: resolveAbsProductImg(o.product, params.req),
+      productCode: o.product.productCode ?? null,
+      amazonAsin: o.product.amazonAsin ?? null,
+      quantity: 1,
+      amount: o.orderAmount,
+      sellerReceivable: fin.sellerPaysAdmin,
+      adminProfit: fin.adminProfit,
+      dealFee: fin.dealFee,
+      statusLabel: st.label,
+      statusGroup: st.group,
+      adminVerificationStatus: o.adminVerificationStatus,
+      reviewApprovalStatus: o.reviewApprovalStatus,
+      submittedDealType: o.submittedDealType ?? null,
+      reviewLink: o.reviewLink ?? null,
+      reviewScreenshotUrl: o.finalReviewScreenshotUrl
+        ? resolveAbsoluteAssetUrl(o.finalReviewScreenshotUrl, params.req)
+        : null,
+      orderScreenshotUrl: o.screenshotUrl
+        ? resolveAbsoluteAssetUrl(o.screenshotUrl, params.req)
+        : null,
+      reviewerName: o.forUserName || o.reviewerProfileName || 'Member',
+      mediatorName: o.mediatorName || '—',
+      userPayoutStatus: o.userPayoutStatus,
+      mediatorPayoutStatus: o.mediatorPayoutStatus,
+      sellerPaymentStatus: o.sellerPaymentStatus,
+      amountReceived: o.amountReceived,
+      deadline: o.deadline ? o.deadline.toISOString() : null,
+      deliveryAddress: null,
+      directStatus: null,
+      dealType: o.dealType,
+      userEmail: o.userEmail ?? null,
+      forUserName: o.forUserName ?? null,
+      forUserPhone: o.forUserPhone ?? null,
+      whatsappNumber: o.whatsappNumber,
+      createdByRole: o.createdByRole,
+      reviewSubmittedAt: o.reviewSubmittedAt ? o.reviewSubmittedAt.toISOString() : null,
+      payoutStatus: o.payoutStatus,
+      refundStatus: o.refundStatus,
+      verificationStatus: o.verificationStatus,
+      mediatorCommission: o.mediatorCommission,
+    });
+  }
+
+  for (const d of directOrders) {
+    const st = deriveDirectOrderStatus(d.status);
+    const stat = productStats.get(d.product.id) ?? { total: 0, completed: 0 };
+    stat.total += 1;
+    if (st.group === 'COMPLETED') stat.completed += 1;
+    productStats.set(d.product.id, stat);
+
+    if (st.group !== 'REJECTED') {
+      totalOrderVolume += d.totalAmount;
+      totalEarned += d.totalAmount;
+    }
+    if (st.group === 'COMPLETED') {
+      completedOrders += 1;
+      completedVolume += d.totalAmount;
+    } else if (st.group === 'PENDING') {
+      pendingOrders += 1;
+    }
+
+    bumpMonth(d.createdAt, st.group !== 'REJECTED' ? d.totalAmount : 0, st.group === 'COMPLETED');
+
+    allOrders.push({
+      id: d.id,
+      type: 'DIRECT',
+      orderNumber: d.orderNumber,
+      orderId: d.orderNumber,
+      orderDate: d.createdAt.toISOString().slice(0, 10),
+      createdAt: d.createdAt.toISOString(),
+      submittedAt: d.createdAt.toISOString(),
+      productId: d.product.id,
+      productName: d.product.name,
+      productImageUrl: resolveAbsProductImg(d.product, params.req),
+      productCode: d.product.productCode ?? null,
+      amazonAsin: d.product.amazonAsin ?? null,
+      quantity: d.quantity,
+      amount: d.totalAmount,
+      sellerReceivable: d.totalAmount,
+      adminProfit: 0,
+      dealFee: 0,
+      statusLabel: st.label,
+      statusGroup: st.group,
+      adminVerificationStatus: st.group === 'COMPLETED' ? 'VERIFIED' : 'PENDING',
+      reviewApprovalStatus: 'NONE',
+      submittedDealType: null,
+      reviewLink: null,
+      reviewScreenshotUrl: null,
+      orderScreenshotUrl: null,
+      reviewerName: d.customerName || 'Guest',
+      mediatorName: 'Direct',
+      userPayoutStatus: 'UNPAID',
+      mediatorPayoutStatus: 'UNPAID',
+      sellerPaymentStatus: st.group === 'COMPLETED' ? 'PAID' : 'UNPAID',
+      amountReceived: false,
+      deadline: null,
+      deliveryAddress: d.deliveryAddress,
+      directStatus: d.status,
+      dealType: 'direct',
+      userEmail: null,
+      forUserName: d.customerName,
+      forUserPhone: d.phone,
+      whatsappNumber: d.phone,
+      createdByRole: d.orderedByRole,
+      reviewSubmittedAt: null,
+      payoutStatus: 'PENDING',
+      refundStatus: 'NONE',
+      verificationStatus: 'pending',
+      mediatorCommission: 0,
+    });
+  }
+
+  allOrders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  // Apply filters
+  const statusFilter = String(params.status ?? 'ALL').trim().toUpperCase();
+  const fromMs = parseDateBoundary(params.fromDate, false);
+  const toMs = parseDateBoundary(params.toDate, true);
+  const queryLower = String(params.q ?? '').trim().toLowerCase();
+
+  const filteredOrders = allOrders.filter((o) => {
+    if (statusFilter === 'COMPLETED' && o.statusGroup !== 'COMPLETED') return false;
+    if (statusFilter === 'PENDING' && o.statusGroup !== 'PENDING') return false;
+    if (
+      statusFilter === 'PAID' &&
+      !o.amountReceived &&
+      o.sellerPaymentStatus.toUpperCase() !== 'PAID'
+    ) {
+      return false;
+    }
+    if (
+      statusFilter === 'UNPAID' &&
+      (o.amountReceived || o.sellerPaymentStatus.toUpperCase() === 'PAID')
+    ) {
+      return false;
+    }
+
+    const orderMs = new Date(o.createdAt).getTime();
+    if (fromMs !== null && orderMs < fromMs) return false;
+    if (toMs !== null && orderMs > toMs) return false;
+
+    if (queryLower) {
+      const hay = `${o.orderNumber} ${o.productName} ${o.reviewerName} ${o.mediatorName} ${o.productCode ?? ''}`.toLowerCase();
+      if (!hay.includes(queryLower)) return false;
+    }
+    return true;
+  });
+
+  const amountReceivedFromSeller = Math.max(
+    brand.amountReceivedFromSeller ?? 0,
+    brand.amountReceived ?? 0,
+  );
+  const pendingAmount = Math.max(0, totalEarned - amountReceivedFromSeller);
+
+  const pageSize = Math.min(Math.max(1, params.limit ?? 20), 100);
+  const pageNum = Math.max(1, params.page ?? 1);
+  const skip = (pageNum - 1) * pageSize;
+  const pagedOrders = filteredOrders.slice(skip, skip + pageSize);
+
+  const totalsByMonth = Array.from(monthBuckets.values())
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .slice(-6);
+
+  return {
+    brand: serializeBrand(brand),
+    summary: {
+      totalProducts: products.length,
+      totalOrders: allOrders.length,
+      completedOrders,
+      pendingOrders,
+      totalOrderVolume,
+      completedVolume,
+      totalEarned,
+      amountReceivedFromSeller,
+      pendingAmount,
+      adminProfitTotal,
+    },
+    products: products.map((p) => {
+      const stat = productStats.get(p.id) ?? { total: 0, completed: 0 };
+      return {
+        id: p.id,
+        name: p.name,
+        imageUrl: resolveAbsProductImg(p, params.req),
+        offerPrice: p.offerPrice,
+        actualPrice: p.actualPrice,
+        dealType: p.dealType,
+        dealCategory: p.dealCategory,
+        category: p.category,
+        catalogType: p.catalogType,
+        productCode: p.productCode ?? null,
+        totalOrders: stat.total,
+        completedOrders: stat.completed,
+      };
+    }),
+    filteredOrders,
+    orders: pagedOrders,
+    pagination: {
+      page: pageNum,
+      limit: pageSize,
+      total: filteredOrders.length,
+      totalPages: Math.max(1, Math.ceil(filteredOrders.length / pageSize)),
+    },
+    totalsByMonth,
+  };
+}
+
 router.get('/', async (req, res: Response): Promise<void> => {
   try {
     const admin = isAdminCaller(req);
@@ -74,6 +623,44 @@ router.get('/', async (req, res: Response): Promise<void> => {
     res.status(500).json({ error: 'Failed to load brands.' });
   }
 });
+
+router.get(
+  '/:id/ledger',
+  authenticate,
+  requireRole('admin'),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const { take, skip } = parsePaginationParams(
+        req.query as Record<string, unknown>,
+        20,
+        100,
+      );
+      const page = Math.floor(skip / take) + 1;
+      const data = await buildBrandLedgerData({
+        brandId: id,
+        status: typeof req.query.status === 'string' ? req.query.status : 'ALL',
+        fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+        toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        page,
+        limit: take,
+        req,
+      });
+
+      if (!data) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+
+      const { filteredOrders: _unused, ...responseBody } = data;
+      res.json(responseBody);
+    } catch (err) {
+      console.error('Get brand ledger error:', err);
+      res.status(500).json({ error: 'Failed to load brand ledger.' });
+    }
+  },
+);
 
 router.post(
   '/',
@@ -169,6 +756,71 @@ router.put(
 );
 
 router.post(
+  '/:id/received-amount',
+  authenticate,
+  requireRole('admin'),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const body = req.body as {
+        amount?: number;
+        mode?: string;
+        note?: string;
+      };
+      const num = Number(body.amount);
+      if (!Number.isFinite(num) || num <= 0) {
+        res.status(400).json({ error: 'Enter a valid amount greater than ₹0.' });
+        return;
+      }
+      const mode = String(body.mode ?? 'ADD').trim().toUpperCase() === 'SET'
+        ? 'SET'
+        : 'ADD';
+
+      const existing = await prisma.brand.findUnique({ where: { id } });
+      if (!existing) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+
+      const currentReceived = Math.max(
+        existing.amountReceivedFromSeller ?? 0,
+        existing.amountReceived ?? 0,
+      );
+      const nextReceived = mode === 'SET' ? num : currentReceived + num;
+
+      const updated = await prisma.brand.update({
+        where: { id },
+        data: {
+          amountReceived: nextReceived,
+          amountReceivedFromSeller: nextReceived,
+        },
+      });
+
+      const ledger = await buildBrandLedgerData({ brandId: id, limit: 1, req });
+      const totalEarned = ledger?.summary.totalEarned ?? 0;
+      const pendingAmount = Math.max(0, totalEarned - nextReceived);
+      const safeNote = String(body.note ?? '').trim().slice(0, 160);
+      console.log(
+        `[brand-ledger] brand=${id} mode=${mode} amount=${num} received=${nextReceived}`,
+      );
+
+      const serialized = serializeBrand(updated);
+      res.json({
+        ...serialized,
+        brand: serialized,
+        totalEarned,
+        pendingAmount,
+        mode,
+        ...(safeNote ? { note: safeNote } : {}),
+      });
+    } catch (err) {
+      console.error('Record brand received amount error:', err);
+      res.status(500).json({ error: 'Failed to record received amount.' });
+    }
+  },
+);
+
+router.post(
   '/:id/funds',
   authenticate,
   requireRole('admin'),
@@ -206,6 +858,97 @@ router.post(
     } catch (err) {
       console.error('Add brand funds error:', err);
       res.status(500).json({ error: 'Failed to record received funds.' });
+    }
+  },
+);
+
+router.post(
+  '/:id/send-ledger-whatsapp',
+  authenticate,
+  requireRole('admin'),
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = String(req.params.id);
+      const body = (req.body ?? {}) as {
+        status?: string;
+        fromDate?: string;
+        toDate?: string;
+        q?: string;
+        note?: string;
+        includeThumbnails?: boolean;
+      };
+
+      const ledger = await buildBrandLedgerData({
+        brandId: id,
+        status: body.status ?? 'ALL',
+        fromDate: body.fromDate,
+        toDate: body.toDate,
+        q: body.q,
+        page: 1,
+        limit: 100,
+        req,
+      });
+
+      if (!ledger) {
+        res.status(404).json({ error: 'Brand not found.' });
+        return;
+      }
+
+      const sellerPhone = ledger.brand.sellerWhatsappNumber?.trim() || '';
+      if (!sellerPhone) {
+        res.status(400).json({
+          error: 'Seller WhatsApp number not set for this brand',
+        });
+        return;
+      }
+
+      const filterParts = [String(body.status ?? 'ALL').toUpperCase()];
+      if (body.fromDate || body.toDate) {
+        filterParts.push(`${body.fromDate || 'start'} to ${body.toDate || 'today'}`);
+      }
+      if (body.q) filterParts.push(`"${String(body.q).trim().slice(0, 24)}"`);
+
+      const sendRes = await sendBrandLedgerWhatsapp({
+        brandName: ledger.brand.name,
+        sellerPhone,
+        filterLabel: filterParts.join(' · '),
+        totalOrders: ledger.summary.totalOrders,
+        completedOrders: ledger.summary.completedOrders,
+        totalOrderVolume: ledger.summary.totalOrderVolume,
+        amountReceivedFromSeller: ledger.summary.amountReceivedFromSeller,
+        pendingAmount: ledger.summary.pendingAmount,
+        orders: ledger.filteredOrders.map((o) => ({
+          productName: o.productName,
+          orderNumber: o.orderNumber,
+          amount: o.amount,
+          statusLabel: o.statusLabel,
+          productCode: o.productCode,
+          productImageUrl: o.productImageUrl,
+          quantity: o.quantity,
+        })),
+        note: body.note,
+        includeThumbnails: Boolean(body.includeThumbnails),
+      });
+
+      if (!sendRes.ok) {
+        const statusCode = sendRes.skipped ? 409 : sendRes.timelocked ? 429 : 502;
+        res.status(statusCode).json({
+          ok: false,
+          error: sendRes.error || 'Failed to send brand ledger on WhatsApp.',
+          sentTo: sendRes.sentTo,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        sentTo: sendRes.sentTo,
+        itemCount: sendRes.itemCount,
+        thumbnailsSent: sendRes.thumbnailsSent,
+      });
+    } catch (err) {
+      console.error('Send brand ledger WhatsApp error:', err);
+      res.status(500).json({ error: 'Failed to send brand ledger on WhatsApp.' });
     }
   },
 );

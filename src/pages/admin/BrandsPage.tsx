@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Pencil, Phone, Plus, Tag } from 'lucide-react';
+import { ChevronRight, Pencil, Phone, Plus, Tag } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
+import { BrandDetailModal } from '../../components/admin/BrandDetailModal';
 import {
   BottomSheet,
   Button,
@@ -43,6 +44,7 @@ export function BrandsPage() {
   const [editName, setEditName] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const [selectedBrand, setSelectedBrand] = useState<Brand | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
@@ -204,14 +206,23 @@ export function BrandsPage() {
       header: 'Actions',
       align: 'right',
       render: (r) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
-          onClick={() => openEditModal(r.brand)}
-        >
-          Edit
-        </Button>
+        <div className="inline-flex items-center justify-end gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={<Pencil className="w-4 h-4" aria-hidden="true" />}
+            onClick={(e) => {
+              e.stopPropagation();
+              openEditModal(r.brand);
+            }}
+          >
+            Edit
+          </Button>
+          <ChevronRight
+            className="w-4 h-4 text-ink-tertiary shrink-0"
+            aria-hidden="true"
+          />
+        </div>
       ),
     },
   ];
@@ -291,21 +302,43 @@ export function BrandsPage() {
               columns={columns}
               rows={rows}
               keyExtractor={(r) => r.brand.id}
+              onRowClick={(r) => setSelectedBrand(r.brand)}
             />
 
             <div className="sv-mobile-cards">
               {rows.map((r) => (
-                <Card key={r.brand.id} className="flex flex-col gap-3">
+                <Card
+                  key={r.brand.id}
+                  className="flex flex-col gap-3 sv-card-clickable"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedBrand(r.brand)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedBrand(r.brand);
+                    }
+                  }}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span className="sv-h2 text-ink">{r.brand.name}</span>
-                    <Chip tone="neutral">{r.productCount} products</Chip>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Chip tone="neutral">{r.productCount} products</Chip>
+                      <ChevronRight
+                        className="w-4 h-4 text-ink-tertiary"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center justify-between gap-2 sv-label text-ink-secondary">
                     <span>WhatsApp: {r.brand.sellerWhatsappNumber || 'Not set'}</span>
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => openEditModal(r.brand)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditModal(r.brand);
+                      }}
                     >
                       Edit
                     </Button>
@@ -360,6 +393,20 @@ export function BrandsPage() {
           </form>
         )}
       </BottomSheet>
+
+      <BrandDetailModal
+        open={Boolean(selectedBrand)}
+        brand={selectedBrand}
+        onClose={() => setSelectedBrand(null)}
+        onBrandUpdated={(updated) => {
+          setBrands((prev) =>
+            prev.map((b) => (b.id === updated.id ? { ...b, ...updated } : b)),
+          );
+          setSelectedBrand((prev) =>
+            prev && prev.id === updated.id ? { ...prev, ...updated } : prev,
+          );
+        }}
+      />
 
       <Toast
         message={toast}
