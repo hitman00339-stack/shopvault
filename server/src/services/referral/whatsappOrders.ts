@@ -1700,17 +1700,16 @@ export async function sendBrandLedgerWhatsapp(params: {
       : '';
   const message = isCompletedOnly
     ? [
-        `📊 *ShopVault Completed Orders Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
+        `📊 *ShopVault Brand Ledger — ${sanitizeWaText(params.brandName, 50)}*`,
+        'Filter: COMPLETED ONLY',
+        '',
         `• *Completed Orders:* ${params.completedOrders}`,
         `• *Completed Order Amount:* ₹${formatLedgerMoney(params.totalOrderVolume)}`,
         `• *Received from you:* ₹${formatLedgerMoney(params.amountReceivedFromSeller)}`,
         `• *Completed Pending Balance:* ₹${formatLedgerMoney(params.pendingAmount)}`,
-        '',
-        '🧾 *Completed Orders:*',
-        ...orderLines,
         ...(safeNote ? ['', `📝 *Note:* ${safeNote}`] : []),
         ...(safeShareUrl
-          ? ['', '🔗 *Read-only ledger (with review proofs):*', safeShareUrl]
+          ? ['', '🔗 *View Full Completed Ledger (Read-Only Snapshot):*', safeShareUrl]
           : ['', '🌐 *View portal:*', getPublicAppUrl()]),
       ].join('\n')
     : [
@@ -1730,9 +1729,10 @@ export async function sendBrandLedgerWhatsapp(params: {
           : ['', '🌐 *View portal:*', getPublicAppUrl()]),
       ].join('\n');
 
-  const firstThumb =
-    params.orders.find((o) => /^https?:\/\//i.test(String(o.productImageUrl ?? '')))
-      ?.productImageUrl ?? null;
+  const firstThumb = isCompletedOnly
+    ? null
+    : params.orders.find((o) => /^https?:\/\//i.test(String(o.productImageUrl ?? '')))
+        ?.productImageUrl ?? null;
 
   const summaryRes = firstThumb
     ? await sendWhatsAppImageOrText(sellerPhone, firstThumb, message)

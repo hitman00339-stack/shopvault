@@ -361,17 +361,9 @@ export function SharedBrandLedgerPage() {
                           <ImageIcon className="w-5 h-5 text-ink-tertiary" aria-hidden="true" />
                         </div>
                       )}
-                      <span className="sv-label text-ink font-medium truncate">
+                      <span className="sv-label text-ink font-medium line-clamp-2">
                         {p.name}
                       </span>
-                      <div className="flex items-center justify-between gap-1 sv-micro tabular-nums">
-                        <span className="text-accent font-semibold">
-                          {formatINR(p.offerPrice)}
-                        </span>
-                        <span className="text-ink-tertiary">
-                          {p.completedOrders}/{p.totalOrders}
-                        </span>
-                      </div>
                     </div>
                   ))}
                 </div>
