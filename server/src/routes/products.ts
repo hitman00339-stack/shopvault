@@ -10,6 +10,11 @@ import {
 } from '../middleware/auth';
 import { resolveProductImageUrl } from '../utils/productImage';
 import { getPublicAppUrl } from '../utils/appUrl';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../utils/publicPrice';
 import { generateUniqueProductCode } from '../services/referral/whatsappOrders';
 import { parsePaginationParams } from '../utils/pagination';
 import {
@@ -186,6 +191,9 @@ function serializeProduct(
     catalogType,
     actualPrice: maskPrices ? null : p.actualPrice,
     offerPrice: maskPrices ? null : p.offerPrice,
+    visiblePrice: maskPrices ? null : getPublicVisiblePrice(p),
+    mrp: maskPrices ? null : getPublicMrp(p),
+    discountPercent: maskPrices ? 0 : getPublicDiscountPercent(p),
     status:
       p.status.toLowerCase() === 'sold_out' || p.available <= 0
         ? 'sold_out'
@@ -204,9 +212,7 @@ function serializeProduct(
       ? null
       : isFixedCatalog
         ? 0
-        : p.dealModel === 'COMMISSION'
-          ? Math.max(0, p.dealFee ?? 0)
-          : 0,
+        : Math.max(0, p.dealFee ?? 0),
     adminEarningType: p.adminEarningType,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),

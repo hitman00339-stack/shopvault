@@ -54,6 +54,7 @@ import {
   getCommissionRefundDisplay,
   sortMediatorsKaleenFirst,
 } from '../../lib/utils';
+import { getPublicVisiblePrice } from '../../lib/publicPrice';
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
@@ -67,11 +68,8 @@ function truncateProductName(name: string, maxChars = 45): string {
 }
 
 function getOptionPriceText(item: Product): string {
-  const isComm = (item.dealModel ?? item.adminEarningType) === 'COMMISSION';
-  const netCost = isComm
-    ? Math.max(0, item.dealFee || 0)
-    : Math.max(0, item.actualPrice - item.offerPrice);
-  return `(${formatINR(netCost)})`;
+  const visible = getPublicVisiblePrice(item);
+  return `(${formatINR(visible)})`;
 }
 
 function formatRemainingHms(ms: number): string {
@@ -928,14 +926,10 @@ export function BuyNowSheet({
                       {effectiveQuote
                         ? `Your Private Offer: ${formatINR(effectiveQuote.quotedOfferPrice ?? 0)}`
                         : formatINR(
-                            (activeProduct.dealModel ??
-                              activeProduct.adminEarningType) === 'COMMISSION'
-                              ? activeDealFee
-                              : Math.max(
-                                  0,
-                                  activeProduct.actualPrice -
-                                    activeProduct.offerPrice,
-                                ),
+                            getPublicVisiblePrice({
+                              ...activeProduct,
+                              dealFee: activeDealFee,
+                            }),
                           )}
                     </span>
                     {(() => {

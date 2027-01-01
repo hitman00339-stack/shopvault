@@ -10,6 +10,11 @@ import {
   resolveAbsoluteAssetUrl,
   resolveProductImageUrl,
 } from '../utils/productImage';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../utils/publicPrice';
 import { normalizePhone } from '../utils/referral/phone';
 import {
   getSellerWhatsappLast10Set,
@@ -42,6 +47,9 @@ export interface BroadcastPublicProduct {
   catalogType: string;
   offerPrice: number;
   actualPrice: number;
+  visiblePrice: number;
+  mrp: number;
+  discountPercent: number;
   dealFee: number | null;
   dealModel: string | null;
   available: number;
@@ -65,6 +73,9 @@ export interface BroadcastPreviewItem {
   catalogType: string;
   offerPrice: number;
   actualPrice: number;
+  visiblePrice: number;
+  mrp: number;
+  discountPercent: number;
   dealFee: number | null;
   dealModel: string | null;
   available: number;
@@ -215,12 +226,21 @@ export function buildChannelPostCaption(
     priceLines.push('💰 *Price:* Price on Request');
     if (fee > 0) priceLines.push(`💼 *Deal Fee:* ₹${formatMoney(fee)}`);
   } else {
-    const offerDisplay = isCommission && fee > 0 && offer <= 0 ? 0 : Math.max(0, offer);
-    priceLines.push(`💰 *Offer Price:* ₹${formatMoney(offerDisplay)}`);
-    if (mrp > offerDisplay && mrp > 0) {
-      priceLines.push(`🏷️ *Original Price:* ~₹${formatMoney(mrp)}~`);
+    const visiblePrice = getPublicVisiblePrice(product);
+    const actualMrp = getPublicMrp(product);
+    const discountPct = getPublicDiscountPercent(product);
+    if (visiblePrice > 0) {
+      priceLines.push(`💰 *Offer Price:* ₹${formatMoney(visiblePrice)}`);
+    } else {
+      priceLines.push('💰 *Offer Price:* Check link');
     }
-    if (fee > 0) {
+    if (actualMrp > visiblePrice && actualMrp > 0) {
+      priceLines.push(`🏷️ *Original Price:* ~₹${formatMoney(actualMrp)}~`);
+    }
+    if (discountPct > 0) {
+      priceLines.push(`🔥 *Discount:* ${discountPct}% OFF`);
+    }
+    if (!isCommission && fee > 0) {
       priceLines.push(`💼 *Deal Fee:* ₹${formatMoney(fee)}`);
     }
   }
@@ -464,17 +484,21 @@ export function buildBroadcastCaption(
   if (isRequest) {
     priceLines.push('• *Price:* Price on Request');
   } else {
-    if (isCommission && offer <= 0) {
-      priceLines.push(
-        fee > 0 ? '• *Offer Price:* ₹0' : '• *Offer Price:* ₹0 (Full Refund)',
-      );
-    } else if (offer > 0) {
-      priceLines.push(`• *Offer Price:* ₹${formatMoney(offer)}`);
+    const visiblePrice = getPublicVisiblePrice(product);
+    const actualMrp = getPublicMrp(product);
+    const discountPct = getPublicDiscountPercent(product);
+    if (visiblePrice > 0) {
+      priceLines.push(`• *Offer Price:* ₹${formatMoney(visiblePrice)}`);
+    } else {
+      priceLines.push('• *Offer Price:* Check link');
     }
-    if (mrp > Math.max(0, offer) && mrp > 0) {
-      priceLines.push(`• *MRP:* ~₹${formatMoney(mrp)}~`);
+    if (actualMrp > visiblePrice && actualMrp > 0) {
+      priceLines.push(`• *MRP:* ~₹${formatMoney(actualMrp)}~`);
     }
-    if (fee > 0) {
+    if (discountPct > 0) {
+      priceLines.push(`• *Discount:* ${discountPct}% OFF`);
+    }
+    if (!isCommission && fee > 0) {
       priceLines.push(`• *Deal Fee:* ₹${formatMoney(fee)}`);
     }
   }
@@ -559,6 +583,9 @@ function toPreviewItem(
     catalogType: product.catalogType,
     offerPrice: product.offerPrice,
     actualPrice: product.actualPrice,
+    visiblePrice: getPublicVisiblePrice(product),
+    mrp: getPublicMrp(product),
+    discountPercent: getPublicDiscountPercent(product),
     dealFee: product.dealFee,
     dealModel: product.dealModel,
     available: product.available,

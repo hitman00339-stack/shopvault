@@ -23,6 +23,11 @@ import { AppShell } from '../../components/layout/AppShell';
 import { MorphingCTA } from '../../components/motion';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
+import {
   BottomSheet,
   Button,
   Card,
@@ -400,20 +405,25 @@ export function ProductsPage() {
       key: 'offer',
       header: 'Selling / Offer',
       align: 'right',
-      render: (row) =>
-        row.pricingMode === 'REQUEST' ? (
-          <Chip tone="neutral">Quote Per Request</Chip>
-        ) : row.catalogType === 'FIXED' ? (
-          <span className="sv-body font-semibold text-accent tabular-nums">
-            {formatINR(row.offerPrice)}
-          </span>
-        ) : (
-          <span className="sv-body font-semibold text-accent tabular-nums">
-            {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-              ? formatINR(Math.max(0, row.dealFee || 0))
-              : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
-          </span>
-        ),
+      render: (row) => {
+        if (row.pricingMode === 'REQUEST') {
+          return <Chip tone="neutral">Quote Per Request</Chip>;
+        }
+        const visiblePrice = getPublicVisiblePrice(row);
+        const discountPct = getPublicDiscountPercent(row);
+        return (
+          <div className="flex flex-col items-end">
+            <span className="sv-body font-semibold text-accent tabular-nums">
+              {formatINR(visiblePrice)}
+            </span>
+            {discountPct > 0 && (
+              <span className="sv-micro text-accent tabular-nums">
+                {discountPct}% OFF
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'visibility',
@@ -726,30 +736,25 @@ export function ProductsPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-baseline gap-2">
+                  <div className="flex flex-wrap items-baseline gap-2">
                     {row.pricingMode === 'REQUEST' ? (
                       <Chip tone="info">Price on Request</Chip>
-                    ) : row.catalogType === 'FIXED' ? (
-                      <>
-                        <span className="sv-h2 text-accent font-semibold tabular-nums">
-                          {formatINR(row.offerPrice)}
-                        </span>
-                        {row.actualPrice > row.offerPrice && (
-                          <span className="sv-label text-ink-tertiary line-through tabular-nums">
-                            {formatINR(row.actualPrice)}
-                          </span>
-                        )}
-                      </>
                     ) : (
                       <>
                         <span className="sv-h2 text-accent font-semibold tabular-nums">
-                          {(row.dealModel ?? row.adminEarningType) === 'COMMISSION'
-                            ? formatINR(Math.max(0, row.dealFee || 0))
-                            : formatINR(Math.max(0, row.actualPrice - row.offerPrice))}
+                          {formatINR(getPublicVisiblePrice(row))}
                         </span>
-                        <span className="sv-label text-ink-tertiary line-through tabular-nums">
-                          {formatINR(row.actualPrice)}
-                        </span>
+                        {getPublicMrp(row) > getPublicVisiblePrice(row) &&
+                          getPublicVisiblePrice(row) > 0 && (
+                            <span className="sv-label text-ink-tertiary line-through tabular-nums">
+                              {formatINR(getPublicMrp(row))}
+                            </span>
+                          )}
+                        {getPublicDiscountPercent(row) > 0 && (
+                          <span className="sv-discount-pill tabular-nums">
+                            {getPublicDiscountPercent(row)}% OFF
+                          </span>
+                        )}
                       </>
                     )}
                   </div>

@@ -2,6 +2,11 @@ import { Link } from 'react-router-dom';
 import { ShoppingBag } from 'lucide-react';
 import { DualImageCrossfade, MorphingCTA, TiltCard } from '../motion';
 import { Card, Chip } from '../ui';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
 import { formatINR } from '../../lib/utils';
 
 export interface FixedProductCardItem {
@@ -12,6 +17,8 @@ export interface FixedProductCardItem {
   description?: string;
   actualPrice?: number | null;
   offerPrice?: number | null;
+  dealModel?: string | null;
+  dealFee?: number | null;
   available: number;
   status?: string;
 }
@@ -38,13 +45,10 @@ export function FixedProductCard<T extends FixedProductCardItem>({
   const isOutOfStock =
     (product.status ?? '').toLowerCase() === 'sold_out' ||
     product.available <= 0;
-  const sellingPrice = Math.max(0, Number(product.offerPrice ?? 0) || 0);
-  const mrpPrice = Math.max(0, Number(product.actualPrice ?? 0) || 0);
-  const showMrp = mrpPrice > sellingPrice;
-  const discountPct =
-    showMrp && mrpPrice > 0
-      ? Math.round(((mrpPrice - sellingPrice) / mrpPrice) * 100)
-      : 0;
+  const sellingPrice = getPublicVisiblePrice(product);
+  const mrpPrice = getPublicMrp(product);
+  const showMrp = mrpPrice > sellingPrice && sellingPrice > 0;
+  const discountPct = getPublicDiscountPercent(product);
   const cleanCategory = (product.category ?? '').trim();
 
   return (

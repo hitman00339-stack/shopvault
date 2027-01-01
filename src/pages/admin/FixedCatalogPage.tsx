@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getLiveSiteOrigin } from '../../lib/constants';
+import { getPublicMrp, getPublicVisiblePrice } from '../../lib/publicPrice';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   useInfiniteQuery,
@@ -338,13 +339,14 @@ export function FixedCatalogPage() {
         ) : (
           <div className="flex items-baseline gap-2">
             <span className="sv-body font-semibold text-accent tabular-nums">
-              {formatINR(row.offerPrice)}
+              {formatINR(getPublicVisiblePrice(row))}
             </span>
-            {row.actualPrice > row.offerPrice && (
-              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                {formatINR(row.actualPrice)}
-              </span>
-            )}
+            {getPublicMrp(row) > getPublicVisiblePrice(row) &&
+              getPublicVisiblePrice(row) > 0 && (
+                <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                  {formatINR(getPublicMrp(row))}
+                </span>
+              )}
           </div>
         ),
     },
@@ -709,13 +711,14 @@ export function FixedCatalogPage() {
                         ) : (
                           <>
                             <span className="sv-body font-bold text-accent tabular-nums">
-                              {formatINR(row.offerPrice)}
+                              {formatINR(getPublicVisiblePrice(row))}
                             </span>
-                            {row.actualPrice > row.offerPrice && (
-                              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                                {formatINR(row.actualPrice)}
-                              </span>
-                            )}
+                            {getPublicMrp(row) > getPublicVisiblePrice(row) &&
+                              getPublicVisiblePrice(row) > 0 && (
+                                <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                                  {formatINR(getPublicMrp(row))}
+                                </span>
+                              )}
                           </>
                         )}
                       </div>

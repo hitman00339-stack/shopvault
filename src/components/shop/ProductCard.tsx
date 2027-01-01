@@ -7,6 +7,11 @@ import { DualImageCrossfade, TiltCard } from '../motion';
 import { SourceBadge } from './SourceBadge';
 import { formatINR } from '../../lib/api';
 import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
 import type { Product } from '../../data/products';
 
 function formatRemainingDuration(remainingMs: number): string {
@@ -99,13 +104,14 @@ export function ProductCard({
     : isLowStock
       ? `ONLY ${product.available} LEFT!`
       : `${product.available} SLOTS LEFT`;
-  const offerPrice = Math.max(0, Number(product.offerPrice ?? 0) || 0);
-  const actualPrice = Math.max(0, Number(product.actualPrice ?? 0) || 0);
-  const hasMrpDiscount = actualPrice > offerPrice && actualPrice > 0;
-  const discountPct =
-    hasMrpDiscount && offerPrice > 0
-      ? Math.round(((actualPrice - offerPrice) / actualPrice) * 100)
-      : 0;
+  const isCommission =
+    String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
+    'COMMISSION';
+  const visiblePrice = getPublicVisiblePrice(product);
+  const actualPrice = getPublicMrp(product);
+  const hasMrpDiscount =
+    actualPrice > visiblePrice && actualPrice > 0 && visiblePrice > 0;
+  const discountPct = getPublicDiscountPercent(product);
   const dealBadge =
     product.dealCategory === 'EXCHANGE'
       ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
@@ -118,7 +124,10 @@ export function ProductCard({
       : product.dealType === 'rating'
         ? 'Rating'
         : 'Review';
-  const dealFee = Number(product.dealFee ?? 0) > 0 ? Number(product.dealFee) : 0;
+  const dealFee =
+    !isCommission && Number(product.dealFee ?? 0) > 0
+      ? Number(product.dealFee)
+      : 0;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -259,7 +268,7 @@ export function ProductCard({
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 min-w-0">
             <span className="sv-price-main text-accent tabular-nums">
-              {formatINR(offerPrice)}
+              {formatINR(visiblePrice)}
             </span>
             {hasMrpDiscount && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">

@@ -8,6 +8,11 @@ import {
   sanitizeExternalUrl,
 } from './constants';
 import { drawPdfDiagonalWatermark, formatPdfCurrency } from './pdfWatermark';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from './publicPrice';
 
 // Branded PDF palette (ShapVault restrained emerald + slate navy)
 const PDF_ACCENT: [number, number, number] = [26, 127, 75];
@@ -998,21 +1003,24 @@ export async function buildFixedCatalogPdfDocument(
 
       // Price row (Rs. X + MRP strikethrough or Price on Request)
       const priceY = cardY + cardH - 48;
-      if (product.pricingMode === 'REQUEST' || product.offerPrice === null) {
+      const visiblePrice = getPublicVisiblePrice(product);
+      const mrpPrice = getPublicMrp(product);
+      const pct = getPublicDiscountPercent(product);
+      if (product.pricingMode === 'REQUEST' || (product.offerPrice === null && visiblePrice <= 0)) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
         doc.setTextColor(...PDF_INFO);
         doc.text('Price on Request', imgX, priceY);
       } else {
-        const sellText = formatPdfCurrency(product.offerPrice);
+        const sellText = formatPdfCurrency(visiblePrice);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(13);
         doc.setTextColor(...PDF_ACCENT);
         doc.text(sellText, imgX, priceY);
 
-        if (product.actualPrice && product.actualPrice > product.offerPrice) {
+        if (mrpPrice > visiblePrice && visiblePrice > 0) {
           const sellW = doc.getTextWidth(sellText);
-          const mrpText = `MRP ${formatPdfCurrency(product.actualPrice)}`;
+          const mrpText = `MRP ${formatPdfCurrency(mrpPrice)}`;
           const mrpX = imgX + sellW + 8;
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(8.5);
@@ -1023,10 +1031,6 @@ export async function buildFixedCatalogPdfDocument(
           doc.setLineWidth(0.5);
           doc.line(mrpX, priceY - 3, mrpX + mrpW, priceY - 3);
 
-          const pct = Math.round(
-            ((product.actualPrice - product.offerPrice) / product.actualPrice) *
-              100,
-          );
           if (pct > 0) {
             doc.setFont('helvetica', 'bold');
             doc.setFontSize(7.5);

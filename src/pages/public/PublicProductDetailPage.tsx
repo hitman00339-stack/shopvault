@@ -26,6 +26,11 @@ import {
 import { fetchProductById, formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
 import { buildProductShareUrl } from '../../lib/constants';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
 import { useTheme } from '../../lib/theme';
 
 const BuyNowSheet = lazy(() =>
@@ -98,18 +103,21 @@ export function PublicProductDetailPage() {
 
   const isFixedCatalog = product?.catalogType === 'FIXED';
   const isRequestOnly = product?.pricingMode === 'REQUEST';
-  const isCommission =
-    product && (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
-  const offerPrice = Math.max(0, Number(product?.offerPrice ?? 0) || 0);
-  const actualPrice = Math.max(0, Number(product?.actualPrice ?? 0) || 0);
+  const isCommission = Boolean(
+    product &&
+      String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
+        'COMMISSION',
+  );
+  const offerPrice = isRequestOnly ? 0 : getPublicVisiblePrice(product);
+  const actualPrice = isRequestOnly ? 0 : getPublicMrp(product);
   const hasMrpDiscount =
-    !isRequestOnly && actualPrice > offerPrice && actualPrice > 0;
-  const discountPct =
-    hasMrpDiscount && offerPrice > 0
-      ? Math.round(((actualPrice - offerPrice) / actualPrice) * 100)
-      : 0;
+    !isRequestOnly &&
+    actualPrice > offerPrice &&
+    actualPrice > 0 &&
+    offerPrice > 0;
+  const discountPct = isRequestOnly ? 0 : getPublicDiscountPercent(product);
   const dealFee =
-    product && !isRequestOnly && Number(product.dealFee ?? 0) > 0
+    product && !isRequestOnly && !isCommission && Number(product.dealFee ?? 0) > 0
       ? Number(product.dealFee)
       : 0;
   const availableUnits = Math.max(0, Number(product?.available ?? 0) || 0);

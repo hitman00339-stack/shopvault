@@ -21,6 +21,11 @@ import { ProductCard } from '../../components/shop/ProductCard';
 import { BuyNowSheet } from '../../components/shop/BuyNowSheet';
 import { SourceBadge } from '../../components/shop/SourceBadge';
 import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
+import {
   AuroraMeshBackground,
   MagneticCursor,
 } from '../../components/motion';
@@ -434,25 +439,33 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             )}
           </div>
           <span className="sv-micro text-ink-secondary">
-            {product.available} slots ·{' '}
-            {formatINR(
-              (product.dealModel ?? product.adminEarningType) === 'COMMISSION'
-                ? Math.max(0, product.dealFee || 0)
-                : Math.max(0, product.actualPrice - product.offerPrice),
-            )}
+            {product.available} slots · {formatINR(getPublicVisiblePrice(product))}
           </span>
         </div>
       ),
     },
     {
       key: 'price',
-      header: 'ORIGINAL PRICE',
+      header: 'OFFER / MRP',
       align: 'right',
-      render: ({ product }) => (
-        <span className="sv-body font-medium text-ink tabular-nums">
-          {formatINR(product.actualPrice)}
-        </span>
-      ),
+      render: ({ product }) => {
+        const visiblePrice = getPublicVisiblePrice(product);
+        const mrpPrice = getPublicMrp(product);
+        const discountPct = getPublicDiscountPercent(product);
+        return (
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="sv-body font-semibold text-accent tabular-nums">
+              {formatINR(visiblePrice)}
+            </span>
+            {mrpPrice > visiblePrice && visiblePrice > 0 && (
+              <span className="sv-micro text-ink-tertiary tabular-nums">
+                <span className="line-through">{formatINR(mrpPrice)}</span>
+                {discountPct > 0 ? ` · ${discountPct}% OFF` : ''}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'slots',
@@ -903,11 +916,24 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                             <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
                               <div className="flex flex-col">
                                 <span className="sv-micro text-ink-tertiary">
-                                  ORIGINAL MRP
+                                  OFFER PRICE
                                 </span>
-                                <span className="sv-h2 font-semibold text-ink tabular-nums">
-                                  {formatINR(product.actualPrice)}
-                                </span>
+                                <div className="flex flex-wrap items-baseline gap-1.5">
+                                  <span className="sv-h2 font-semibold text-accent tabular-nums">
+                                    {formatINR(getPublicVisiblePrice(product))}
+                                  </span>
+                                  {getPublicMrp(product) > getPublicVisiblePrice(product) &&
+                                    getPublicVisiblePrice(product) > 0 && (
+                                      <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                                        {formatINR(getPublicMrp(product))}
+                                      </span>
+                                    )}
+                                  {getPublicDiscountPercent(product) > 0 && (
+                                    <span className="sv-discount-pill tabular-nums">
+                                      {getPublicDiscountPercent(product)}% OFF
+                                    </span>
+                                  )}
+                                </div>
                               </div>
 
                               {isOrdered ? (

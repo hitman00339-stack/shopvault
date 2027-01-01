@@ -9,6 +9,11 @@ import type { Product } from '../../data/products';
 import { formatINR } from '../../lib/api';
 import { getAuthToken } from '../../lib/apiClient';
 import { buildDealProductOrderUrl } from '../../lib/dealProductUrl';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
 
 export interface PublicProductCardProps {
   product: Product;
@@ -56,14 +61,12 @@ export function PublicProductCard({
       ? `ONLY ${product.available} LEFT`
       : `${product.available} SLOTS LEFT`;
   const isCommission =
-    (product.dealModel ?? product.adminEarningType) === 'COMMISSION';
-  const netCost = isCommission
-    ? Math.max(0, product.dealFee || 0)
-    : Math.max(0, product.actualPrice - product.offerPrice);
-  const discountPct =
-    product.actualPrice > 0 && product.actualPrice > netCost
-      ? Math.round(((product.actualPrice - netCost) / product.actualPrice) * 100)
-      : 0;
+    String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
+    'COMMISSION';
+  const visiblePrice = getPublicVisiblePrice(product);
+  const mrpPrice = getPublicMrp(product);
+  const hasMrpDiscount = mrpPrice > visiblePrice && mrpPrice > 0 && visiblePrice > 0;
+  const discountPct = getPublicDiscountPercent(product);
   const dealBadge =
     product.dealCategory === 'EXCHANGE'
       ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
@@ -154,11 +157,11 @@ export function PublicProductCard({
             aria-hidden={!isLoggedIn || undefined}
           >
             <span className="sv-price-main text-accent tabular-nums">
-              {formatINR(netCost)}
+              {formatINR(visiblePrice)}
             </span>
-            {product.actualPrice > netCost && (
+            {hasMrpDiscount && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                {formatINR(product.actualPrice)}
+                {formatINR(mrpPrice)}
               </span>
             )}
             {discountPct > 0 && (

@@ -97,6 +97,9 @@ export interface Product {
   available: number;
   actualPrice: number;
   offerPrice: number;
+  visiblePrice?: number | null;
+  mrp?: number | null;
+  discountPercent?: number;
   pricingMode?: PricingMode;
   catalogType?: CatalogType;
   myRequest?: PriceRequest | null;

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { getPublicMrp, getPublicVisiblePrice } from '../../lib/publicPrice';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckSquare,
@@ -68,14 +69,10 @@ function statusChipTone(status: string): 'success' | 'warning' | 'danger' | 'inf
 
 function formatPriceLabel(item: BroadcastPreviewItem): string {
   if (item.pricingMode.toUpperCase() === 'REQUEST') return 'Price on Request';
-  const mrp = Number(item.actualPrice ?? 0);
-  const offer = Number(item.offerPrice ?? 0);
-  if ((item.dealModel ?? '').toUpperCase() === 'COMMISSION') {
-    if (offer > 0) return `₹${offer}`;
-    const fee = Number(item.dealFee ?? 0);
-    return fee > 0 ? `Deal Fee ₹${fee}` : 'Full Refund';
-  }
-  return offer > 0 ? `₹${offer}` : mrp > 0 ? `₹${mrp}` : 'Check link';
+  const price = getPublicVisiblePrice(item);
+  if (price > 0) return `₹${price}`;
+  const mrp = getPublicMrp(item);
+  return mrp > 0 ? `₹${mrp}` : 'Check link';
 }
 
 function resolveSafeImageUrl(raw: string | null | undefined): string | null {
@@ -312,12 +309,14 @@ async function generateBroadcastPostCardBlob(
   const priceText = formatPriceLabel(item);
   ctx.fillText(priceText, 88, priceY);
   const priceW = ctx.measureText(priceText).width;
+  const canvasPrice = getPublicVisiblePrice(item);
+  const canvasMrp = getPublicMrp(item);
   if (
-    item.actualPrice > Math.max(0, Number(item.offerPrice ?? 0)) &&
-    item.actualPrice > 0 &&
+    canvasMrp > canvasPrice &&
+    canvasPrice > 0 &&
     item.pricingMode.toUpperCase() !== 'REQUEST'
   ) {
-    const mrpText = `MRP ₹${item.actualPrice}`;
+    const mrpText = `MRP ₹${canvasMrp}`;
     ctx.fillStyle = inkSecondary;
     ctx.font = '500 30px Inter, system-ui, sans-serif';
     const mrpX = 88 + priceW + 24;
@@ -1065,11 +1064,13 @@ export function WhatsappBroadcastPage() {
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Chip tone="success">{formatPriceLabel(item)}</Chip>
-                            {item.actualPrice > 0 && item.pricingMode !== 'REQUEST' && (
-                              <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                                ₹{item.actualPrice}
-                              </span>
-                            )}
+                            {item.pricingMode !== 'REQUEST' &&
+                              getPublicMrp(item) > getPublicVisiblePrice(item) &&
+                              getPublicVisiblePrice(item) > 0 && (
+                                <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                                  ₹{getPublicMrp(item)}
+                                </span>
+                              )}
                           </div>
                         </div>
                       </Card>

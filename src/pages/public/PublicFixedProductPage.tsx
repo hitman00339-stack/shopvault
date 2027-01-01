@@ -33,6 +33,11 @@ import {
   fetchPublicFixedProduct,
   loadSession,
 } from '../../lib/api';
+import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../lib/publicPrice';
 import { getAuthToken } from '../../lib/apiClient';
 import { queryKeys } from '../../lib/queryClient';
 import { useTheme } from '../../lib/theme';
@@ -93,12 +98,10 @@ export function PublicFixedProductPage() {
   const isSoldOut =
     (product?.status ?? '').toLowerCase() === 'sold_out' ||
     (product?.available ?? 0) <= 0;
-  const sellingPrice = Math.max(0, Number(product?.offerPrice ?? 0) || 0);
-  const mrpPrice = Math.max(0, Number(product?.actualPrice ?? 0) || 0);
-  const hasMrpDiscount = mrpPrice > sellingPrice && sellingPrice > 0;
-  const savingsPct = hasMrpDiscount
-    ? Math.round(((mrpPrice - sellingPrice) / mrpPrice) * 100)
-    : 0;
+  const sellingPrice = isQuoteMode ? 0 : getPublicVisiblePrice(product);
+  const mrpPrice = isQuoteMode ? 0 : getPublicMrp(product);
+  const hasMrpDiscount = !isQuoteMode && mrpPrice > sellingPrice && sellingPrice > 0;
+  const savingsPct = isQuoteMode ? 0 : getPublicDiscountPercent(product);
 
   const handleCopyShareLink = async () => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';

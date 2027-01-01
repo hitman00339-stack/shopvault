@@ -10,6 +10,11 @@ import {
   resolveProductImageUrl,
 } from '../../utils/productImage';
 import {
+  getPublicDiscountPercent,
+  getPublicMrp,
+  getPublicVisiblePrice,
+} from '../../utils/publicPrice';
+import {
   extractJoinCodeFromMessage,
   generateWhatsappVerifyCode,
 } from '../../utils/referral/codes';
@@ -1081,16 +1086,17 @@ function formatProductPriceLine(product: PublicProductCandidate): string {
   const isRequest = (product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
   if (isRequest) return '*Price:* Price on Request';
   const parts: string[] = [];
-  const isCommission = (product.dealModel ?? '').toUpperCase() === 'COMMISSION';
-  const offer = Number(product.offerPrice ?? 0);
-  const mrp = Number(product.actualPrice ?? 0);
-  if (Number.isFinite(offer) && offer > 0) {
+  const offer = getPublicVisiblePrice(product);
+  const mrp = getPublicMrp(product);
+  const discountPct = getPublicDiscountPercent(product);
+  if (offer > 0) {
     parts.push(`*Offer:* ₹${formatProductMoney(offer)}`);
-  } else if (isCommission && Number.isFinite(offer) && offer === 0) {
-    parts.push('*Offer:* ₹0');
   }
-  if (Number.isFinite(mrp) && mrp > Math.max(0, offer) && mrp > 0) {
+  if (mrp > offer && mrp > 0) {
     parts.push(`*MRP:* ~₹${formatProductMoney(mrp)}~`);
+  }
+  if (discountPct > 0) {
+    parts.push(`${discountPct}% OFF`);
   }
   return parts.length > 0 ? parts.join('  • ') : '*Price:* Check link';
 }
@@ -1223,7 +1229,12 @@ export async function handleProductInquiry(params: {
     const p = products[0];
     const productPageLink = getShopVaultProductPageUrl(p, publicAppUrl);
     const isRequest = (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
-    const hasDealFee = !isRequest && Number.isFinite(p.dealFee) && Number(p.dealFee) > 0;
+    const isCommission = (p.dealModel ?? '').toUpperCase() === 'COMMISSION';
+    const hasDealFee =
+      !isRequest &&
+      !isCommission &&
+      Number.isFinite(p.dealFee) &&
+      Number(p.dealFee) > 0;
     const uniqueRef = getPublicProductUniqueRef(p);
     const shortDesc = cleanShortDescription(p.description, 140);
     const stockLine =
@@ -1276,7 +1287,12 @@ export async function handleProductInquiry(params: {
   const listLines = products.map((p, idx) => {
     const ref = getPublicProductUniqueRef(p);
     const isRequest = (p.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
-    const hasDealFee = !isRequest && Number.isFinite(p.dealFee) && Number(p.dealFee) > 0;
+    const isCommission = (p.dealModel ?? '').toUpperCase() === 'COMMISSION';
+    const hasDealFee =
+      !isRequest &&
+      !isCommission &&
+      Number.isFinite(p.dealFee) &&
+      Number(p.dealFee) > 0;
     const shortTitle =
       p.name.length > 70 ? `${p.name.slice(0, 69).trim()}…` : p.name;
     return [
