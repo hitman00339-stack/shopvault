@@ -25,6 +25,7 @@ import { logReferralAdminAudit, logReferralStatusHistory } from './auditService'
 import { transitionReferralRecord } from './stateMachine';
 import {
   generateWhatsappAiReply,
+  type WhatsappConversationTurn,
 } from './whatsappAi';
 import {
   buildWebsiteOrderOnlyReply,
@@ -63,6 +64,11 @@ const REFERRER_ELIGIBLE_STATES = [
   'REWARD_DELIVERED',
 ];
 const AI_REPLY_COOLDOWN_MS = 30 * 1000;
+const HELP_MENU_COOLDOWN_MS = 15 * 60 * 1000;
+const OUTBOUND_DEDUPE_WINDOW_MS = 15 * 1000;
+const SEEN_SENDER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const CONVERSATION_TTL_MS = 30 * 60 * 1000;
+const CONVERSATION_MAX_TURNS = 6;
 const PHONE_REPLY_WINDOW_MS = 60 * 1000;
 const PHONE_REPLY_MAX_PER_WINDOW = 6;
 const MAX_TRACKED_KEYS = 10_000;
@@ -197,7 +203,7 @@ function buildHelpMenuReply(
 }
 
 const GREETING_OR_HELP_REGEX =
-  /^(?:hi+|hello+|hey+|helo+|hlo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|start|help|menu|commands?|info|bot|\?+)[!.,?\s]*$/i;
+  /^(?:hi+|hello+|hey+|helo+|hlo+|namaste|namaskar|salam|salaam|good\s+(?:morning|afternoon|evening)|start|help|menu|commands?|info|bot|\?+|0)[!.,?\s]*$/i;
 
 function isGreetingOrHelpMessage(text: string): boolean {
   const cleaned = String(text ?? '')
@@ -205,6 +211,63 @@ function isGreetingOrHelpMessage(text: string): boolean {
     .trim();
   if (!cleaned || cleaned.length > 32) return false;
   return GREETING_OR_HELP_REGEX.test(cleaned);
+}
+
+const CASUAL_ACK_REGEX =
+  /^(?:h+m+|k|ok+|okay+|okie|ach+a|ac+ha|the+k(?:\s+hai)?|thi+k(?:\s+hai)?|ha+n?|ha+|ji|yes+|yep|yeah|yup|sahi(?:\s+hai)?|nice|cool|alright|got\s+it|samajh\s+gaya|samjha|done)[!.,\s]*$/i;
+
+const CASUAL_DECLINE_REGEX =
+  /^(?:nahi+n?|nai|na|no+|nope|not\s+now|nahi\s+chahiye|nai\s+chahiye|rehne\s+do|rehnedo|abhi\s+nahi|abhi\s+nai|chhod\s+do|chhodo|no\s+thanks?)[!.,\s]*$/i;
+
+const CASUAL_LATER_REGEX =
+  /^(?:lenge\s+phir|phir\s+lenge|baad\s+m(?:e|ein|e)?|later|kal|kal\s+dekhte\s+hain|dekhenge|dekhta\s+hu+n?|dekhti\s+hu+n?|soch\s*(?:kar|ke)?\s*bata(?:unga|ungi|enge)?|pata\s+nahi|pta\s+nahi|shayad|maybe|next\s+time|abhi\s+busy(?:\s+hu+n?)?)[!.,\s]*$/i;
+
+const CASUAL_THANKS_REGEX =
+  /^(?:thanks?(?:\s+(?:you|a\s+lot|so\s+much|bhai|bro|ji|sir|ma'?am))?|thx|tysm|ty|shukriya|dhanyava?a?d)[!.,\s]*$/i;
+
+const CASUAL_BYE_REGEX =
+  /^(?:bye+|good\s*bye|alvida|good\s*night|gn|tc|take\s+care)[!.,\s]*$/i;
+
+function matchCasualConversationReply(
+  text: string,
+): { kind: string; reply: string } | null {
+  const cleaned = String(text ?? '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > 48) return null;
+
+  if (CASUAL_DECLINE_REGEX.test(cleaned)) {
+    return {
+      kind: 'casual-decline',
+      reply: '👍 Okay. Kabhi bhi *BUY <product>* bhejkar deals dekh sakte hain.',
+    };
+  }
+  if (CASUAL_LATER_REGEX.test(cleaned)) {
+    return {
+      kind: 'casual-later',
+      reply: '👍 Zaroor! Jab mann kare tab *BUY <product>* bhejein, hum yahin hain.',
+    };
+  }
+  if (CASUAL_THANKS_REGEX.test(cleaned)) {
+    return {
+      kind: 'casual-thanks',
+      reply: '😊 Welcome! Kuch aur chahiye toh kabhi bhi *BUY <product>* ya *ORDERS* bhejein.',
+    };
+  }
+  if (CASUAL_BYE_REGEX.test(cleaned)) {
+    return {
+      kind: 'casual-bye',
+      reply: '👋 Take care! Zaroorat ho toh kabhi bhi message karein.',
+    };
+  }
+  if (CASUAL_ACK_REGEX.test(cleaned)) {
+    return {
+      kind: 'casual-ack',
+      reply: '👍 Theek hai. Kuch aur chahiye toh *BUY <product>* ya *ORDER <no>* bhejein.',
+    };
+  }
+  return null;
 }
 
 function buildAlreadyRegisteredWhatsappReply(dashboardUrl: string): string {
@@ -269,6 +332,104 @@ interface ReplyBucket {
 
 const processedMessageIds = new Map<string, number>();
 const invalidJoinCooldowns = new Map<string, number>();
+const lastHelpMenuAtByPhone = new Map<string, number>();
+const seenSendersByPhone = new Map<string, number>();
+const recentOutboundReplies = new Map<string, number>();
+const recentConversationByPhone = new Map<
+  string,
+  { expiresAt: number; turns: WhatsappConversationTurn[] }
+>();
+
+function normalizePhoneCacheKey(raw: string): string {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  const last10 = getLast10Digits(clean);
+  return last10.length === 10 ? last10 : clean;
+}
+
+function getRecentConversationTurns(phoneKey: string): WhatsappConversationTurn[] {
+  const entry = recentConversationByPhone.get(phoneKey);
+  if (!entry || entry.expiresAt <= Date.now()) {
+    recentConversationByPhone.delete(phoneKey);
+    return [];
+  }
+  return entry.turns;
+}
+
+function recordConversationTurn(
+  phoneKey: string,
+  role: 'user' | 'assistant',
+  text: string,
+): void {
+  const cleanText = String(text ?? '').trim().slice(0, 240);
+  if (!phoneKey || !cleanText) return;
+  const existing = getRecentConversationTurns(phoneKey);
+  const next = [...existing, { role, text: cleanText }].slice(-CONVERSATION_MAX_TURNS);
+  if (recentConversationByPhone.size >= MAX_TRACKED_KEYS && !recentConversationByPhone.has(phoneKey)) {
+    const oldestKey = recentConversationByPhone.keys().next().value;
+    if (oldestKey !== undefined) recentConversationByPhone.delete(oldestKey);
+  }
+  recentConversationByPhone.set(phoneKey, {
+    expiresAt: Date.now() + CONVERSATION_TTL_MS,
+    turns: next,
+  });
+}
+
+function canSendFullHelpMenuNow(phoneKey: string): boolean {
+  const lastAt = lastHelpMenuAtByPhone.get(phoneKey);
+  if (lastAt && Date.now() - lastAt < HELP_MENU_COOLDOWN_MS) {
+    return false;
+  }
+  return true;
+}
+
+function markHelpMenuSent(phoneKey: string): void {
+  recordBoundedMap(lastHelpMenuAtByPhone, phoneKey, Date.now());
+}
+
+function isFirstEverMessageFromSender(phoneKey: string): boolean {
+  const expires = seenSendersByPhone.get(phoneKey);
+  return !expires || expires <= Date.now();
+}
+
+function markSenderSeen(phoneKey: string): void {
+  recordBoundedMap(seenSendersByPhone, phoneKey, Date.now() + SEEN_SENDER_TTL_MS);
+}
+
+async function sendDeduplicatedWhatsappText(
+  replyTarget: string,
+  text: string,
+  phoneKey: string,
+): Promise<{ ok: boolean; suppressed?: boolean }> {
+  const normalized = String(text ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const dedupeHash = hmacSha256(`${phoneKey}:${normalized}`, 'wa-out-dedupe');
+  const existingExpiry = recentOutboundReplies.get(dedupeHash);
+  if (existingExpiry && existingExpiry > Date.now()) {
+    console.info('[whatsapp-anti-spam]', {
+      reason: 'duplicate-outbound-suppressed',
+      phoneLast4: getLast10Digits(phoneKey).slice(-4) || '????',
+    });
+    return { ok: true, suppressed: true };
+  }
+  const sendRes = await sendWhatsAppText(replyTarget, text);
+  if (sendRes.ok) {
+    recordBoundedMap(
+      recentOutboundReplies,
+      dedupeHash,
+      Date.now() + OUTBOUND_DEDUPE_WINDOW_MS,
+    );
+    recordConversationTurn(phoneKey, 'assistant', text);
+  }
+  return { ok: sendRes.ok };
+}
+
+export function __resetWhatsappAntiSpamStateForTests(): void {
+  processedMessageIds.clear();
+  invalidJoinCooldowns.clear();
+  lastHelpMenuAtByPhone.clear();
+  seenSendersByPhone.clear();
+  recentOutboundReplies.clear();
+  recentConversationByPhone.clear();
+}
 const notifiedReferrerPairs = new Map<string, number>();
 const phoneReplyBuckets = new Map<string, ReplyBucket>();
 
@@ -1131,13 +1292,28 @@ export async function processIncomingWhatsappMessage(params: {
   const replyTarget = (params.replyTo?.trim() || fromPhone);
   const textBody = params.textBody.trim();
 
-  if (!messageId || !fromPhone || !textBody) {
+  if (!fromPhone || !textBody) {
     return { matched: false, kind: 'ignored', reason: 'empty', repliesSent: 0 };
   }
 
-  if (isDuplicateMessageId(messageId)) {
+  const senderKey = normalizePhoneCacheKey(replyTarget || fromPhone);
+  const dedupeKey =
+    messageId ||
+    `fallback:${hmacSha256(`${senderKey}:${textBody.toLowerCase().replace(/\s+/g, ' ')}:${Math.floor(Date.now() / 60_000)}`, 'wa-msg-id').slice(0, 32)}`;
+
+  if (isDuplicateMessageId(dedupeKey)) {
+    console.info('[whatsapp-idempotency]', {
+      reason: 'duplicate-message-skipped',
+      phoneLast4: getLast10Digits(senderKey).slice(-4) || '????',
+    });
     return { matched: false, kind: 'ignored', reason: 'duplicate-message', repliesSent: 0 };
   }
+  // Mark synchronously BEFORE any async await so concurrent retries cannot double-reply.
+  markMessageProcessed(dedupeKey);
+
+  const isFirstMessage = isFirstEverMessageFromSender(senderKey);
+  markSenderSeen(senderKey);
+  recordConversationTurn(senderKey, 'user', textBody);
 
   const publicAppUrl = getPublicAppUrl();
   const dashboardUrl = `${publicAppUrl}/referral/dashboard`;
@@ -1490,7 +1666,8 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Priority 2: Order confirmation reply (OK / ACCEPTED / CANCEL) when sender has a PENDING order
+  // Priority 2: Order confirmation reply (OK / ACCEPTED / NO / NAHI / CANCEL)
+  // ONLY triggers decline/confirm when an actual PENDING confirmation exists in DB.
   const confirmDecision = parseOrderConfirmationDecision(textBody);
   if (confirmDecision) {
     const effectivePhone = await resolveEffectiveSenderPhone();
@@ -1498,9 +1675,9 @@ export async function processIncomingWhatsappMessage(params: {
       senderPhone: effectivePhone,
       replyTo: replyTarget,
       decision: confirmDecision,
+      rawText: textBody,
     });
     if (confirmRes.handled) {
-      markMessageProcessed(messageId);
       return {
         matched: true,
         kind: 'confirmation',
@@ -1658,9 +1835,8 @@ export async function processIncomingWhatsappMessage(params: {
     };
   }
 
-  // Priority 5.5: Fast deterministic greeting / help menu (zero AI latency)
+  // Priority 5.5: Explicit greeting / help menu (rate-limited: max once per 15 min per phone)
   if (isGreetingOrHelpMessage(textBody)) {
-    markMessageProcessed(messageId);
     if (!consumePhoneReplyQuota(replyTarget)) {
       return {
         matched: false,
@@ -1670,30 +1846,74 @@ export async function processIncomingWhatsappMessage(params: {
         rateLimited: true,
       };
     }
-    const helpRes = await sendWhatsAppText(
+    if (canSendFullHelpMenuNow(senderKey)) {
+      const helpRes = await sendDeduplicatedWhatsappText(
+        replyTarget,
+        buildHelpMenuReply(dashboardUrl, publicAppUrl),
+        senderKey,
+      );
+      if (helpRes.ok) {
+        markHelpMenuSent(senderKey);
+      }
+      return {
+        matched: true,
+        kind: 'help',
+        reason: helpRes.suppressed ? 'help-menu-suppressed' : 'help-menu-sent',
+        repliesSent: helpRes.ok && !helpRes.suppressed ? 1 : 0,
+      };
+    }
+    const shortHint = await sendDeduplicatedWhatsappText(
       replyTarget,
-      buildHelpMenuReply(dashboardUrl, publicAppUrl),
+      '👋 Main yahin hoon! Seedha *BUY <product>*, *ORDER <no>*, ya *ORDERS* bhejein.',
+      senderKey,
     );
     return {
       matched: true,
       kind: 'help',
-      reason: 'help-menu-sent',
-      repliesSent: helpRes.ok ? 1 : 0,
+      reason: 'help-menu-rate-limited',
+      repliesSent: shortHint.ok && !shortHint.suppressed ? 1 : 0,
     };
   }
 
-  // Priority 6: AI conversation reply (escalates safely to support if AI flags needsEscalation)
-  markMessageProcessed(messageId);
+  // Priority 5.6: Lightweight Hindi/Hinglish casual replies (never spam full help menu or false declines)
+  const casualMatch = matchCasualConversationReply(textBody);
+  if (casualMatch) {
+    if (!consumePhoneReplyQuota(replyTarget)) {
+      return {
+        matched: false,
+        kind: 'ignored',
+        reason: 'rate-limited',
+        repliesSent: 0,
+        rateLimited: true,
+      };
+    }
+    const casualRes = await sendDeduplicatedWhatsappText(
+      replyTarget,
+      casualMatch.reply,
+      senderKey,
+    );
+    return {
+      matched: true,
+      kind: 'ai',
+      reason: casualRes.suppressed ? `${casualMatch.kind}-suppressed` : casualMatch.kind,
+      repliesSent: casualRes.ok && !casualRes.suppressed ? 1 : 0,
+    };
+  }
+
+  // Priority 6: AI conversation reply (with recent context, anti-spam help-menu suppression)
   if (!shouldSendCooldownReply(replyTarget, 'ai', AI_REPLY_COOLDOWN_MS)) {
     return { matched: false, kind: 'ignored', reason: 'ai-cooldown', repliesSent: 0 };
   }
   if (!consumePhoneReplyQuota(replyTarget)) {
     return { matched: false, kind: 'ignored', reason: 'rate-limited', repliesSent: 0, rateLimited: true };
   }
+  const allowHelpFallback = isFirstMessage && canSendFullHelpMenuNow(senderKey);
   const aiRes = await generateWhatsappAiReply({
     userText: textBody,
     dashboardUrl,
     browseUrl: publicAppUrl,
+    recentTurns: getRecentConversationTurns(senderKey).slice(0, -1),
+    suppressFullHelpFallback: !allowHelpFallback,
   });
   if (aiRes.needsEscalation) {
     const escRes = await handleCriticalSupportEscalation({
@@ -1710,12 +1930,23 @@ export async function processIncomingWhatsappMessage(params: {
       repliesSent: escRes.repliesSent,
     };
   }
-  const sendRes = await sendWhatsAppText(replyTarget, aiRes.reply);
+  const sendRes = await sendDeduplicatedWhatsappText(
+    replyTarget,
+    aiRes.reply,
+    senderKey,
+  );
+  if (sendRes.ok && !aiRes.ok && allowHelpFallback) {
+    markHelpMenuSent(senderKey);
+  }
   return {
     matched: aiRes.ok,
     kind: 'ai',
-    reason: aiRes.ok ? `ai-${aiRes.provider}` : `ai-fallback-${aiRes.reason ?? 'unknown'}`,
-    repliesSent: sendRes.ok ? 1 : 0,
+    reason: sendRes.suppressed
+      ? 'ai-duplicate-suppressed'
+      : aiRes.ok
+        ? `ai-${aiRes.provider}`
+        : `ai-fallback-${aiRes.reason ?? 'unknown'}`,
+    repliesSent: sendRes.ok && !sendRes.suppressed ? 1 : 0,
   };
 }
 

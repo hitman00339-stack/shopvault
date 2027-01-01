@@ -201,6 +201,13 @@ router.post('/whatsapp/webhook', async (req: Request, res: Response): Promise<vo
               });
               const outcomeLabel =
                 outcome.reason ?? (outcome.matched ? 'matched' : 'unmatched');
+              if (outcome.reason === 'duplicate-message') {
+                console.info('[whatsapp-webhook] duplicate-skipped', {
+                  phoneLast4,
+                  durationMs: Date.now() - startedAt,
+                });
+                continue;
+              }
               console.info('[whatsapp-webhook]', {
                 kind: outcome.kind,
                 outcome: outcomeLabel,

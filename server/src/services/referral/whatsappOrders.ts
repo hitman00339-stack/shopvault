@@ -1594,16 +1594,25 @@ export async function createAndSendOrderConfirmation(params: {
 export function parseOrderConfirmationDecision(text: string): 'CONFIRM' | 'DECLINE' | null {
   const clean = String(text ?? '')
     .trim()
-    .replace(/[.!👍✅]+$/g, '')
+    .replace(/[.!👍✅🙏]+$/g, '')
     .trim()
     .toUpperCase();
   if (['OK', 'OKAY', 'ACCEPTED', 'ACCEPT', 'CONFIRM', 'CONFIRMED', 'YES'].includes(clean)) {
     return 'CONFIRM';
   }
-  if (['CANCEL', 'DECLINE', 'REJECT', 'NO'].includes(clean)) {
+  if (['CANCEL', 'DECLINE', 'REJECT', 'NO', 'NAHI', 'NAHIN', 'NAI'].includes(clean)) {
     return 'DECLINE';
   }
   return null;
+}
+
+export function isExplicitConfirmKeyword(text: string): boolean {
+  const clean = String(text ?? '')
+    .trim()
+    .replace(/[.!👍✅🙏]+$/g, '')
+    .trim()
+    .toUpperCase();
+  return ['ACCEPTED', 'ACCEPT', 'CONFIRM', 'CONFIRMED'].includes(clean);
 }
 
 async function sendOrderInvoiceAsync(
@@ -1937,6 +1946,7 @@ export async function handleOrderConfirmationReply(params: {
   senderPhone: string;
   replyTo: string;
   decision: 'CONFIRM' | 'DECLINE';
+  rawText?: string;
 }): Promise<{ handled: boolean; status?: string; repliesSent: number }> {
   const last10 = getLast10Digits(params.senderPhone);
   if (last10.length !== 10) return { handled: false, repliesSent: 0 };
@@ -2065,7 +2075,17 @@ export async function handleOrderConfirmationReply(params: {
     return { handled: true, status: 'DECLINED', repliesSent: r.ok ? 1 : 0 };
   }
 
-  // Handle replies for recently auto-confirmed orders (within 7 days)
+  // No PENDING confirmation exists:
+  // - NEVER treat NO/NAHI/CANCEL/DECLINE as an order decline on an already-CONFIRMED order.
+  // - Only return the polite already-confirmed note for explicit ACCEPT/CONFIRM verbs.
+  // - Casual OK/YES/NO/NAHI fall through to the concise Hinglish conversational handler.
+  if (params.decision === 'DECLINE') {
+    return { handled: false, repliesSent: 0 };
+  }
+  if (!isExplicitConfirmKeyword(params.rawText ?? '')) {
+    return { handled: false, repliesSent: 0 };
+  }
+
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   const recentConfirmed = await prisma.whatsappOrderConfirmation.findFirst({
     where: {
@@ -2078,42 +2098,19 @@ export async function handleOrderConfirmationReply(params: {
 
   if (!recentConfirmed) return { handled: false, repliesSent: 0 };
 
-  if (params.decision === 'CONFIRM') {
-    const meta = await resolveOrderMeta(recentConfirmed);
-    const trackUrl = resolveOrdersTrackUrl(meta.orderedByRole);
-    const alreadyMsg = [
-      `Your order is already confirmed ✅ Invoice sent above.`,
-      '',
-      `• *Order No:* #${recentConfirmed.orderNumber}`,
-      `Reply *INVOICE ${recentConfirmed.orderNumber}* if you need it sent again.`,
-      '',
-      '📊 *Track:*',
-      trackUrl,
-    ].join('\n');
-    const r = await sendWhatsAppText(params.replyTo, alreadyMsg);
-    return { handled: true, status: 'ALREADY_CONFIRMED', repliesSent: r.ok ? 1 : 0 };
-  }
-
-  await prisma.whatsappOrderConfirmation.update({
-    where: { id: recentConfirmed.id },
-    data: { status: 'DECLINED' },
-  });
-  await notifyAdminsForWhatsappAlert({
-    title: `Order Confirmation Declined (#${recentConfirmed.orderNumber})`,
-    message: `Buyer ${maskPhoneForPrivacy(recentConfirmed.buyerPhone)} replied cancel/decline on WhatsApp for Order #${recentConfirmed.orderNumber}.`,
-    type: 'WHATSAPP_SUPPORT_ESCALATION',
-  });
-  const declineMsg = [
-    'ℹ️ *Cancellation / Change Request Noted*',
+  const meta = await resolveOrderMeta(recentConfirmed);
+  const trackUrl = resolveOrdersTrackUrl(meta.orderedByRole);
+  const alreadyMsg = [
+    `Your order is already confirmed ✅ Invoice sent above.`,
     '',
-    `We noted your response for Order *#${recentConfirmed.orderNumber}*.`,
-    'An agent will respond to you soon to help with any changes or cancellation.',
+    `• *Order No:* #${recentConfirmed.orderNumber}`,
+    `Reply *INVOICE ${recentConfirmed.orderNumber}* if you need it sent again.`,
     '',
-    '💬 *Support:*',
-    `${getPublicAppUrl()}/user/support`,
+    '📊 *Track:*',
+    trackUrl,
   ].join('\n');
-  const r = await sendWhatsAppText(params.replyTo, declineMsg);
-  return { handled: true, status: 'DECLINED', repliesSent: r.ok ? 1 : 0 };
+  const r = await sendWhatsAppText(params.replyTo, alreadyMsg);
+  return { handled: true, status: 'ALREADY_CONFIRMED', repliesSent: r.ok ? 1 : 0 };
 }
 
 /**

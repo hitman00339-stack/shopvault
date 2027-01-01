@@ -2,6 +2,11 @@ import { normalizeWhatsappMarkdown } from './whatsappSender';
 
 export type WhatsappAiProvider = 'openai' | 'gemini' | 'fallback';
 
+export interface WhatsappConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export interface WhatsappAiReplyResult {
   ok: boolean;
   reply: string;
@@ -138,16 +143,24 @@ function sanitizeAiReply(
   return text || null;
 }
 
+export function buildShortAiFallbackReply(): string {
+  return 'Samajh gaya! Deals ke liye *BUY <product>* ya order status ke liye *ORDER <no>* bhejein. Menu ke liye *HELP* likhein.';
+}
+
 async function callOpenAiCompatible(params: {
   apiKey: string;
   baseUrl: string;
   model: string;
   systemPrompt: string;
   userText: string;
+  recentTurns?: WhatsappConversationTurn[];
 }): Promise<{ ok: boolean; text?: string; status?: number; reason?: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   try {
+    const historyMessages = (params.recentTurns ?? [])
+      .slice(-4)
+      .map((t) => ({ role: t.role, content: t.text.slice(0, 240) }));
     const res = await fetch(`${params.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: controller.signal,
@@ -161,6 +174,7 @@ async function callOpenAiCompatible(params: {
         max_tokens: 260,
         messages: [
           { role: 'system', content: params.systemPrompt },
+          ...historyMessages,
           { role: 'user', content: params.userText },
         ],
       }),
@@ -197,10 +211,15 @@ async function callGeminiRest(params: {
   model: string;
   systemPrompt: string;
   userText: string;
+  recentTurns?: WhatsappConversationTurn[];
 }): Promise<{ ok: boolean; text?: string; status?: number; reason?: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   try {
+    const historyContents = (params.recentTurns ?? []).slice(-4).map((t) => ({
+      role: t.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: t.text.slice(0, 240) }],
+    }));
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
@@ -211,6 +230,7 @@ async function callGeminiRest(params: {
           parts: [{ text: params.systemPrompt }],
         },
         contents: [
+          ...historyContents,
           {
             role: 'user',
             parts: [{ text: params.userText }],
@@ -260,11 +280,15 @@ export async function generateWhatsappAiReply(params: {
   userText: string;
   dashboardUrl: string;
   browseUrl: string;
+  recentTurns?: WhatsappConversationTurn[];
+  suppressFullHelpFallback?: boolean;
 }): Promise<WhatsappAiReplyResult> {
-  const fallback = buildDeterministicWhatsappFallbackReply(
-    params.dashboardUrl,
-    params.browseUrl,
-  );
+  const fallback = params.suppressFullHelpFallback
+    ? buildShortAiFallbackReply()
+    : buildDeterministicWhatsappFallbackReply(
+        params.dashboardUrl,
+        params.browseUrl,
+      );
   if (!isWhatsappAiEnabled()) {
     return { ok: false, reply: fallback, provider: 'fallback', reason: 'disabled' };
   }
@@ -281,6 +305,7 @@ export async function generateWhatsappAiReply(params: {
       ...openAiCfg,
       systemPrompt,
       userText,
+      recentTurns: params.recentTurns,
     });
     if (res.ok && res.text) {
       const needsEscalation = /^\[ESCALATE\]/i.test(res.text.trim());
@@ -309,6 +334,7 @@ export async function generateWhatsappAiReply(params: {
       ...geminiCfg,
       systemPrompt,
       userText,
+      recentTurns: params.recentTurns,
     });
     if (res.ok && res.text) {
       const needsEscalation = /^\[ESCALATE\]/i.test(res.text.trim());
