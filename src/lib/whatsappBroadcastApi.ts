@@ -13,7 +13,7 @@ export interface BroadcastPreviewItem {
   catalogType?: string;
   offerPrice: number;
   actualPrice: number;
-  visiblePrice?: number;
+  visiblePrice?: number | null;
   mrp?: number;
   discountPercent?: number;
   dealFee: number | null;

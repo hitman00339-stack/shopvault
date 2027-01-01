@@ -108,7 +108,7 @@ export function PublicProductDetailPage() {
       String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
         'COMMISSION',
   );
-  const offerPrice = isRequestOnly ? 0 : getPublicVisiblePrice(product);
+  const offerPrice = isRequestOnly ? 0 : (getPublicVisiblePrice(product) ?? 0);
   const actualPrice = isRequestOnly ? 0 : getPublicMrp(product);
   const hasMrpDiscount =
     !isRequestOnly &&

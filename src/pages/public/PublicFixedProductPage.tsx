@@ -98,7 +98,7 @@ export function PublicFixedProductPage() {
   const isSoldOut =
     (product?.status ?? '').toLowerCase() === 'sold_out' ||
     (product?.available ?? 0) <= 0;
-  const sellingPrice = isQuoteMode ? 0 : getPublicVisiblePrice(product);
+  const sellingPrice = isQuoteMode ? 0 : (getPublicVisiblePrice(product) ?? 0);
   const mrpPrice = isQuoteMode ? 0 : getPublicMrp(product);
   const hasMrpDiscount = !isQuoteMode && mrpPrice > sellingPrice && sellingPrice > 0;
   const savingsPct = isQuoteMode ? 0 : getPublicDiscountPercent(product);

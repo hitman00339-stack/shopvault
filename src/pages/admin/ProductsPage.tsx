@@ -410,6 +410,9 @@ export function ProductsPage() {
           return <Chip tone="neutral">Quote Per Request</Chip>;
         }
         const visiblePrice = getPublicVisiblePrice(row);
+        if (visiblePrice === null) {
+          return <Chip tone="neutral">Quote Per Request</Chip>;
+        }
         const discountPct = getPublicDiscountPercent(row);
         return (
           <div className="flex flex-col items-end">
@@ -739,24 +742,28 @@ export function ProductsPage() {
                   <div className="flex flex-wrap items-baseline gap-2">
                     {row.pricingMode === 'REQUEST' ? (
                       <Chip tone="info">Price on Request</Chip>
-                    ) : (
-                      <>
-                        <span className="sv-h2 text-accent font-semibold tabular-nums">
-                          {formatINR(getPublicVisiblePrice(row))}
-                        </span>
-                        {getPublicMrp(row) > getPublicVisiblePrice(row) &&
-                          getPublicVisiblePrice(row) > 0 && (
+                    ) : (() => {
+                      const vp = getPublicVisiblePrice(row) ?? 0;
+                      const mrp = getPublicMrp(row);
+                      const pct = getPublicDiscountPercent(row);
+                      return (
+                        <>
+                          <span className="sv-h2 text-accent font-semibold tabular-nums">
+                            {formatINR(vp)}
+                          </span>
+                          {mrp > vp && vp > 0 && (
                             <span className="sv-label text-ink-tertiary line-through tabular-nums">
-                              {formatINR(getPublicMrp(row))}
+                              {formatINR(mrp)}
                             </span>
                           )}
-                        {getPublicDiscountPercent(row) > 0 && (
-                          <span className="sv-discount-pill tabular-nums">
-                            {getPublicDiscountPercent(row)}% OFF
-                          </span>
-                        )}
-                      </>
-                    )}
+                          {pct > 0 && (
+                            <span className="sv-discount-pill tabular-nums">
+                              {pct}% OFF
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">

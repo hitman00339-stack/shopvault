@@ -111,28 +111,35 @@ function deriveNormalOrderStatus(o: {
   adminVerificationStatus: string;
   reviewApprovalStatus: string;
   reviewSubmittedAt: Date | null;
+  finalReviewScreenshotUrl: string | null;
   payoutStatus: string;
   deadline: Date;
 }): { label: string; group: 'COMPLETED' | 'PENDING' | 'REJECTED' } {
   const adminSt = (o.adminVerificationStatus ?? '').toUpperCase();
   const revSt = (o.reviewApprovalStatus ?? '').toUpperCase();
   const baseSt = (o.status ?? '').toLowerCase();
-  const paySt = (o.payoutStatus ?? '').toUpperCase();
+  const hasReviewScreenshot = Boolean(o.finalReviewScreenshotUrl?.trim());
 
+  // Strictly COMPLETED only when admin verified + review screenshot present + review approved.
+  if (
+    adminSt === 'VERIFIED' &&
+    hasReviewScreenshot &&
+    revSt === 'APPROVED'
+  ) {
+    return { label: 'Completed / Approved', group: 'COMPLETED' };
+  }
   if (adminSt === 'REJECTED' || baseSt === 'rejected') {
     return { label: 'Rejected', group: 'REJECTED' };
   }
-  if (revSt === 'APPROVED' || paySt === 'PAID_TO_USER') {
-    return { label: 'Completed / Approved', group: 'COMPLETED' };
-  }
+  // Rejected review stays PENDING so it is never counted as Completed.
   if (revSt === 'REJECTED') {
     return { label: 'Review Rejected', group: 'PENDING' };
   }
-  if (o.reviewSubmittedAt) {
-    return { label: 'Review Submitted', group: 'PENDING' };
+  if (o.reviewSubmittedAt || hasReviewScreenshot) {
+    return { label: 'Review Submitted Awaiting Approval', group: 'PENDING' };
   }
   if (adminSt === 'VERIFIED') {
-    const passed = o.deadline && o.deadline.getTime() <= Date.now();
+    const passed = Boolean(o.deadline && o.deadline.getTime() <= Date.now());
     return {
       label: passed ? 'Pending Review/Rating' : 'Verified - 10 Day Wait',
       group: 'PENDING',

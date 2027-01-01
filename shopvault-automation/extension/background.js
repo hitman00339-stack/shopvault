@@ -14,7 +14,7 @@ const DEFAULT_CONFIG = {
 
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
-const PARSER_VERSION = '1.5.2';
+const PARSER_VERSION = '1.5.3';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
 const FETCH_TIMEOUT_MS = 25000;
 const PUSH_TIMEOUT_MS = 30000;
@@ -224,12 +224,55 @@ function parseExpectedDeliveryDate(etaRaw, now = new Date()) {
   return formatIsoDate(candidate);
 }
 
-function extractOrderDate(html) {
+const WEEKDAY_INDEX = {
+  sunday: 0,
+  sun: 0,
+  monday: 1,
+  mon: 1,
+  tuesday: 2,
+  tue: 2,
+  tues: 2,
+  wednesday: 3,
+  wed: 3,
+  thursday: 4,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  friday: 5,
+  fri: 5,
+  saturday: 6,
+  sat: 6,
+};
+
+function detectVineOrZeroTotalOrder(html) {
+  const text = stripTags(String(html || ''));
+  if (!text) return false;
+  if (/\bamazon\s+vine\b|\bvine\s+(?:voice|order|item|review)\b/i.test(text)) {
+    return true;
+  }
+  if (
+    /\b(?:order\s+total|grand\s+total|total)\b[\s\S]{0,60}(?:₹|rs\.?|inr|\$)\s*0(?:\.00)?\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if (/(?:₹|rs\.?|inr)\s*0\.00\b/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function extractOrderDate(html, now = new Date()) {
   const source = String(html || '').replace(/\\\//g, '/');
   const fullMonth =
     '(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)';
   const dateTokenRe = new RegExp(
-    `\\b(\\d{1,2}\\s+${fullMonth}\\s+20\\d{2}|${fullMonth}\\s+\\d{1,2},?\\s+20\\d{2})\\b`,
+    `\\b(\\d{1,2}\\s+${fullMonth},?\\s+20\\d{2}|${fullMonth}\\s+\\d{1,2},?\\s+20\\d{2}|20\\d{2}-\\d{2}-\\d{2})\\b`,
+    'i',
+  );
+  const shortDateRe = new RegExp(
+    `\\b(\\d{1,2}\\s+${fullMonth}|${fullMonth}\\s+\\d{1,2})\\b`,
     'i',
   );
 
@@ -241,16 +284,39 @@ function extractOrderDate(html) {
     const cleanSlice = stripTags(placedSliceMatch[0]);
     const hit = cleanSlice.match(dateTokenRe);
     if (hit) return hit[1].trim().slice(0, 64);
+    const shortHit = cleanSlice.match(shortDateRe);
+    if (shortHit) {
+      const utc = parseOrderPlacedDate(shortHit[1], now);
+      if (utc !== null) return formatIsoDate(new Date(utc));
+    }
   }
 
   const text = stripTags(source);
   const fallbackHit = text.match(dateTokenRe);
-  return fallbackHit ? fallbackHit[1].trim().slice(0, 64) : '';
+  if (fallbackHit) return fallbackHit[1].trim().slice(0, 64);
+
+  const etaMatch = text.match(
+    /\b(?:arriving|delivered|expected)\s+([^<\n"'{}\\]+?)(?=[<\n"'{}\\]|$)/i,
+  );
+  if (etaMatch) {
+    const utc = parseOrderPlacedDate(etaMatch[1], now);
+    if (utc !== null) return formatIsoDate(new Date(utc));
+  }
+  return '';
 }
 
-function parseOrderPlacedDate(raw) {
-  const s = String(raw || '').trim();
+function parseOrderPlacedDate(raw, now = new Date()) {
+  const s = String(raw || '')
+    .replace(/\b(?:order\s+placed|ordered\s+on|arriving|delivered|expected)\b\s*[:\-]?\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!s) return null;
+
+  const lower = s.toLowerCase();
+  const baseUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  if (lower.includes('today')) return baseUtc;
+  if (lower.includes('tomorrow')) return baseUtc + 86400000;
+  if (lower.includes('yesterday')) return baseUtc - 86400000;
 
   // ISO yyyy-mm-dd
   let m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
@@ -263,8 +329,8 @@ function parseOrderPlacedDate(raw) {
     }
   }
 
-  // "26 December 2026" / "17 Dec 2026"
-  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})\b/);
+  // "26 December 2026" / "1 Jan 2027"
+  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+),?\s+(20\d{2})\b/);
   if (m) {
     const month = MONTH_INDEX[m[2].toLowerCase()];
     const day = parseInt(m[1], 10);
@@ -274,7 +340,7 @@ function parseOrderPlacedDate(raw) {
     }
   }
 
-  // "December 26, 2026" / "Dec 17 2026"
+  // "December 26, 2026" / "Jan 1, 2027"
   m = s.match(/\b([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})\b/);
   if (m) {
     const month = MONTH_INDEX[m[1].toLowerCase()];
@@ -285,7 +351,84 @@ function parseOrderPlacedDate(raw) {
     }
   }
 
+  // Year-less "8 January" / "Jan 8"
+  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+)\b/);
+  if (m && MONTH_INDEX[m[2].toLowerCase()] !== undefined) {
+    const month = MONTH_INDEX[m[2].toLowerCase()];
+    const day = parseInt(m[1], 10);
+    if (day >= 1 && day <= 31) {
+      let year = now.getUTCFullYear();
+      if (now.getUTCMonth() === 11 && month === 0) year += 1;
+      else if (now.getUTCMonth() === 0 && month === 11) year -= 1;
+      return Date.UTC(year, month, day);
+    }
+  }
+  m = s.match(/\b([A-Za-z]+)\s+(\d{1,2})\b/);
+  if (m && MONTH_INDEX[m[1].toLowerCase()] !== undefined) {
+    const month = MONTH_INDEX[m[1].toLowerCase()];
+    const day = parseInt(m[2], 10);
+    if (day >= 1 && day <= 31) {
+      let year = now.getUTCFullYear();
+      if (now.getUTCMonth() === 11 && month === 0) year += 1;
+      else if (now.getUTCMonth() === 0 && month === 11) year -= 1;
+      return Date.UTC(year, month, day);
+    }
+  }
+
+  // Relative weekday such as "Arriving Monday"
+  const weekdayMatch = lower.match(
+    /\b(monday|mon|tuesday|tues?|wednesday|wed|thursday|thurs?|friday|fri|saturday|sat|sunday|sun)\b/,
+  );
+  if (weekdayMatch && WEEKDAY_INDEX[weekdayMatch[1]] !== undefined) {
+    const diff = (WEEKDAY_INDEX[weekdayMatch[1]] - now.getUTCDay() + 7) % 7;
+    return baseUtc + diff * 86400000;
+  }
+
   return null;
+}
+
+async function pushOrderWithRetry(url, headers, body, orderNumber, maxRetries = 3) {
+  let lastErr = '';
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (attempt > 0) {
+      await sleep(1500 * Math.pow(2, attempt - 1));
+    }
+    try {
+      const pushRes = await fetchWithTimeout(
+        url,
+        { method: 'POST', headers, body },
+        PUSH_TIMEOUT_MS,
+      );
+      if (pushRes.ok) {
+        return { ok: true, status: pushRes.status };
+      }
+      const isRetryable =
+        pushRes.status === 502 ||
+        pushRes.status === 503 ||
+        pushRes.status === 504;
+      let errBody = '';
+      try {
+        errBody = await pushRes.text();
+      } catch {
+        errBody = '';
+      }
+      const looksHtml = /<\s*(?:!doctype|html)/i.test(errBody);
+      lastErr = looksHtml
+        ? `Order ${orderNumber}: HTTP ${pushRes.status} (Server waking up / Bad Gateway)`
+        : `Order ${orderNumber}: HTTP ${pushRes.status}${errBody ? ` — ${errBody.slice(0, 140)}` : ''}`;
+      if (!isRetryable || attempt === maxRetries) {
+        return { ok: false, status: pushRes.status, error: lastErr };
+      }
+      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxRetries}: ${lastErr}`);
+    } catch (err) {
+      lastErr = `Order ${orderNumber}: ${err?.message || String(err)}`;
+      if (attempt === maxRetries) {
+        return { ok: false, status: 0, error: lastErr };
+      }
+      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxRetries}: ${lastErr}`);
+    }
+  }
+  return { ok: false, status: 0, error: lastErr };
 }
 
 function isOnOrAfterCutoffDate(raw) {
@@ -796,9 +939,10 @@ function parseOrderList(html, domain) {
 
       const etaRaw = extractEtaFromHtml(chunk);
       const orderDate = extractOrderDate(chunk);
+      const isVine = detectVineOrZeroTotalOrder(chunk);
       const items = extractItemsFromHtml(chunk, domain);
       const trackUrls = extractTrackPackageLinks(chunk, domain, orderId);
-      orders.push({ orderId, orderUrl, etaRaw, orderDate, items, trackUrls });
+      orders.push({ orderId, orderUrl, etaRaw, orderDate, isVine, items, trackUrls });
     } catch (err) {
       console.warn('parseOrderList card error:', err);
     }
@@ -1051,6 +1195,7 @@ function parseOrderDetails(html, domain, fallbackOrder) {
       carrier,
       etaRaw,
       orderDate,
+      isVine: Boolean(fallbackOrder.isVine) || detectVineOrZeroTotalOrder(html),
       items,
       trackUrls,
     };
@@ -1203,9 +1348,9 @@ async function syncAll() {
       for (const ord of pageOrders) {
         if (seenOrderIds.has(ord.orderId)) continue;
         seenOrderIds.add(ord.orderId);
-        // Hard cutoff: only orders placed on 23 December 2026 or later
+        // Only skip clearly pre-cutoff NON-Vine orders; never skip Vine / ₹0.00 orders.
         const afterCutoff = isOnOrAfterCutoffDate(ord.orderDate);
-        if (afterCutoff === false) {
+        if (!ord.isVine && afterCutoff === false) {
           hitPreCutoff = true;
           continue;
         }
@@ -1296,8 +1441,8 @@ async function syncAll() {
           }
         }
 
-        // Re-check strict 23 Dec cutoff after order-details fetched orderDate
-        if (isOnOrAfterCutoffDate(enriched.orderDate) === false) {
+        // Re-check 23 Dec cutoff only for NON-Vine orders with a clearly parsed older date
+        if (!enriched.isVine && isOnOrAfterCutoffDate(enriched.orderDate) === false) {
           skippedOrders.push({ orderNumber, reason: `Before 23 Dec (${enriched.orderDate})` });
           console.info(`[ShopVault Sync] skipped ${orderNumber}: before 23 Dec (${enriched.orderDate})`);
           continue;
@@ -1386,8 +1531,8 @@ async function syncAll() {
                     bi?.title || pkgInfo.packageImages[b]?.alt || '',
                   );
                   if (!bTitle) continue;
-                  const bDate = enriched.orderDate || '';
-                  if (isOnOrAfterCutoffDate(bDate) !== true) continue;
+                  const bDate = enriched.orderDate || formatIsoDate(new Date());
+                  if (!enriched.isVine && isOnOrAfterCutoffDate(bDate) === false) continue;
                   bundleItems.push({
                     orderNumber: pkgInfo.orderIds[b] || orderNumber,
                     productTitle: bTitle.slice(0, 300),
@@ -1417,11 +1562,13 @@ async function syncAll() {
           }
         }
 
-        // Final strict cutoff check: skip missing/unparseable or pre-23-Dec orders
-        if (isOnOrAfterCutoffDate(enriched.orderDate || cachedMeta.orderDate) !== true) {
-          const dt = enriched.orderDate || cachedMeta.orderDate || 'missing';
-          skippedOrders.push({ orderNumber, reason: `Order date ${dt} (< 23 Dec or unparseable)` });
-          console.info(`[ShopVault Sync] skipped ${orderNumber}: orderDate="${dt}"`);
+        // Never skip Vine / ₹0.00 orders or orders with missing/relative dates (fallback to today).
+        const resolvedOrderDate =
+          String(enriched.orderDate || cachedMeta.orderDate || '').trim() ||
+          formatIsoDate(new Date());
+        if (!enriched.isVine && isOnOrAfterCutoffDate(resolvedOrderDate) === false) {
+          skippedOrders.push({ orderNumber, reason: `Order date ${resolvedOrderDate} (< 23 Dec)` });
+          console.info(`[ShopVault Sync] skipped ${orderNumber}: orderDate="${resolvedOrderDate}"`);
           continue;
         }
 
@@ -1430,9 +1577,7 @@ async function syncAll() {
         const primarySummary = buildProductSummary(enriched.items);
         const hasRealTitle = primarySummary.productTitle !== 'Amazon Order Parcel';
         const bestImageUrl = primarySummary.productImageUrl || cachedMeta.imageUrl || '';
-        const bestOrderDate = String(enriched.orderDate || cachedMeta.orderDate || '')
-          .trim()
-          .slice(0, 64);
+        const bestOrderDate = resolvedOrderDate.slice(0, 64);
 
         if (!hasRealTitle || !bestImageUrl || !bestOrderDate) {
           console.warn(
@@ -1499,8 +1644,8 @@ async function syncAll() {
               ];
 
         for (const pkg of outgoingPackages) {
-          if (isOnOrAfterCutoffDate(bestOrderDate) !== true) {
-            const reason = `orderDate "${bestOrderDate}" missing or < 23 Dec`;
+          if (!enriched.isVine && isOnOrAfterCutoffDate(bestOrderDate) === false) {
+            const reason = `orderDate "${bestOrderDate}" < 23 Dec`;
             skippedOrders.push({ orderNumber: pkg.orderNumber, reason });
             console.warn(`[ShopVault Sync] Skipping ${pkg.orderNumber}: ${reason}`);
             continue;
@@ -1517,6 +1662,7 @@ async function syncAll() {
             orderNumber: pkg.orderNumber,
             productTitle: cleanTitle,
             available: pkg.summary.available,
+            ...(enriched.isVine ? { isVine: true, totalAmount: 0 } : {}),
           };
           if (pkg.trackingId && !isLikelyShortAmazonToken(pkg.trackingId)) {
             payload.trackingId = pkg.trackingId;
@@ -1561,17 +1707,14 @@ async function syncAll() {
             continue;
           }
 
-          const pushRes = await fetchWithTimeout(
+          const pushRes = await pushOrderWithRetry(
             `${baseUrl}/api/vine-hub/manual-item`,
             {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-api-key': extApiKey,
-              },
-              body: payloadHash,
+              'Content-Type': 'application/json',
+              'x-api-key': extApiKey,
             },
-            PUSH_TIMEOUT_MS,
+            payloadHash,
+            pkg.orderNumber,
           );
 
           if (pushRes.ok) {
@@ -1580,13 +1723,7 @@ async function syncAll() {
               metaCache[orderNumber].lastPayloadHash = payloadHash;
             }
           } else {
-            let errBody = '';
-            try {
-              errBody = await pushRes.text();
-            } catch {
-              errBody = '';
-            }
-            const shortErr = `Order ${pkg.orderNumber}: HTTP ${pushRes.status}${errBody ? ` — ${errBody.slice(0, 120)}` : ''}`;
+            const shortErr = pushRes.error || `Order ${pkg.orderNumber}: HTTP ${pushRes.status}`;
             console.warn(shortErr);
             errors.push(shortErr);
           }
@@ -1723,6 +1860,8 @@ if (typeof module !== 'undefined' && module.exports) {
     extractOrderDate,
     parseOrderPlacedDate,
     isOnOrAfterCutoffDate,
+    detectVineOrZeroTotalOrder,
+    pushOrderWithRetry,
     sanitizeExpectedDate,
     extractEtaFromHtml,
     extractBestImageUrlFromImgTag,

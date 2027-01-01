@@ -439,7 +439,11 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
             )}
           </div>
           <span className="sv-micro text-ink-secondary">
-            {product.available} slots · {formatINR(getPublicVisiblePrice(product))}
+            {product.available} slots ·{' '}
+            {(() => {
+              const vp = getPublicVisiblePrice(product);
+              return vp === null ? 'Price on Request' : formatINR(vp);
+            })()}
           </span>
         </div>
       ),
@@ -449,15 +453,22 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
       header: 'OFFER / MRP',
       align: 'right',
       render: ({ product }) => {
-        const visiblePrice = getPublicVisiblePrice(product);
+        const rawVisible = getPublicVisiblePrice(product);
+        if (rawVisible === null) {
+          return (
+            <span className="sv-label font-medium text-ink-secondary">
+              Price on Request
+            </span>
+          );
+        }
         const mrpPrice = getPublicMrp(product);
         const discountPct = getPublicDiscountPercent(product);
         return (
           <div className="flex flex-col items-end gap-0.5">
             <span className="sv-body font-semibold text-accent tabular-nums">
-              {formatINR(visiblePrice)}
+              {formatINR(rawVisible)}
             </span>
-            {mrpPrice > visiblePrice && visiblePrice > 0 && (
+            {mrpPrice > rawVisible && rawVisible > 0 && (
               <span className="sv-micro text-ink-tertiary tabular-nums">
                 <span className="line-through">{formatINR(mrpPrice)}</span>
                 {discountPct > 0 ? ` · ${discountPct}% OFF` : ''}
@@ -919,20 +930,35 @@ export function DiscoverPage({ onOpenBuyNow }: DiscoverPageProps) {
                                   OFFER PRICE
                                 </span>
                                 <div className="flex flex-wrap items-baseline gap-1.5">
-                                  <span className="sv-h2 font-semibold text-accent tabular-nums">
-                                    {formatINR(getPublicVisiblePrice(product))}
-                                  </span>
-                                  {getPublicMrp(product) > getPublicVisiblePrice(product) &&
-                                    getPublicVisiblePrice(product) > 0 && (
-                                      <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                                        {formatINR(getPublicMrp(product))}
-                                      </span>
-                                    )}
-                                  {getPublicDiscountPercent(product) > 0 && (
-                                    <span className="sv-discount-pill tabular-nums">
-                                      {getPublicDiscountPercent(product)}% OFF
-                                    </span>
-                                  )}
+                                  {(() => {
+                                    const vp = getPublicVisiblePrice(product);
+                                    if (vp === null) {
+                                      return (
+                                        <span className="sv-label font-semibold text-ink-secondary">
+                                          Price on Request
+                                        </span>
+                                      );
+                                    }
+                                    const mrp = getPublicMrp(product);
+                                    const pct = getPublicDiscountPercent(product);
+                                    return (
+                                      <>
+                                        <span className="sv-h2 font-semibold text-accent tabular-nums">
+                                          {formatINR(vp)}
+                                        </span>
+                                        {mrp > vp && vp > 0 && (
+                                          <span className="sv-micro text-ink-tertiary line-through tabular-nums">
+                                            {formatINR(mrp)}
+                                          </span>
+                                        )}
+                                        {pct > 0 && (
+                                          <span className="sv-discount-pill tabular-nums">
+                                            {pct}% OFF
+                                          </span>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 

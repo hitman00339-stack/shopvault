@@ -67,15 +67,18 @@ const STATUS_PILLS: Array<{ value: BrandLedgerStatusFilter; label: string }> = [
   { value: 'UNPAID', label: 'Unpaid' },
 ];
 
-function statusTone(group: BrandLedgerOrder['statusGroup']): ChipTone {
-  switch (group) {
-    case 'COMPLETED':
-      return 'success';
-    case 'REJECTED':
-      return 'danger';
-    default:
-      return 'warning';
+function statusTone(
+  group: BrandLedgerOrder['statusGroup'],
+  label?: string,
+): ChipTone {
+  if (
+    group === 'REJECTED' ||
+    (label && /rejected|cancelled/i.test(label))
+  ) {
+    return 'danger';
   }
+  if (group === 'COMPLETED') return 'success';
+  return 'warning';
 }
 
 function isSafeHttpUrl(raw?: string | null): raw is string {
@@ -505,7 +508,7 @@ export function BrandDetailModal({
       align: 'left',
       render: (o) => (
         <div className="flex flex-col gap-1 items-start">
-          <Chip tone={statusTone(o.statusGroup)}>{o.statusLabel}</Chip>
+          <Chip tone={statusTone(o.statusGroup, o.statusLabel)}>{o.statusLabel}</Chip>
           {(isSafeHttpUrl(o.reviewLink) ||
             isSafeHttpUrl(o.reviewScreenshotUrl) ||
             isSafeHttpUrl(o.orderScreenshotUrl)) && (
@@ -1039,7 +1042,7 @@ export function BrandDetailModal({
                                 </div>
                                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <Chip tone={statusTone(o.statusGroup)}>
+                                    <Chip tone={statusTone(o.statusGroup, o.statusLabel)}>
                                       {o.statusLabel}
                                     </Chip>
                                     <Chip tone={isPaid ? 'success' : 'neutral'}>
@@ -1278,7 +1281,7 @@ export function BrandDetailModal({
               <span className="sv-body font-semibold text-ink">
                 {selectedOrder.productName}
               </span>
-              <Chip tone={statusTone(selectedOrder.statusGroup)}>
+              <Chip tone={statusTone(selectedOrder.statusGroup, selectedOrder.statusLabel)}>
                 {selectedOrder.statusLabel}
               </Chip>
             </div>

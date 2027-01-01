@@ -1083,10 +1083,9 @@ function getShopVaultProductPageUrl(
 }
 
 function formatProductPriceLine(product: PublicProductCandidate): string {
-  const isRequest = (product.pricingMode ?? 'FIXED').toUpperCase() === 'REQUEST';
-  if (isRequest) return '*Price:* Price on Request';
-  const parts: string[] = [];
   const offer = getPublicVisiblePrice(product);
+  if (offer === null) return '*Price:* Price on Request';
+  const parts: string[] = [];
   const mrp = getPublicMrp(product);
   const discountPct = getPublicDiscountPercent(product);
   if (offer > 0) {

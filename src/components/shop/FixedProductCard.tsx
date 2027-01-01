@@ -45,9 +45,10 @@ export function FixedProductCard<T extends FixedProductCardItem>({
   const isOutOfStock =
     (product.status ?? '').toLowerCase() === 'sold_out' ||
     product.available <= 0;
-  const sellingPrice = getPublicVisiblePrice(product);
+  const rawSellingPrice = getPublicVisiblePrice(product);
+  const sellingPrice = rawSellingPrice ?? 0;
   const mrpPrice = getPublicMrp(product);
-  const showMrp = mrpPrice > sellingPrice && sellingPrice > 0;
+  const showMrp = rawSellingPrice !== null && mrpPrice > sellingPrice && sellingPrice > 0;
   const discountPct = getPublicDiscountPercent(product);
   const cleanCategory = (product.category ?? '').trim();
 

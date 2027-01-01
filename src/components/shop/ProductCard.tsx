@@ -107,11 +107,16 @@ export function ProductCard({
   const isCommission =
     String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
     'COMMISSION';
-  const visiblePrice = getPublicVisiblePrice(product);
+  const rawVisiblePrice = getPublicVisiblePrice(product);
+  const isPriceOnRequest = rawVisiblePrice === null;
+  const visiblePrice = rawVisiblePrice ?? 0;
   const actualPrice = getPublicMrp(product);
   const hasMrpDiscount =
-    actualPrice > visiblePrice && actualPrice > 0 && visiblePrice > 0;
-  const discountPct = getPublicDiscountPercent(product);
+    !isPriceOnRequest &&
+    actualPrice > visiblePrice &&
+    actualPrice > 0 &&
+    visiblePrice > 0;
+  const discountPct = isPriceOnRequest ? 0 : getPublicDiscountPercent(product);
   const dealBadge =
     product.dealCategory === 'EXCHANGE'
       ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
@@ -268,7 +273,7 @@ export function ProductCard({
 
           <div className="flex flex-wrap items-baseline gap-1.5 sm:gap-2 pt-0.5 min-w-0">
             <span className="sv-price-main text-accent tabular-nums">
-              {formatINR(visiblePrice)}
+              {isPriceOnRequest ? 'Price on Request' : formatINR(visiblePrice)}
             </span>
             {hasMrpDiscount && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">

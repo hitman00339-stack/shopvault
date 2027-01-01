@@ -68,8 +68,8 @@ function statusChipTone(status: string): 'success' | 'warning' | 'danger' | 'inf
 }
 
 function formatPriceLabel(item: BroadcastPreviewItem): string {
-  if (item.pricingMode.toUpperCase() === 'REQUEST') return 'Price on Request';
   const price = getPublicVisiblePrice(item);
+  if (price === null) return 'Price on Request';
   if (price > 0) return `₹${price}`;
   const mrp = getPublicMrp(item);
   return mrp > 0 ? `₹${mrp}` : 'Check link';
@@ -312,9 +312,9 @@ async function generateBroadcastPostCardBlob(
   const canvasPrice = getPublicVisiblePrice(item);
   const canvasMrp = getPublicMrp(item);
   if (
+    canvasPrice !== null &&
     canvasMrp > canvasPrice &&
-    canvasPrice > 0 &&
-    item.pricingMode.toUpperCase() !== 'REQUEST'
+    canvasPrice > 0
   ) {
     const mrpText = `MRP ₹${canvasMrp}`;
     ctx.fillStyle = inkSecondary;
@@ -1064,13 +1064,15 @@ export function WhatsappBroadcastPage() {
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Chip tone="success">{formatPriceLabel(item)}</Chip>
-                            {item.pricingMode !== 'REQUEST' &&
-                              getPublicMrp(item) > getPublicVisiblePrice(item) &&
-                              getPublicVisiblePrice(item) > 0 && (
+                            {(() => {
+                              const vp = getPublicVisiblePrice(item);
+                              const mrp = getPublicMrp(item);
+                              return vp !== null && mrp > vp && vp > 0 ? (
                                 <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                                  ₹{getPublicMrp(item)}
+                                  ₹{mrp}
                                 </span>
-                              )}
+                              ) : null;
+                            })()}
                           </div>
                         </div>
                       </Card>

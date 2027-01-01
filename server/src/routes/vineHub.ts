@@ -533,10 +533,43 @@ const VINE_ORDER_MONTH_INDEX: Record<string, number> = {
   december: 11,
 };
 
-function parseParcelOrderDateUtc(raw: string | null | undefined): number | null {
-  const s = String(raw ?? '').trim();
-  if (!s) return null;
-  let m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+const VINE_WEEKDAY_INDEX: Record<string, number> = {
+  sunday: 0,
+  sun: 0,
+  monday: 1,
+  mon: 1,
+  tuesday: 2,
+  tue: 2,
+  tues: 2,
+  wednesday: 3,
+  wed: 3,
+  thursday: 4,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  friday: 5,
+  fri: 5,
+  saturday: 6,
+  sat: 6,
+};
+
+function parseParcelOrderDateUtc(
+  raw: string | null | undefined,
+  now = new Date(),
+): number | null {
+  const cleaned = String(raw ?? '')
+    .replace(/\b(?:order\s+placed|ordered\s+on|arriving|delivered|expected)\b\s*[:\-]?\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  const lower = cleaned.toLowerCase();
+  const baseUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  if (lower.includes('today')) return baseUtc;
+  if (lower.includes('tomorrow')) return baseUtc + 86_400_000;
+  if (lower.includes('yesterday')) return baseUtc - 86_400_000;
+
+  let m = cleaned.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
   if (m) {
     const year = parseInt(m[1], 10);
     const month = parseInt(m[2], 10) - 1;
@@ -545,7 +578,7 @@ function parseParcelOrderDateUtc(raw: string | null | undefined): number | null 
       return Date.UTC(year, month, day);
     }
   }
-  m = s.match(/\b(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})\b/);
+  m = cleaned.match(/\b(\d{1,2})\s+([A-Za-z]+),?\s+(20\d{2})\b/);
   if (m) {
     const month = VINE_ORDER_MONTH_INDEX[m[2].toLowerCase()];
     const day = parseInt(m[1], 10);
@@ -554,7 +587,7 @@ function parseParcelOrderDateUtc(raw: string | null | undefined): number | null 
       return Date.UTC(year, month, day);
     }
   }
-  m = s.match(/\b([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})\b/);
+  m = cleaned.match(/\b([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})\b/);
   if (m) {
     const month = VINE_ORDER_MONTH_INDEX[m[1].toLowerCase()];
     const day = parseInt(m[2], 10);
@@ -563,12 +596,57 @@ function parseParcelOrderDateUtc(raw: string | null | undefined): number | null 
       return Date.UTC(year, month, day);
     }
   }
+  // Year-less date such as "8 January" or "Jan 8"
+  m = cleaned.match(/\b(\d{1,2})\s+([A-Za-z]+)\b/);
+  if (m && VINE_ORDER_MONTH_INDEX[m[2].toLowerCase()] !== undefined) {
+    const month = VINE_ORDER_MONTH_INDEX[m[2].toLowerCase()];
+    const day = parseInt(m[1], 10);
+    if (day >= 1 && day <= 31) {
+      let year = now.getUTCFullYear();
+      if (now.getUTCMonth() === 11 && month === 0) year += 1;
+      else if (now.getUTCMonth() === 0 && month === 11) year -= 1;
+      return Date.UTC(year, month, day);
+    }
+  }
+  m = cleaned.match(/\b([A-Za-z]+)\s+(\d{1,2})\b/);
+  if (m && VINE_ORDER_MONTH_INDEX[m[1].toLowerCase()] !== undefined) {
+    const month = VINE_ORDER_MONTH_INDEX[m[1].toLowerCase()];
+    const day = parseInt(m[2], 10);
+    if (day >= 1 && day <= 31) {
+      let year = now.getUTCFullYear();
+      if (now.getUTCMonth() === 11 && month === 0) year += 1;
+      else if (now.getUTCMonth() === 0 && month === 11) year -= 1;
+      return Date.UTC(year, month, day);
+    }
+  }
+  // Weekday name such as "Arriving Monday"
+  const weekdayMatch = lower.match(
+    /\b(monday|mon|tuesday|tues?|wednesday|wed|thursday|thurs?|friday|fri|saturday|sat|sunday|sun)\b/,
+  );
+  if (weekdayMatch) {
+    const targetDay = VINE_WEEKDAY_INDEX[weekdayMatch[1]];
+    if (targetDay !== undefined) {
+      const diff = (targetDay - now.getUTCDay() + 7) % 7;
+      return baseUtc + diff * 86_400_000;
+    }
+  }
   return null;
 }
 
 function isParcelOrderOnOrAfterCutoff(raw: string | null | undefined): boolean {
   const utc = parseParcelOrderDateUtc(raw);
   return utc !== null && utc >= VINE_ORDER_CUTOFF_UTC;
+}
+
+function parseOptionalZeroTotal(raw: unknown): boolean {
+  if (raw === 0) return true;
+  if (typeof raw === 'string') {
+    const stripped = raw.replace(/[₹$,\s]|rs\.?|inr/gi, '').trim();
+    if (!stripped) return false;
+    const n = Number(stripped);
+    return Number.isFinite(n) && n === 0;
+  }
+  return false;
 }
 
 function sanitizeExpectedDate(raw: unknown): string | null {
@@ -2145,6 +2223,9 @@ router.post(
         description?: unknown;
         expectedDate?: unknown;
         orderDate?: unknown;
+        isVine?: unknown;
+        totalAmount?: unknown;
+        orderTotal?: unknown;
         bundleItems?: unknown;
         ordersInPackage?: unknown;
         packageOrderNumbers?: unknown;
@@ -2197,7 +2278,13 @@ router.post(
         );
       }
 
-      const pricingMode =
+      const isVineOrZeroTotal =
+        body.isVine === true ||
+        parseOptionalZeroTotal(body.totalAmount) ||
+        parseOptionalZeroTotal(body.orderTotal) ||
+        (body.sellingPrice !== undefined && parseOptionalZeroTotal(body.sellingPrice));
+
+      const rawPricingMode =
         typeof body.pricingMode === 'string' &&
         body.pricingMode.trim().toUpperCase() === 'FIXED'
           ? 'FIXED'
@@ -2207,6 +2294,8 @@ router.post(
       const rawAvailable = Number(body.available);
       const sellingPrice =
         Number.isFinite(rawSelling) && rawSelling > 0 ? rawSelling : null;
+      const pricingMode =
+        isVineOrZeroTotal && !sellingPrice ? 'REQUEST' : rawPricingMode;
       const mrp = Number.isFinite(rawMrp) && rawMrp > 0 ? rawMrp : null;
       const available =
         Number.isFinite(rawAvailable) && rawAvailable >= 1
@@ -2234,13 +2323,26 @@ router.post(
         productImageUrl = sanitizeImageUrl(uploadedUrl) ?? uploadedUrl;
       }
       const expectedDate = sanitizeExpectedDate(body.expectedDate);
-      const orderDate =
+      const rawOrderDate =
         typeof body.orderDate === 'string' && body.orderDate.trim()
           ? body.orderDate.trim().slice(0, 64)
           : null;
-      if ((isExtensionRequest || isAmazonOrderNo) && !isParcelOrderOnOrAfterCutoff(orderDate)) {
-        res.status(400).json({
-          error: 'Only orders placed on or after 23 December 2026 are accepted.',
+      const parsedOrderDateUtc = parseParcelOrderDateUtc(rawOrderDate);
+      // Missing or relative/unparseable dates fallback gracefully to today so sync never drops orders.
+      const orderDate =
+        parsedOrderDateUtc !== null
+          ? rawOrderDate
+          : new Date().toISOString().slice(0, 10);
+      if (
+        (isExtensionRequest || isAmazonOrderNo) &&
+        !isVineOrZeroTotal &&
+        parsedOrderDateUtc !== null &&
+        parsedOrderDateUtc < VINE_ORDER_CUTOFF_UTC
+      ) {
+        res.status(200).json({
+          ok: true,
+          skipped: true,
+          reason: 'Order placed before 23 December 2026.',
         });
         return;
       }
@@ -2254,7 +2356,7 @@ router.post(
           body.bundleItems,
           providedOrderNo,
           orderDate,
-          isExtensionRequest || isAmazonOrderNo,
+          (isExtensionRequest || isAmazonOrderNo) && !isVineOrZeroTotal,
         ),
       );
       const rawOrdersInPackage = Number(body.ordersInPackage);
@@ -2702,11 +2804,50 @@ router.post(
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'P2002') {
-        res.status(409).json({ error: 'Tracking ID or Order Number already exists.' });
+        try {
+          const dupOrderNo =
+            typeof req.body?.orderNumber === 'string'
+              ? req.body.orderNumber.trim()
+              : '';
+          const dupTracking =
+            typeof req.body?.trackingId === 'string'
+              ? req.body.trackingId.trim().toUpperCase()
+              : '';
+          const existing =
+            (dupOrderNo
+              ? await prisma.vineExpected.findFirst({
+                  where: { orderNumber: { equals: dupOrderNo, mode: 'insensitive' } },
+                  select: VINE_EXPECTED_SELECT,
+                })
+              : null) ??
+            (dupTracking
+              ? await prisma.vineExpected.findFirst({
+                  where: { trackingId: { equals: dupTracking, mode: 'insensitive' } },
+                  select: VINE_EXPECTED_SELECT,
+                })
+              : null);
+          if (existing) {
+            res.status(200).json({
+              ok: true,
+              updated: false,
+              duplicate: true,
+              item: serializeExpected(existing),
+            });
+            return;
+          }
+        } catch (lookupErr) {
+          console.error('Vine manual-item duplicate lookup error:', lookupErr);
+        }
+        res.status(200).json({
+          ok: true,
+          updated: false,
+          duplicate: true,
+          message: 'Order already synced.',
+        });
         return;
       }
       console.error('Vine manual-item error:', err);
-      res.status(500).json({ error: 'Failed to add manual parcel.' });
+      res.status(500).json({ ok: false, error: 'Failed to add manual parcel.' });
     }
   },
 );

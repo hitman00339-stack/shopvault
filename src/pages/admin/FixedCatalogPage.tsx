@@ -336,19 +336,22 @@ export function FixedCatalogPage() {
       render: (row) =>
         row.pricingMode === 'REQUEST' ? (
           <Chip tone="info">Price on Request</Chip>
-        ) : (
-          <div className="flex items-baseline gap-2">
-            <span className="sv-body font-semibold text-accent tabular-nums">
-              {formatINR(getPublicVisiblePrice(row))}
-            </span>
-            {getPublicMrp(row) > getPublicVisiblePrice(row) &&
-              getPublicVisiblePrice(row) > 0 && (
+        ) : (() => {
+          const vp = getPublicVisiblePrice(row) ?? 0;
+          const mrp = getPublicMrp(row);
+          return (
+            <div className="flex items-baseline gap-2">
+              <span className="sv-body font-semibold text-accent tabular-nums">
+                {formatINR(vp)}
+              </span>
+              {mrp > vp && vp > 0 && (
                 <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                  {formatINR(getPublicMrp(row))}
+                  {formatINR(mrp)}
                 </span>
               )}
-          </div>
-        ),
+            </div>
+          );
+        })(),
     },
     {
       key: 'available',
@@ -708,19 +711,22 @@ export function FixedCatalogPage() {
                       <div className="flex flex-wrap items-baseline gap-1.5">
                         {row.pricingMode === 'REQUEST' ? (
                           <Chip tone="info">Price on Request</Chip>
-                        ) : (
-                          <>
-                            <span className="sv-body font-bold text-accent tabular-nums">
-                              {formatINR(getPublicVisiblePrice(row))}
-                            </span>
-                            {getPublicMrp(row) > getPublicVisiblePrice(row) &&
-                              getPublicVisiblePrice(row) > 0 && (
+                        ) : (() => {
+                          const vp = getPublicVisiblePrice(row) ?? 0;
+                          const mrp = getPublicMrp(row);
+                          return (
+                            <>
+                              <span className="sv-body font-bold text-accent tabular-nums">
+                                {formatINR(vp)}
+                              </span>
+                              {mrp > vp && vp > 0 && (
                                 <span className="sv-micro text-ink-tertiary line-through tabular-nums">
-                                  {formatINR(getPublicMrp(row))}
+                                  {formatINR(mrp)}
                                 </span>
                               )}
-                          </>
-                        )}
+                            </>
+                          );
+                        })()}
                       </div>
 
                       <div className="mt-auto pt-2 flex flex-col gap-2 border-t border-line">

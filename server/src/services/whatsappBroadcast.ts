@@ -47,7 +47,7 @@ export interface BroadcastPublicProduct {
   catalogType: string;
   offerPrice: number;
   actualPrice: number;
-  visiblePrice: number;
+  visiblePrice: number | null;
   mrp: number;
   discountPercent: number;
   dealFee: number | null;
@@ -73,7 +73,7 @@ export interface BroadcastPreviewItem {
   catalogType: string;
   offerPrice: number;
   actualPrice: number;
-  visiblePrice: number;
+  visiblePrice: number | null;
   mrp: number;
   discountPercent: number;
   dealFee: number | null;
@@ -229,12 +229,14 @@ export function buildChannelPostCaption(
     const visiblePrice = getPublicVisiblePrice(product);
     const actualMrp = getPublicMrp(product);
     const discountPct = getPublicDiscountPercent(product);
-    if (visiblePrice > 0) {
+    if (visiblePrice === null) {
+      priceLines.push('💰 *Price:* Price on Request');
+    } else if (visiblePrice > 0) {
       priceLines.push(`💰 *Offer Price:* ₹${formatMoney(visiblePrice)}`);
     } else {
       priceLines.push('💰 *Offer Price:* Check link');
     }
-    if (actualMrp > visiblePrice && actualMrp > 0) {
+    if (visiblePrice !== null && actualMrp > visiblePrice && actualMrp > 0) {
       priceLines.push(`🏷️ *Original Price:* ~₹${formatMoney(actualMrp)}~`);
     }
     if (discountPct > 0) {
@@ -487,12 +489,14 @@ export function buildBroadcastCaption(
     const visiblePrice = getPublicVisiblePrice(product);
     const actualMrp = getPublicMrp(product);
     const discountPct = getPublicDiscountPercent(product);
-    if (visiblePrice > 0) {
+    if (visiblePrice === null) {
+      priceLines.push('• *Price:* Price on Request');
+    } else if (visiblePrice > 0) {
       priceLines.push(`• *Offer Price:* ₹${formatMoney(visiblePrice)}`);
     } else {
       priceLines.push('• *Offer Price:* Check link');
     }
-    if (actualMrp > visiblePrice && actualMrp > 0) {
+    if (visiblePrice !== null && actualMrp > visiblePrice && actualMrp > 0) {
       priceLines.push(`• *MRP:* ~₹${formatMoney(actualMrp)}~`);
     }
     if (discountPct > 0) {

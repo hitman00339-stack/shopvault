@@ -1,4 +1,6 @@
 export interface PublicPriceInput {
+  catalogType?: string | null;
+  pricingMode?: string | null;
   dealModel?: string | null;
   adminEarningType?: string | null;
   offerPrice?: number | null;
@@ -12,27 +14,41 @@ function toPositiveFinite(value: unknown): number {
 }
 
 /**
- * Single source of truth for publicly displayed product price.
- * Never subtracts actualPrice - offerPrice or offerPrice - dealFee.
+ * Single source of truth for publicly displayed ShopVault product price.
+ * Verified against live Postgres records & Admin ProductFormPage field semantics:
+ * - pricingMode === 'REQUEST' -> null ("Price on Request")
+ * - catalogType === 'FIXED'   -> offerPrice (direct Selling Price)
+ * - dealModel === 'COMMISSION'-> dealFee when > 0, else offerPrice (full refund model; never subtract)
+ * - dealModel === 'MARGIN'    -> actualPrice - offerPrice (ProductFormPage stores "User Cashback" in offerPrice)
  */
 export function getPublicVisiblePrice(
   product: PublicPriceInput | null | undefined,
-): number {
-  const model = String(
-    product?.dealModel || product?.adminEarningType || '',
-  ).toUpperCase();
-  const offer = toPositiveFinite(product?.offerPrice);
-  const dealFee = toPositiveFinite(product?.dealFee);
-  const actual = toPositiveFinite(product?.actualPrice);
+): number | null {
+  if (!product) return 0;
+  const pricingMode = String(product.pricingMode || '').toUpperCase();
+  if (pricingMode === 'REQUEST') return null;
 
-  // Commission deal: user visible price is DEAL FEE (full refund model)
-  if (model === 'COMMISSION') {
-    if (dealFee > 0) return dealFee;
-    if (offer > 0 && offer < actual) return offer; // legacy fallback
+  const catalogType = String(product.catalogType || 'NORMAL').toUpperCase();
+  const model = String(
+    product.dealModel || product.adminEarningType || '',
+  ).toUpperCase();
+  const offer = toPositiveFinite(product.offerPrice);
+  const dealFee = toPositiveFinite(product.dealFee);
+  const actual = toPositiveFinite(product.actualPrice);
+
+  if (catalogType === 'FIXED') {
     return offer > 0 ? offer : 0;
   }
 
-  // Margin / Fixed deal: user visible price is OFFER/SELLING price
+  if (model === 'COMMISSION') {
+    if (dealFee > 0) return dealFee;
+    return offer > 0 ? offer : 0;
+  }
+
+  // Normal MARGIN deal: offerPrice stores Admin's "User Cashback (₹)".
+  if (actual > 0 && offer > 0 && offer < actual) {
+    return Math.max(0, actual - offer);
+  }
   if (offer > 0) return offer;
   if (dealFee > 0) return dealFee;
   return 0;
@@ -49,6 +65,6 @@ export function getPublicDiscountPercent(
 ): number {
   const mrp = getPublicMrp(product);
   const price = getPublicVisiblePrice(product);
-  if (mrp <= 0 || price <= 0 || price >= mrp) return 0;
+  if (price === null || mrp <= 0 || price <= 0 || price >= mrp) return 0;
   return Math.round(((mrp - price) / mrp) * 100);
 }

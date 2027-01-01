@@ -69,7 +69,7 @@ function truncateProductName(name: string, maxChars = 45): string {
 
 function getOptionPriceText(item: Product): string {
   const visible = getPublicVisiblePrice(item);
-  return `(${formatINR(visible)})`;
+  return visible === null ? '(Price on Request)' : `(${formatINR(visible)})`;
 }
 
 function formatRemainingHms(ms: number): string {
@@ -925,12 +925,13 @@ export function BuyNowSheet({
                     <span className="sv-label font-semibold text-accent tabular-nums">
                       {effectiveQuote
                         ? `Your Private Offer: ${formatINR(effectiveQuote.quotedOfferPrice ?? 0)}`
-                        : formatINR(
-                            getPublicVisiblePrice({
+                        : (() => {
+                            const vp = getPublicVisiblePrice({
                               ...activeProduct,
                               dealFee: activeDealFee,
-                            }),
-                          )}
+                            });
+                            return vp === null ? 'Price on Request' : formatINR(vp);
+                          })()}
                     </span>
                     {(() => {
                       const linkInfo = inspectDealProductOrderUrl(activeProduct);

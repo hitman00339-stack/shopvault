@@ -63,10 +63,16 @@ export function PublicProductCard({
   const isCommission =
     String(product.dealModel ?? product.adminEarningType ?? '').toUpperCase() ===
     'COMMISSION';
-  const visiblePrice = getPublicVisiblePrice(product);
+  const rawVisiblePrice = getPublicVisiblePrice(product);
+  const isPriceOnRequest = rawVisiblePrice === null;
+  const visiblePrice = rawVisiblePrice ?? 0;
   const mrpPrice = getPublicMrp(product);
-  const hasMrpDiscount = mrpPrice > visiblePrice && mrpPrice > 0 && visiblePrice > 0;
-  const discountPct = getPublicDiscountPercent(product);
+  const hasMrpDiscount =
+    !isPriceOnRequest &&
+    mrpPrice > visiblePrice &&
+    mrpPrice > 0 &&
+    visiblePrice > 0;
+  const discountPct = isPriceOnRequest ? 0 : getPublicDiscountPercent(product);
   const dealBadge =
     product.dealCategory === 'EXCHANGE'
       ? { label: 'Exchange', cls: 'sv-deal-badge--warning' }
@@ -157,7 +163,7 @@ export function PublicProductCard({
             aria-hidden={!isLoggedIn || undefined}
           >
             <span className="sv-price-main text-accent tabular-nums">
-              {formatINR(visiblePrice)}
+              {isPriceOnRequest ? 'Price on Request' : formatINR(visiblePrice)}
             </span>
             {hasMrpDiscount && (
               <span className="sv-micro text-ink-tertiary line-through tabular-nums">

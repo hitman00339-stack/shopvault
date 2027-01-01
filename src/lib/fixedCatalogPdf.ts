@@ -1003,10 +1003,10 @@ export async function buildFixedCatalogPdfDocument(
 
       // Price row (Rs. X + MRP strikethrough or Price on Request)
       const priceY = cardY + cardH - 48;
-      const visiblePrice = getPublicVisiblePrice(product);
+      const visiblePrice = getPublicVisiblePrice({ ...product, catalogType: 'FIXED' });
       const mrpPrice = getPublicMrp(product);
-      const pct = getPublicDiscountPercent(product);
-      if (product.pricingMode === 'REQUEST' || (product.offerPrice === null && visiblePrice <= 0)) {
+      const pct = getPublicDiscountPercent({ ...product, catalogType: 'FIXED' });
+      if (visiblePrice === null || (product.offerPrice === null && visiblePrice <= 0)) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
         doc.setTextColor(...PDF_INFO);
