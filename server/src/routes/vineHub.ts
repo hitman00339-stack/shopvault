@@ -11,6 +11,7 @@ import {
 import {
   getNirmalAdminStatus,
   isNirmalRecipient,
+  isOrderDelivered,
   notifyNirmalBoxOrParcels,
   notifyNirmalParcelOnce,
   processNirmalUnreceivedReminders,
@@ -1932,9 +1933,17 @@ async function processInboundVineEmail(
   }
 
   if (savedIsNirmal && savedStatus === 'EXPECTED') {
-    void notifyNirmalParcelOnce(savedId).catch((err) => {
-      console.warn('[vine-nirmal] inbound notify error:', err instanceof Error ? err.message : err);
-    });
+    if (isOrderDelivered(null, expectedDate, rawEmailSnippet)) {
+      await prisma.vineExpected.updateMany({
+        where: { id: savedId, nirmalNotifiedAt: null },
+        data: { nirmalNotifiedAt: new Date() },
+      });
+      console.info(`[vine-nirmal-skip-delivered] order=${orderNumber} source=inbound`);
+    } else {
+      void notifyNirmalParcelOnce(savedId).catch((err) => {
+        console.warn('[vine-nirmal] inbound notify error:', err instanceof Error ? err.message : err);
+      });
+    }
   }
 
   return { ok: true, orderNumber, memberCode };
@@ -2431,6 +2440,7 @@ router.post(
         expectedDate?: unknown;
         expectedDelivery?: unknown;
         deliveryStatus?: unknown;
+        isDelivered?: unknown;
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;
@@ -2580,6 +2590,9 @@ router.post(
           : null;
       const isUpdateOnly = body.updateOnly === true;
       const suppressNirmalAlert = body.suppressNirmalAlert === true || isUpdateOnly;
+      const incomingIsDelivered =
+        body.isDelivered === true ||
+        isOrderDelivered(deliveryStatus, sanitizeExpectedDate(body.expectedDelivery) ?? sanitizeExpectedDate(body.expectedDate), null);
       const incomingAsin =
         typeof body.asin === 'string' && /^[A-Z0-9]{10}$/i.test(body.asin.trim())
           ? body.asin.trim().toUpperCase()
@@ -3046,9 +3059,20 @@ router.post(
             updated.status === 'EXPECTED' &&
             !updated.nirmalNotifiedAt
           ) {
-            void notifyNirmalBoxOrParcels([updated.id]).catch((err) => {
-              console.warn('[vine-nirmal] manual-item upsert notify error:', err instanceof Error ? err.message : err);
-            });
+            if (
+              incomingIsDelivered ||
+              isOrderDelivered(deliveryStatus, updated.expectedDelivery || updated.expectedDate, null)
+            ) {
+              await prisma.vineExpected.updateMany({
+                where: { id: updated.id, nirmalNotifiedAt: null },
+                data: { nirmalNotifiedAt: new Date() },
+              });
+              console.info(`[vine-nirmal-skip-delivered] order=${updated.orderNumber || updated.id} source=manual-upsert`);
+            } else {
+              void notifyNirmalBoxOrParcels([updated.id]).catch((err) => {
+                console.warn('[vine-nirmal] manual-item upsert notify error:', err instanceof Error ? err.message : err);
+              });
+            }
           }
 
           res.status(200).json({
@@ -3181,6 +3205,9 @@ router.post(
             )
           : null;
 
+      const createSkipDelivered =
+        incomingIsNirmal &&
+        (incomingIsDelivered || isOrderDelivered(deliveryStatus, expectedDelivery || expectedDate, null));
       console.info(
         `[vine-sync-guard] existing=NONE incoming order=${providedOrderNo || 'AUTO'} action=CREATE`,
       );
@@ -3209,13 +3236,16 @@ router.post(
           shipToName,
           shipToAddress,
           isNirmalAddress: incomingIsNirmal,
+          ...(createSkipDelivered ? { nirmalNotifiedAt: new Date() } : {}),
           manualEntry: true,
           status: 'EXPECTED',
         },
         select: VINE_EXPECTED_SELECT,
       });
 
-      if (!suppressNirmalAlert && created.isNirmalAddress && created.status === 'EXPECTED' && !created.nirmalNotifiedAt) {
+      if (createSkipDelivered) {
+        console.info(`[vine-nirmal-skip-delivered] order=${created.orderNumber || created.id} source=manual-create`);
+      } else if (!suppressNirmalAlert && created.isNirmalAddress && created.status === 'EXPECTED' && !created.nirmalNotifiedAt) {
         void notifyNirmalParcelOnce(created.id).catch((err) => {
           console.warn('[vine-nirmal] manual-item create notify error:', err instanceof Error ? err.message : err);
         });
@@ -5214,6 +5244,7 @@ router.post(
         expectedDate?: unknown;
         expectedDelivery?: unknown;
         deliveryStatus?: unknown;
+        isDelivered?: unknown;
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;
@@ -5232,6 +5263,9 @@ router.post(
           : null;
       const isUpdateOnly = body.updateOnly === true;
       const suppressNirmalAlert = body.suppressNirmalAlert === true || isUpdateOnly;
+      const incomingIsDelivered =
+        body.isDelivered === true ||
+        isOrderDelivered(deliveryStatus, sanitizeExpectedDate(body.expectedDelivery) ?? sanitizeExpectedDate(body.expectedDate), null);
       const incomingAsin =
         typeof body.asin === 'string' && /^[A-Z0-9]{10}$/i.test(body.asin.trim())
           ? body.asin.trim().toUpperCase()
@@ -5336,9 +5370,17 @@ router.post(
       });
 
       if (created.isNirmalAddress && created.status === 'EXPECTED') {
-        void notifyNirmalParcelOnce(created.id).catch((err) => {
-          console.warn('[vine-nirmal] link-tracking notify error:', err instanceof Error ? err.message : err);
-        });
+        if (isOrderDelivered(deliveryStatus, expectedDelivery || expectedDate, null)) {
+          await prisma.vineExpected.updateMany({
+            where: { id: created.id, nirmalNotifiedAt: null },
+            data: { nirmalNotifiedAt: new Date() },
+          });
+          console.info(`[vine-nirmal-skip-delivered] order=${created.orderNumber || created.id} source=link-tracking`);
+        } else {
+          void notifyNirmalParcelOnce(created.id).catch((err) => {
+            console.warn('[vine-nirmal] link-tracking notify error:', err instanceof Error ? err.message : err);
+          });
+        }
       }
 
       res.status(201).json({ ok: true, item: serializeExpected(created) });
@@ -5637,6 +5679,7 @@ router.patch(
         expectedDate?: unknown;
         expectedDelivery?: unknown;
         deliveryStatus?: unknown;
+        isDelivered?: unknown;
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;

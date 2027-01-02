@@ -48,6 +48,48 @@ export function isNirmalRecipient(
   return false;
 }
 
+/**
+ * Returns true when an order is already Delivered (e.g. "Delivered 18 December",
+ * "Delivered on ...", deliveryStatus="Delivered").
+ * Returns false for future arrival / negated phrases ("Arriving 16 January",
+ * "Out for delivery", "Will be delivered ...", "Not delivered").
+ */
+export function isOrderDelivered(
+  deliveryStatus?: string | null,
+  expectedDelivery?: string | null,
+  rawText?: string | null,
+): boolean {
+  const ds = String(deliveryStatus ?? '').trim().toLowerCase();
+  if (ds === 'delivered') return true;
+  if (
+    ds.includes('arriving') ||
+    ds.includes('out for delivery') ||
+    ds.includes('out_for_delivery') ||
+    ds.includes('in transit') ||
+    ds.includes('shipped') ||
+    ds.includes('preparing') ||
+    ds.includes('ordered')
+  ) {
+    return false;
+  }
+
+  const checkText = (input: string | null | undefined): boolean => {
+    const t = String(input ?? '').replace(/\s+/g, ' ').trim();
+    if (!t) return false;
+    if (!/\bdelivered\b/i.test(t)) return false;
+    // Exclude future/negated phrases
+    if (/\b(?:not|never|un)\s*delivered\b/i.test(t)) return false;
+    if (/\b(?:will\s+be|to\s+be|expected\s+to\s+be)\s+delivered\b/i.test(t)) return false;
+    if (/^\s*arriving\b/i.test(t) && !/\bdelivered\b\s+(?:on\s+)?\d/i.test(t)) return false;
+    return true;
+  };
+
+  if (checkText(expectedDelivery)) return true;
+  if (checkText(deliveryStatus)) return true;
+  if (checkText(rawText)) return true;
+  return false;
+}
+
 export type NirmalPhoneResolution = {
   phone: string | null;
   source: 'env' | 'receiver' | 'linked_user' | 'user_name' | 'none';
@@ -191,6 +233,7 @@ type NirmalAlertRow = {
   trackingId: string | null;
   expectedDelivery: string | null;
   expectedDate: string | null;
+  rawEmailSnippet: string | null;
   status: string;
   isNirmalAddress: boolean;
   nirmalNotifiedAt: Date | null;
@@ -206,6 +249,7 @@ const NIRMAL_ALERT_SELECT = {
   trackingId: true,
   expectedDelivery: true,
   expectedDate: true,
+  rawEmailSnippet: true,
   status: true,
   isNirmalAddress: true,
   nirmalNotifiedAt: true,
@@ -272,7 +316,33 @@ export async function notifyNirmalBoxOrParcels(expectedIds: string[]): Promise<{
     for (const s of siblings) allRowsMap.set(s.id, s);
   }
 
-  const candidateRows = Array.from(allRowsMap.values());
+  const allCandidateRows = Array.from(allRowsMap.values());
+  const deliveredRows: NirmalAlertRow[] = [];
+  const candidateRows: NirmalAlertRow[] = [];
+  for (const row of allCandidateRows) {
+    if (isOrderDelivered(null, row.expectedDelivery || row.expectedDate, row.rawEmailSnippet)) {
+      deliveredRows.push(row);
+    } else {
+      candidateRows.push(row);
+    }
+  }
+  if (deliveredRows.length > 0) {
+    const skippedAt = new Date();
+    const deliveredIds = deliveredRows.map((r) => r.id);
+    await prisma.vineExpected.updateMany({
+      where: { id: { in: deliveredIds }, nirmalNotifiedAt: null },
+      data: { nirmalNotifiedAt: skippedAt },
+    });
+    for (const r of deliveredRows) {
+      console.info(
+        `[vine-nirmal-skip-delivered] order=${r.orderNumber || r.id} expected="${sanitizeWaLine(r.expectedDelivery || r.expectedDate, 48)}"`,
+      );
+    }
+  }
+  if (candidateRows.length === 0) {
+    return { ok: true, skipped: true, reason: 'skipped_delivered', count: 0 };
+  }
+
   const { phone } = await resolveNirmalWhatsappNumber();
   if (!phone) {
     console.info(
@@ -338,6 +408,9 @@ export async function notifyNirmalBoxOrParcels(expectedIds: string[]): Promise<{
       sanitizeWaLine(first.expectedDelivery || first.expectedDate, 48) ||
       'Not available';
     const trackingLabel = sanitizeWaLine(first.trackingId, 40) || 'Pending';
+    const statusLabel = /out\s+for\s+delivery/i.test(expectedLabel)
+      ? 'Out for delivery — awaiting receipt'
+      : 'In Transit — awaiting receipt';
 
     let caption: string;
     if (itemsToSend.length === 1) {
@@ -348,7 +421,7 @@ export async function notifyNirmalBoxOrParcels(expectedIds: string[]): Promise<{
         `• *Order No:* ${sanitizeWaLine(first.orderNumber, 40) || '—'}`,
         `• *Tracking ID:* ${trackingLabel}`,
         `• *Expected Delivery:* ${expectedLabel}`,
-        '• *Status:* In Delivery — awaiting receipt',
+        `• *Status:* ${statusLabel}`,
         '',
         'Please receive/hold this parcel and mark it in Vine Receiver.',
         `${getPublicAppUrl()}/vine-scan-receiver`,
@@ -363,6 +436,7 @@ export async function notifyNirmalBoxOrParcels(expectedIds: string[]): Promise<{
         '📦 *New Parcel Box for Nirmal Address — ShopVault*',
         `• *Tracking ID:* ${trackingLabel}`,
         `• *Expected Delivery:* ${expectedLabel}`,
+        `• *Status:* ${statusLabel}`,
         '',
         '📦 *Items in this box:*',
         ...itemLines,

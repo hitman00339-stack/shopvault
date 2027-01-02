@@ -22,6 +22,9 @@ function initPopup() {
   const listSection = document.getElementById('listSection');
   const listTitle = document.getElementById('listTitle');
   const listCount = document.getElementById('listCount');
+  const whySkippedBox = document.getElementById('whySkippedBox');
+  const whySkippedSummary = document.getElementById('whySkippedSummary');
+  const whySkippedList = document.getElementById('whySkippedList');
   const itemList = document.getElementById('itemList');
 
   if (!previewBtn || !syncBtn || !optionsBtn || !statusEl) return;
@@ -68,9 +71,45 @@ function initPopup() {
     kpiDuplicates.textContent = String(duplicates ?? 0);
   }
 
+  function renderWhySkipped(skipItems) {
+    if (!whySkippedBox || !whySkippedSummary || !whySkippedList) return;
+    while (whySkippedList.firstChild) {
+      whySkippedList.removeChild(whySkippedList.firstChild);
+    }
+    const list = Array.isArray(skipItems) ? skipItems : [];
+    if (list.length === 0) {
+      whySkippedBox.hidden = true;
+      return;
+    }
+    whySkippedSummary.textContent = `Why skipped? (${list.length})`;
+    list.slice(0, 60).forEach((raw) => {
+      const it = typeof raw === 'string' ? { orderNumber: 'Order', reason: raw, status: 'SKIPPED' } : (raw || {});
+      const row = document.createElement('div');
+      row.className = 'why-skipped-item';
+      const code = String(it.status || 'SKIPPED').trim();
+      const reason = String(it.reason || code).trim();
+      row.title = reason;
+      const badge = document.createElement('span');
+      badge.className = 'why-skipped-code';
+      badge.textContent = code;
+      row.appendChild(badge);
+      const label = [
+        it.orderNumber ? String(it.orderNumber) : '',
+        it.productTitle && it.productTitle !== 'Unknown item' ? String(it.productTitle) : '',
+      ].filter(Boolean).join(' — ');
+      const detail = reason.startsWith(code) ? reason.slice(code.length).replace(/^:\s*/, '') : reason;
+      row.appendChild(document.createTextNode(`${label ? `${label}: ` : ''}${detail || reason}`));
+      whySkippedList.appendChild(row);
+    });
+    whySkippedBox.hidden = false;
+  }
+
   function clearList() {
     while (itemList.firstChild) {
       itemList.removeChild(itemList.firstChild);
+    }
+    if (whySkippedBox) {
+      whySkippedBox.hidden = true;
     }
   }
 
@@ -119,6 +158,7 @@ function initPopup() {
     }
     if (item.receiverLocation) metaParts.push(item.receiverLocation);
     if (item.updateOnly) metaParts.push('EXPECTED update');
+    if (item.deliveryStatus) metaParts.push(item.deliveryStatus);
     if (item.shipToName) metaParts.push(`Ship to: ${item.shipToName}`);
     if (item.isNirmalAddress) metaParts.push('Nirmal Address');
 
@@ -132,6 +172,7 @@ function initPopup() {
       const reasonEl = document.createElement('div');
       reasonEl.className = kind === 'fail' ? 'reason reason--fail' : 'reason';
       reasonEl.textContent = reasonText;
+      reasonEl.title = reasonText;
       body.appendChild(reasonEl);
     }
 
@@ -219,6 +260,7 @@ function initPopup() {
         ...dupItems.map((it) => ({ it, kind: 'dup' })),
         ...failItems.map((it) => ({ it, kind: 'fail' })),
       ];
+      renderWhySkipped(skipItems);
       if (combined.length > 0) {
         listTitle.textContent = 'Preview Batch';
         listCount.textContent = `${combined.length} item(s)`;
@@ -295,6 +337,7 @@ function initPopup() {
       ...failedItems.map((it) => ({ it, kind: 'fail' })),
       ...skippedItems.map((it) => ({ it: typeof it === 'string' ? { orderNumber: 'Order', reason: it } : it, kind: 'skip' })),
     ];
+    renderWhySkipped(skippedItems);
     if (notes.length > 0) {
       listTitle.textContent = 'Skipped & Failed';
       listCount.textContent = `${notes.length}`;

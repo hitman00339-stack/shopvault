@@ -1,4 +1,4 @@
-// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.4)
+// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.5)
 // Strict per-item HTML extraction, ASIN/URL verification, recommendation stripping,
 // deterministic fingerprint deduplication, preview/confirm batch flow, and HTML-safe HTTP handling.
 // NOTE: Uses balanced-tag & regex HTML parsing instead of DOMParser because
@@ -18,7 +18,7 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.7.4';
+const PARSER_VERSION = '1.7.5';
 const PRIMARY_WINDOW_DAYS = 20; // Primary fetch filter: order date >= now - 20 days
 const FETCH_TIMEOUT_MS = 75000;
 const PUSH_TIMEOUT_MS = 75000;
@@ -282,21 +282,48 @@ function stripRecommendationSections(html) {
 // Status Classification, Order Date, ETA & Order Total Parsing
 // ---------------------------------------------------------------------
 
-function classifyDeliveryStatus(etaRaw) {
-  const text = String(etaRaw || '').toLowerCase().trim();
-  if (!text) return 'UNKNOWN';
-  if (text.includes('delivered')) return 'DELIVERED';
-  if (text.includes('out for delivery')) return 'OUT_FOR_DELIVERY';
-  if (text.includes('arriving today')) return 'ARRIVING_TODAY';
-  if (text.includes('arriving tomorrow')) return 'ARRIVING_TOMORROW';
-  if (text.includes('arriving') && /(?:today|by\s+\d)/i.test(text)) {
-    return 'ARRIVING_TODAY';
+function parseDeliveryStatusInfo(etaRaw) {
+  const rawClean = String(etaRaw || '').replace(/\s+/g, ' ').trim();
+  const text = rawClean.toLowerCase();
+  const isFutureDelivered =
+    /\b(?:will\s+be|to\s+be|expected\s+to\s+be)\s+delivered\b/i.test(text) ||
+    /\bnot\s+delivered\b/i.test(text);
+  if (text.includes('delivered') && !isFutureDelivered) {
+    return {
+      code: 'DELIVERED',
+      label: 'Delivered',
+      isDelivered: true,
+    };
   }
-  if (text.includes('arriving')) return 'ARRIVING_SOON';
-  if (text.includes('shipped') || text.includes('dispatched')) return 'SHIPPED';
-  if (text.includes('preparing') || text.includes('packing')) return 'PREPARING';
-  if (text.includes('ordered')) return 'ORDERED';
-  return 'UNKNOWN';
+  if (text.includes('out for delivery')) {
+    return { code: 'OUT_FOR_DELIVERY', label: 'Out for delivery', isDelivered: false };
+  }
+  if (text.includes('arriving today') || (text.includes('arriving') && /(?:today|by\s+\d)/i.test(text))) {
+    return { code: 'ARRIVING_TODAY', label: 'Arriving', isDelivered: false };
+  }
+  if (text.includes('arriving tomorrow')) {
+    return { code: 'ARRIVING_TOMORROW', label: 'Arriving', isDelivered: false };
+  }
+  if (text.includes('arriving') || text.includes('expected')) {
+    return { code: 'ARRIVING_SOON', label: 'Arriving', isDelivered: false };
+  }
+  if (text.includes('in transit')) {
+    return { code: 'SHIPPED', label: 'In transit', isDelivered: false };
+  }
+  if (text.includes('shipped') || text.includes('dispatched')) {
+    return { code: 'SHIPPED', label: 'Shipped', isDelivered: false };
+  }
+  if (text.includes('preparing') || text.includes('packing')) {
+    return { code: 'PREPARING', label: 'Preparing', isDelivered: false };
+  }
+  if (text.includes('ordered')) {
+    return { code: 'ORDERED', label: 'Ordered', isDelivered: false };
+  }
+  return { code: 'UNKNOWN', label: '', isDelivered: false };
+}
+
+function classifyDeliveryStatus(etaRaw) {
+  return parseDeliveryStatusInfo(etaRaw).code;
 }
 
 const MONTH_INDEX = {
@@ -351,6 +378,21 @@ function parseExpectedDeliveryDate(etaRaw, now = new Date()) {
       )
     : null;
 
+  const isDeliveredPhrase =
+    /\bdelivered\b/i.test(text) && !/\b(?:not|will\s+be|to\s+be)\s+delivered\b/i.test(text);
+  const explicitYearMatch =
+    text.match(/\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s+(20\d{2})\b/) ||
+    text.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(20\d{2})\b/);
+  if (explicitYearMatch) {
+    const isDayFirst = /^\d/.test(explicitYearMatch[1]);
+    const yDay = parseInt(isDayFirst ? explicitYearMatch[1] : explicitYearMatch[2], 10);
+    const yMonth = MONTH_INDEX[isDayFirst ? explicitYearMatch[2] : explicitYearMatch[1]];
+    const yYear = parseInt(explicitYearMatch[3], 10);
+    if (yMonth !== undefined && yDay >= 1 && yDay <= 31) {
+      return formatIsoDate(new Date(yYear, yMonth, yDay));
+    }
+  }
+
   let day = null;
   let month = null;
   if (dayMonth) {
@@ -365,10 +407,27 @@ function parseExpectedDeliveryDate(etaRaw, now = new Date()) {
     return null;
   }
 
-  let candidate = new Date(now.getFullYear(), month, day);
-  const sevenDaysAgo = new Date(base.getTime() - 7 * 24 * 60 * 60 * 1000);
-  if (candidate < sevenDaysAgo) {
-    candidate = new Date(now.getFullYear() + 1, month, day);
+  let inferredYear = now.getFullYear();
+  if (isDeliveredPhrase) {
+    // Delivered is a past event: in Jan 2027, "Delivered 18 December" -> Dec 2026
+    if (month > now.getMonth() || (month === now.getMonth() && day > now.getDate() + 1)) {
+      inferredYear -= 1;
+    }
+    return formatIsoDate(new Date(inferredYear, month, day));
+  }
+
+  // Arriving / Expected is current-or-future unless slightly in the past
+  let candidate = new Date(inferredYear, month, day);
+  if (now.getMonth() === 11 && month === 0) {
+    candidate = new Date(inferredYear + 1, month, day);
+  } else if (now.getMonth() === 0 && month === 11 && day > 1) {
+    // In Jan, "Arriving 28 December" refers to recent Dec of previous year
+    candidate = new Date(inferredYear - 1, month, day);
+  } else {
+    const thirtyDaysAgo = new Date(base.getTime() - 30 * 24 * 60 * 60 * 1000);
+    if (candidate < thirtyDaysAgo) {
+      candidate = new Date(inferredYear + 1, month, day);
+    }
   }
   return formatIsoDate(candidate);
 }
@@ -500,7 +559,7 @@ function extractOrderDate(html, now = new Date()) {
   );
 
   const placedSliceMatch = source.match(
-    /(?:order\s+placed|ordered\s+on|"orderDate"|"placedDate")[\s\S]{0,450}/i,
+    /(?:order\s+placed|ordered\s+on|"orderDate"|"placedDate")[\s\S]{0,700}/i,
   );
   if (placedSliceMatch) {
     const cleanSlice = stripTags(placedSliceMatch[0]);
@@ -1069,13 +1128,13 @@ function sanitizeProductTitle(raw) {
 function validatePreparedItem(item) {
   const orderNumber = String(item?.orderNumber || '').trim();
   if (!OUTGOING_ORDER_ID_RE.test(orderNumber)) {
-    return { valid: false, code: 'SKIPPED_AMBIGUOUS', reason: 'Invalid or missing order number' };
+    return { valid: false, code: 'SKIPPED_AMBIGUOUS', reason: 'SKIPPED_AMBIGUOUS: Invalid or missing order number' };
   }
   if (item?.ambiguous) {
     return {
       valid: false,
       code: 'SKIPPED_AMBIGUOUS',
-      reason: item.ambiguityReason || 'Ambiguous row mapping',
+      reason: `SKIPPED_AMBIGUOUS: ${item.ambiguityReason || 'Ambiguous row mapping'}`,
     };
   }
   const title = sanitizeProductTitle(item?.productTitle || '');
@@ -1083,7 +1142,7 @@ function validatePreparedItem(item) {
     return {
       valid: false,
       code: 'SKIPPED_AMBIGUOUS',
-      reason: 'Product title missing or generic label',
+      reason: 'SKIPPED_AMBIGUOUS: Product title missing or generic label',
     };
   }
   const asin = String(item?.asin || '').trim().toUpperCase();
@@ -1091,7 +1150,7 @@ function validatePreparedItem(item) {
     return {
       valid: false,
       code: 'SKIPPED_AMBIGUOUS',
-      reason: `Invalid ASIN format (${asin})`,
+      reason: `SKIPPED_AMBIGUOUS: Invalid ASIN format (${asin})`,
     };
   }
   if (item?.itemUrl) {
@@ -1100,15 +1159,15 @@ function validatePreparedItem(item) {
       return {
         valid: false,
         code: 'SKIPPED_AMBIGUOUS',
-        reason: `ASIN mismatch (${asin} vs URL ${urlAsin})`,
+        reason: `SKIPPED_AMBIGUOUS: ASIN/URL mismatch (${asin} vs ${urlAsin})`,
       };
     }
   }
   if (item?.trackingId && isLikelyShortAmazonToken(item.trackingId)) {
     return {
       valid: false,
-      code: 'SKIPPED_AMBIGUOUS',
-      reason: `Suspicious short tracking token (${item.trackingId})`,
+      code: 'SKIPPED_INVALID_TRACKING',
+      reason: `SKIPPED_INVALID_TRACKING: Invalid short tracking token (${item.trackingId})`,
     };
   }
   return { valid: true };
@@ -1254,7 +1313,11 @@ function extractSingleRowItem(rowHtml, domain, expectedOrderId = '') {
     };
   }
 
-  const asin = urlAsin || distinctAsins[0] || '';
+  const dataAsinMatch = cleanRow.match(/\bdata-asin=["'](B0[A-Z0-9]{8})["']/i);
+  const asin =
+    urlAsin ||
+    distinctAsins[0] ||
+    (dataAsinMatch ? dataAsinMatch[1].toUpperCase() : '');
 
   // Title strictly from inside this row
   const titlePatterns = [
@@ -1998,12 +2061,15 @@ function buildPreparedBatchItem({
   const pkgImage = summary.productImageUrl || pkg.imageFallback || '';
   const itemUrl = summary.itemUrl || '';
   const quantity = Math.max(1, Math.floor(Number(summary.available) || 1));
+  const statusInfo = parseDeliveryStatusInfo(pkg.etaRaw || expectedIsoDate);
   const resolvedDeliveryStatus =
-    String(deliveryStatus || '').trim().toUpperCase() ||
-    classifyDeliveryStatus(pkg.etaRaw || expectedIsoDate);
+    String(deliveryStatus || '').trim() ||
+    statusInfo.label ||
+    statusInfo.code;
+  const resolvedIsDelivered = statusInfo.isDelivered || /^delivered$/i.test(resolvedDeliveryStatus);
   const expectedDelivery =
     sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate) ||
-    formatDeliveryStatusLabel(resolvedDeliveryStatus);
+    formatDeliveryStatusLabel(statusInfo.code);
   const cleanShipToName = String(pkg.shipToName || shipToName || '').trim().slice(0, 120);
   const cleanShipToAddress = String(pkg.shipToAddress || shipToAddress || '').trim().slice(0, 240);
 
@@ -2036,6 +2102,7 @@ function buildPreparedBatchItem({
     expectedDate: expectedDelivery,
     expectedDelivery,
     deliveryStatus: resolvedDeliveryStatus,
+    isDelivered: resolvedIsDelivered,
     updateOnly: Boolean(updateOnly),
     shipToName: cleanShipToName,
     shipToAddress: cleanShipToAddress,
@@ -2076,6 +2143,7 @@ function buildPreparedBatchItem({
     syncedAt,
     ...(candidate.asin ? { asin: candidate.asin } : {}),
     ...(candidate.deliveryStatus ? { deliveryStatus: candidate.deliveryStatus } : {}),
+    isDelivered: Boolean(candidate.isDelivered),
     ...(candidate.updateOnly ? { updateOnly: true, suppressNirmalAlert: true } : {}),
     ...(candidate.isVine
       ? { isVine: true, totalAmount: 0 }
@@ -2281,8 +2349,9 @@ async function scanOrdersToBatch() {
         } else {
           skipped.push({
             orderNumber,
-            status: 'SKIPPED_CUTOFF',
-            reason: `Older than ${PRIMARY_WINDOW_DAYS} days & not EXPECTED (${enriched.orderDate})`,
+            productTitle: (card.items?.[0]?.title || '').slice(0, 100),
+            status: 'SKIPPED_OLDER_THAN_20_DAYS',
+            reason: `SKIPPED_OLDER_THAN_20_DAYS: Order date ${enriched.orderDate} (> ${PRIMARY_WINDOW_DAYS} days & not EXPECTED in Vine Hub)`,
           });
           continue;
         }
@@ -2391,8 +2460,9 @@ async function scanOrdersToBatch() {
         } else {
           skipped.push({
             orderNumber,
-            status: 'SKIPPED_CUTOFF',
-            reason: `Older than ${PRIMARY_WINDOW_DAYS} days & not EXPECTED (${resolvedOrderDate})`,
+            productTitle: (enriched.items?.[0]?.title || '').slice(0, 100),
+            status: 'SKIPPED_OLDER_THAN_20_DAYS',
+            reason: `SKIPPED_OLDER_THAN_20_DAYS: Order date ${resolvedOrderDate} (> ${PRIMARY_WINDOW_DAYS} days & not EXPECTED in Vine Hub)`,
           });
           continue;
         }
@@ -2478,8 +2548,8 @@ async function scanOrdersToBatch() {
                 skipped.push({
                   orderNumber: bi.orderNumber,
                   productTitle: bi.productTitle || 'Unknown item',
-                  status: 'SKIPPED_CUTOFF',
-                  reason: `Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
+                  status: 'SKIPPED_OLDER_THAN_20_DAYS',
+                  reason: `SKIPPED_OLDER_THAN_20_DAYS: Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
                 });
                 continue;
               }
@@ -2516,7 +2586,7 @@ async function scanOrdersToBatch() {
               shipToAddress: enriched.shipToAddress,
               receiverLocation,
               syncedAt: startedAt,
-              deliveryStatus: classifyDeliveryStatus(pkg.etaRaw || enriched.etaRaw),
+              deliveryStatus: parseDeliveryStatusInfo(pkg.etaRaw || enriched.etaRaw).label,
               updateOnly: isOldExpectedUpdate,
             });
             if (subPrepared.status === 'READY') {
@@ -2539,8 +2609,8 @@ async function scanOrdersToBatch() {
             skipped.push({
               orderNumber: pkg.orderNumber,
               productTitle: pkg.summary?.productTitle || 'Unknown item',
-              status: 'SKIPPED_CUTOFF',
-              reason: `Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
+              status: 'SKIPPED_OLDER_THAN_20_DAYS',
+              reason: `SKIPPED_OLDER_THAN_20_DAYS: Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
             });
             continue;
           }
@@ -2557,7 +2627,7 @@ async function scanOrdersToBatch() {
           shipToAddress: enriched.shipToAddress,
           receiverLocation,
           syncedAt: startedAt,
-          deliveryStatus: classifyDeliveryStatus(pkg.etaRaw || enriched.etaRaw),
+          deliveryStatus: parseDeliveryStatusInfo(pkg.etaRaw || enriched.etaRaw).label,
           updateOnly: isOldExpectedUpdate,
         });
         if (prepared.status === 'READY') {
@@ -2784,7 +2854,7 @@ async function runPushPendingBatch() {
       pushed: res.added.length + res.updated.length,
       unchanged: allDuplicates.length,
       duplicates: allDuplicates.length,
-      skipped: allSkipped.slice(0, 25).map(toCompactSummaryItem),
+      skipped: allSkipped.slice(0, 60).map(toCompactSummaryItem),
       skippedCount: allSkipped.length,
       failedItems: res.failed.slice(0, 50),
       failedCount: res.failed.length,
@@ -2848,7 +2918,7 @@ async function runRetryFailed() {
       pushed: (prev?.pushed || 0) + res.added.length + res.updated.length,
       duplicates: (prev?.duplicates || 0) + res.duplicates.length,
       unchanged: (prev?.unchanged || 0) + res.duplicates.length,
-      skipped: [...(prev?.skipped || []), ...res.skipped.map(toCompactSummaryItem)].slice(0, 25),
+      skipped: [...(prev?.skipped || []), ...res.skipped.map(toCompactSummaryItem)].slice(0, 60),
       skippedCount: (prev?.skippedCount || 0) + res.skipped.length,
       failedItems: res.failed.slice(0, 50),
       failedCount: res.failed.length,
@@ -2906,7 +2976,7 @@ async function syncAll() {
       pushed: res.added.length + res.updated.length,
       unchanged: allDuplicates.length,
       duplicates: allDuplicates.length,
-      skipped: allSkipped.slice(0, 25).map(toCompactSummaryItem),
+      skipped: allSkipped.slice(0, 60).map(toCompactSummaryItem),
       skippedCount: allSkipped.length,
       failedItems: allFailed.slice(0, 50),
       failedCount: allFailed.length,
@@ -3041,6 +3111,7 @@ if (typeof module !== 'undefined' && module.exports) {
     dedupeItemsByFingerprint,
     buildPreparedBatchItem,
     parsePushResponse,
+    parseDeliveryStatusInfo,
     classifyDeliveryStatus,
     parseExpectedDeliveryDate,
     extractOrderDate,
