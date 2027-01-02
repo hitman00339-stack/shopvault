@@ -53,7 +53,7 @@ import {
   getWhatsappSenderStatus,
   isRecentBotOutboundEcho,
   resolveOpenWaContactPhone,
-  sendWhatsAppImage,
+  sendWhatsAppImageOrText,
   sendWhatsAppText,
   type WhatsappProviderName,
 } from './whatsappSender';
@@ -1272,14 +1272,8 @@ export async function handleProductInquiry(params: {
     const caption = lines.join('\n');
     const imageUrl = resolveSendableProductImageUrl(p, params.reqBaseUrl);
 
-    if (imageUrl) {
-      const imgRes = await sendWhatsAppImage(params.fromPhone, imageUrl, caption);
-      if (imgRes.ok) {
-        return { handled: true, matchCount: 1, repliesSent: 1 };
-      }
-    }
-    const textRes = await sendWhatsAppText(params.fromPhone, caption);
-    return { handled: true, matchCount: 1, repliesSent: textRes.ok ? 1 : 0 };
+    const sendRes = await sendWhatsAppImageOrText(params.fromPhone, imageUrl, caption);
+    return { handled: true, matchCount: 1, repliesSent: sendRes.ok ? 1 : 0 };
   }
 
   const firstRef = getPublicProductUniqueRef(products[0]);

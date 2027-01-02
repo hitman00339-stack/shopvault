@@ -7,6 +7,9 @@ export interface WhatsAppSendResult {
   provider: WhatsappProviderName | null;
   status?: number;
   messageId?: string;
+  ack?: number | null;
+  pending?: boolean;
+  responseSnippet?: string;
   error?: string;
   timelocked?: boolean;
 }
@@ -25,6 +28,7 @@ export interface WhatsAppSenderStatus {
 
 const DEFAULT_GRAPH_VERSION = 'v20.0';
 const SEND_TIMEOUT_MS = 7000;
+const IMAGE_CHECK_TIMEOUT_MS = 5000;
 const CONTACT_LOOKUP_TIMEOUT_MS = 3000;
 const MAX_TEXT_LEN = 4096;
 const MAX_CAPTION_LEN = 1024;
@@ -196,16 +200,87 @@ function normalizeOutboundPhone(rawPhone: string): string | null {
   return normalizePhone(rawPhone);
 }
 
-function formatOpenWaChatId(rawRecipient: string): string | null {
+function maskRecipientForLog(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  const isLid = /@lid$/i.test(clean);
+  const digits = clean.replace(/\D/g, '');
+  const last4 = digits ? digits.slice(-4) : '????';
+  return isLid ? `••••••${last4}@lid` : `••••••${last4}`;
+}
+
+export function formatOpenWaChatId(rawRecipient: string): string | null {
   const trimmed = String(rawRecipient ?? '').trim();
   if (!trimmed) return null;
-  const jidMatch = trimmed.match(/^([0-9]+)@(lid|c\.us|s\.whatsapp\.net)$/i);
+  // Strip leading '+', spaces, dashes, and parentheses BEFORE matching JID or phone digits
+  const compact = trimmed.replace(/[\s\-()]+/g, '').replace(/^\+/, '');
+  const jidMatch = compact.match(/^([0-9]+)@(lid|c\.us|s\.whatsapp\.net)$/i);
   if (jidMatch?.[1] && jidMatch?.[2]) {
-    return `${jidMatch[1]}@${jidMatch[2].toLowerCase()}`;
+    const suffix = jidMatch[2].toLowerCase() === 'lid' ? 'lid' : 'c.us';
+    return `${jidMatch[1]}@${suffix}`;
   }
   const normalized = normalizeOutboundPhone(trimmed);
-  if (!normalized) return null;
-  return `${normalized.replace(/\D/g, '')}@c.us`;
+  if (normalized) {
+    return `${normalized.replace(/\D/g, '')}@c.us`;
+  }
+  const digits = compact.replace(/\D/g, '');
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return `91${digits}@c.us`;
+  }
+  if (digits.length === 11 && digits.startsWith('0') && /^[6-9]\d{9}$/.test(digits.slice(1))) {
+    return `91${digits.slice(1)}@c.us`;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return `${digits}@c.us`;
+  }
+  return null;
+}
+
+export async function validatePublicImageUrl(
+  rawUrl: string,
+  timeoutMs = IMAGE_CHECK_TIMEOUT_MS,
+): Promise<{ ok: boolean; status?: number; contentType?: string; reason?: string }> {
+  const clean = String(rawUrl ?? '').trim();
+  if (!/^https:\/\//i.test(clean)) {
+    return { ok: false, reason: 'not-https' };
+  }
+  const attempt = async (method: 'HEAD' | 'GET') => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(clean, {
+        method,
+        redirect: 'follow',
+        signal: controller.signal,
+        ...(method === 'GET' ? { headers: { Range: 'bytes=0-0' } } : {}),
+      });
+      const ct = String(res.headers.get('content-type') ?? '').toLowerCase();
+      if (method === 'GET' && res.body && typeof res.body.cancel === 'function') {
+        void res.body.cancel().catch(() => {});
+      }
+      return { res, ct };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    let { res, ct } = await attempt('HEAD');
+    if (res.status === 403 || res.status === 405 || res.status === 501) {
+      ({ res, ct } = await attempt('GET'));
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, contentType: ct, reason: `http-${res.status}` };
+    }
+    if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+      return { ok: false, status: res.status, contentType: ct, reason: `bad-content-type:${ct}` };
+    }
+    return { ok: true, status: res.status, contentType: ct };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      reason: isTimeout ? 'image-check-timeout' : 'image-check-error',
+    };
+  }
 }
 
 function sanitizeDiagnosticReason(
@@ -243,11 +318,79 @@ function extractMessageId(payload: Record<string, unknown> | null): string | und
     const id = (messages[0] as { id?: unknown }).id;
     if (typeof id === 'string' && id.trim()) return id.trim();
   }
-  if (typeof payload.id === 'string' && payload.id.trim()) return payload.id.trim();
-  if (typeof payload.messageId === 'string' && payload.messageId.trim()) {
-    return payload.messageId.trim();
+  const direct = [payload.id, payload.messageId];
+  const nestedData = payload.data && typeof payload.data === 'object'
+    ? (payload.data as Record<string, unknown>)
+    : null;
+  const nestedResult = payload.result && typeof payload.result === 'object'
+    ? (payload.result as Record<string, unknown>)
+    : null;
+  const nestedMsg = payload.message && typeof payload.message === 'object'
+    ? (payload.message as Record<string, unknown>)
+    : null;
+  const nestedKey = payload.key && typeof payload.key === 'object'
+    ? (payload.key as Record<string, unknown>)
+    : null;
+  const nestedDataKey = nestedData?.key && typeof nestedData.key === 'object'
+    ? (nestedData.key as Record<string, unknown>)
+    : null;
+  const candidates = [
+    ...direct,
+    nestedData?.id,
+    nestedData?.messageId,
+    nestedDataKey?.id,
+    nestedKey?.id,
+    nestedMsg?.id,
+    nestedResult?.id,
+    nestedResult?.messageId,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
   }
   return undefined;
+}
+
+function extractOpenWaAckInfo(payload: Record<string, unknown> | null): {
+  ack: number | null;
+  pending: boolean;
+} {
+  if (!payload) return { ack: null, pending: true };
+  const nestedData = payload.data && typeof payload.data === 'object'
+    ? (payload.data as Record<string, unknown>)
+    : null;
+  const nestedResult = payload.result && typeof payload.result === 'object'
+    ? (payload.result as Record<string, unknown>)
+    : null;
+  const nestedMsg = payload.message && typeof payload.message === 'object'
+    ? (payload.message as Record<string, unknown>)
+    : null;
+  const rawAckCandidates = [
+    payload.ack,
+    nestedData?.ack,
+    nestedResult?.ack,
+    nestedMsg?.ack,
+  ];
+  for (const raw of rawAckCandidates) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { ack: raw, pending: raw < 1 };
+    }
+    if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
+      const n = Number(raw.trim());
+      return { ack: n, pending: n < 1 };
+    }
+  }
+  const statusStr = String(
+    payload.status ?? nestedData?.status ?? nestedResult?.status ?? '',
+  )
+    .trim()
+    .toLowerCase();
+  if (statusStr === 'delivered' || statusStr === 'read' || statusStr === 'played' || statusStr === 'sent') {
+    return { ack: statusStr === 'sent' ? 1 : 2, pending: false };
+  }
+  if (statusStr === 'pending' || statusStr === 'queued' || statusStr === 'error' || statusStr === 'failed') {
+    return { ack: statusStr === 'error' || statusStr === 'failed' ? -1 : 0, pending: true };
+  }
+  return { ack: null, pending: true };
 }
 
 async function postJsonWithTimeout(
@@ -269,6 +412,10 @@ async function postJsonWithTimeout(
     });
     const text = await res.text();
     const payload = safeJsonParse(text);
+    const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 180);
+    const safeSnippet = secretToRedact
+      ? snippet.split(secretToRedact).join('[REDACTED]')
+      : snippet;
 
     if (!res.ok) {
       const reason = sanitizeDiagnosticReason(
@@ -294,6 +441,7 @@ async function postJsonWithTimeout(
         ok: false,
         provider,
         status: res.status,
+        responseSnippet: safeSnippet,
         error: `WhatsApp ${provider} send failed (${reason}).`,
         ...(timelocked ? { timelocked: true } : {}),
       };
@@ -323,16 +471,23 @@ async function postJsonWithTimeout(
         ok: false,
         provider,
         status: res.status,
+        responseSnippet: safeSnippet,
         error: `WhatsApp openwa send failed (${reason}).`,
         ...(timelocked ? { timelocked: true } : {}),
       };
     }
+
+    const ackInfo =
+      provider === 'openwa' ? extractOpenWaAckInfo(payload) : { ack: null, pending: false };
 
     return {
       ok: true,
       provider,
       status: res.status,
       messageId: extractMessageId(payload),
+      ack: ackInfo.ack,
+      pending: ackInfo.pending,
+      responseSnippet: safeSnippet,
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
@@ -482,15 +637,25 @@ async function sendOpenWaPayload(
   endpoint: 'send-text' | 'send-image' | 'send-document',
   body: Record<string, unknown>,
   timelockRecipient?: string,
+  logType?: 'text' | 'image+caption' | 'document' | 'fallback',
 ): Promise<WhatsAppSendResult> {
   const baseUrl = process.env.OPENWA_BASE_URL?.trim().replace(/\/+$/, '');
   const apiKey = process.env.OPENWA_API_KEY?.trim();
   const sessionId = process.env.OPENWA_SESSION_ID?.trim();
+  const resolvedType =
+    logType ||
+    (endpoint === 'send-text'
+      ? 'text'
+      : endpoint === 'send-image'
+        ? 'image+caption'
+        : 'document');
+  const jid = String(body.chatId ?? timelockRecipient ?? '').trim();
+  const masked = maskRecipientForLog(jid);
+
   if (!baseUrl || !apiKey || !sessionId) {
-    console.warn('[whatsapp-send-failed]', {
-      provider: 'openwa',
-      reason: 'unconfigured',
-    });
+    console.warn(
+      `[wa-openwa-send] to=${masked} jid=${jid} type=${resolvedType} status=0 msgId=- ack=- error=unconfigured`,
+    );
     return {
       ok: false,
       provider: 'openwa',
@@ -498,6 +663,9 @@ async function sendOpenWaPayload(
     };
   }
   if (timelockRecipient && isRecipientTimelocked(timelockRecipient)) {
+    console.warn(
+      `[wa-openwa-send] to=${masked} jid=${jid} type=${resolvedType} status=0 msgId=- ack=- error=timelocked`,
+    );
     return {
       ok: false,
       provider: 'openwa',
@@ -535,6 +703,9 @@ async function sendOpenWaPayload(
     'openwa',
     apiKey,
     timelockRecipient,
+  );
+  console.info(
+    `[wa-openwa-send] to=${masked} jid=${jid} type=${resolvedType} status=${result.status ?? 0} msgId=${result.messageId ?? '-'} ack=${result.ack ?? '-'} error=${result.error ? result.error.replace(/\s+/g, ' ').slice(0, 120) : 'none'} snippet=${result.responseSnippet ? result.responseSnippet.slice(0, 140) : '-'}`,
   );
   if (result.ok && result.messageId) {
     recordBotOutboundEcho({
@@ -608,6 +779,7 @@ export async function resolveOpenWaContactPhone(
 export async function sendWhatsAppText(
   phone: string,
   text: string,
+  options?: { isFallback?: boolean },
 ): Promise<WhatsAppSendResult> {
   const provider = getSelectedProvider();
   if (!provider) {
@@ -655,6 +827,23 @@ export async function sendWhatsAppText(
     };
   }
 
+  const logType = options?.isFallback ? 'fallback' : 'text';
+  const firstRes = await sendOpenWaPayload(
+    'send-text',
+    {
+      chatId,
+      text: bodyText,
+    },
+    chatId,
+    logType,
+  );
+  if (firstRes.ok || firstRes.timelocked) {
+    return firstRes;
+  }
+  // Retry once on transient failure / timeout
+  console.warn(
+    `[wa-openwa-send] to=${maskRecipientForLog(chatId)} jid=${chatId} type=${logType} retry=1/1 status=${firstRes.status ?? 0} error=${firstRes.error ?? 'failed'}`,
+  );
   return sendOpenWaPayload(
     'send-text',
     {
@@ -662,6 +851,7 @@ export async function sendWhatsAppText(
       text: bodyText,
     },
     chatId,
+    logType,
   );
 }
 
@@ -720,6 +910,19 @@ export async function sendWhatsAppImage(
     };
   }
 
+  const check = await validatePublicImageUrl(cleanLink, IMAGE_CHECK_TIMEOUT_MS);
+  if (!check.ok) {
+    console.warn(
+      `[wa-openwa-send] to=${maskRecipientForLog(chatId)} jid=${chatId} type=image+caption status=${check.status ?? 0} msgId=- ack=- error=${check.reason || 'image-unreachable'}`,
+    );
+    return {
+      ok: false,
+      provider,
+      status: check.status,
+      error: `Image URL unreachable (${check.reason || 'failed'}).`,
+    };
+  }
+
   return sendOpenWaPayload(
     'send-image',
     {
@@ -728,6 +931,7 @@ export async function sendWhatsAppImage(
       caption: cleanCaption,
     },
     chatId,
+    'image+caption',
   );
 }
 
@@ -742,21 +946,48 @@ export async function sendWhatsAppImageOrText(
   }
 > {
   const cleanUrl = String(imageUrl ?? '').trim();
-  if (/^https:\/\//i.test(cleanUrl)) {
-    const imgRes = await sendWhatsAppImage(phone, cleanUrl, caption);
-    if (imgRes.ok) {
-      return { ...imgRes, deliveryMode: 'image', fallbackToText: false };
-    }
+  const hasHttpsImage = /^https:\/\//i.test(cleanUrl);
+  const provider = getSelectedProvider();
+  let needsFallbackText = !hasHttpsImage;
+  let imgRes: WhatsAppSendResult | null = null;
+
+  if (hasHttpsImage) {
+    imgRes = await sendWhatsAppImage(phone, cleanUrl, caption);
     if (imgRes.timelocked) {
       return { ...imgRes, deliveryMode: 'text_fallback', fallbackToText: true };
     }
+    const openWaUnacked =
+      provider === 'openwa' &&
+      (!imgRes.messageId ||
+        imgRes.pending === true ||
+        imgRes.ack === undefined ||
+        imgRes.ack === null ||
+        imgRes.ack < 1);
+    if (imgRes.ok && !openWaUnacked) {
+      return { ...imgRes, deliveryMode: 'image', fallbackToText: false };
+    }
+    needsFallbackText = true;
+    if (provider === 'openwa') {
+      const chatId = formatOpenWaChatId(phone) || phone;
+      const reason = !imgRes.ok
+        ? imgRes.error || 'image-send-failed'
+        : !imgRes.messageId
+          ? 'missing-msgId'
+          : `unacked(${imgRes.ack ?? 'null'})`;
+      console.warn(
+        `[wa-openwa-send] to=${maskRecipientForLog(chatId)} jid=${chatId} type=fallback status=${imgRes.status ?? 0} msgId=${imgRes.messageId ?? '-'} ack=${imgRes.ack ?? '-'} error=media-fallback:${reason}`,
+      );
+    }
   }
+
   const hasImageLink = Boolean(cleanUrl && /^https?:\/\//i.test(cleanUrl));
   const fallbackCaption =
-    hasImageLink && !caption.includes(cleanUrl)
+    hasImageLink && !imgRes?.ok && !caption.includes(cleanUrl)
       ? `${caption}\n\n🖼️ Image: ${cleanUrl}`
       : caption;
-  const textRes = await sendWhatsAppText(phone, fallbackCaption);
+  const textRes = await sendWhatsAppText(phone, fallbackCaption, {
+    isFallback: needsFallbackText && hasImageLink,
+  });
   return {
     ...textRes,
     fallbackToText: hasImageLink,
