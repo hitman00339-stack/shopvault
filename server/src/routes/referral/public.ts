@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import { prisma } from '../../prisma';
+import { resolveAbsoluteAssetUrl } from '../../utils/productImage';
 import { createReferralRateLimiter } from '../../middleware/referral/rateLimit';
 import {
   generateOpaqueToken,
@@ -144,14 +145,14 @@ router.get('/campaign', async (req: Request, res: Response): Promise<void> => {
           id: p.id,
           title: p.title,
           description: p.description,
-          imageUrl: p.imageUrl,
+          imageUrl: p.imageUrl ? resolveAbsoluteAssetUrl(p.imageUrl, req) || null : null,
           stock: p.stock,
         })),
         rewards: campaign.rewards.map((r) => ({
           id: r.id,
           title: r.title,
           description: r.description,
-          imageUrl: r.imageUrl,
+          imageUrl: r.imageUrl ? resolveAbsoluteAssetUrl(r.imageUrl, req) || null : null,
           requiredEligible: r.requiredEligible,
           stock: r.stock,
         })),
