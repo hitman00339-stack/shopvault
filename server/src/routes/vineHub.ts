@@ -9,6 +9,7 @@ import {
   uploadImageToSupabase,
 } from '../utils/supabaseStorage';
 import {
+  detectNirmalRecipient,
   getNirmalAdminStatus,
   isNirmalRecipient,
   isOrderDelivered,
@@ -1846,9 +1847,10 @@ async function processInboundVineEmail(
   });
 
   const inboundShipToName = recipient ? recipient.trim().slice(0, 120) : null;
-  const inboundIsNirmal = isNirmalRecipient(inboundShipToName);
+  const inboundDetect = detectNirmalRecipient(inboundShipToName, null, recipient);
+  const inboundIsNirmal = inboundDetect.isNirmal;
   console.info(
-    `[vine-nirmal-detect] order=${orderNumber} source=inbound shipToName="${inboundShipToName ? inboundShipToName.slice(0, 32) : ''}" isNirmal=${inboundIsNirmal}`,
+    `[vine-nirmal-detect] order=${orderNumber} isNirmal=${inboundIsNirmal} reason=${inboundDetect.reason}`,
   );
   let savedId: string;
   let savedIsNirmal = inboundIsNirmal;
@@ -1858,7 +1860,7 @@ async function processInboundVineEmail(
     const isProtected = PROTECTED_VINE_STATUSES.has(existing.status);
     savedIsNirmal = isProtected
       ? Boolean(existing.isNirmalAddress)
-      : inboundShipToName
+      : inboundShipToName || recipient
         ? inboundIsNirmal
         : Boolean(existing.isNirmalAddress);
     savedStatus = existing.status;
@@ -2645,9 +2647,10 @@ router.post(
         typeof body.note === 'string' && body.note.trim()
           ? body.note.trim().slice(0, 240)
           : null;
-      const incomingIsNirmal = isNirmalRecipient(shipToName);
+      const incomingDetect = detectNirmalRecipient(shipToName, shipToAddress, null);
+      const incomingIsNirmal = incomingDetect.isNirmal;
       console.info(
-        `[vine-nirmal-detect] order=${providedOrderNoRaw || 'AUTO'} source=manual-item shipToName="${shipToName ? shipToName.slice(0, 32) : ''}" isNirmal=${incomingIsNirmal}`,
+        `[vine-nirmal-detect] order=${providedOrderNoRaw || 'AUTO'} isNirmal=${incomingIsNirmal} reason=${incomingDetect.reason}`,
       );
       const providedOrderNo = providedOrderNoRaw;
       const incomingBundleList = dedupeBundledItems(
@@ -2955,7 +2958,7 @@ router.post(
           const nextShipToAddress = shipToAddress || existingByOrder.shipToAddress;
           const nextIsNirmal = isProtectedStatus
             ? Boolean(existingByOrder.isNirmalAddress)
-            : shipToName
+            : shipToName || shipToAddress
               ? incomingIsNirmal
               : Boolean(existingByOrder.isNirmalAddress);
           const nextOrderDate = orderDate || existingByOrder.orderDate;
@@ -5295,9 +5298,10 @@ router.post(
         typeof body.shipToAddress === 'string' && body.shipToAddress.trim()
           ? body.shipToAddress.trim().slice(0, 240)
           : null;
-      const linkIsNirmal = isNirmalRecipient(shipToName);
+      const linkDetect = detectNirmalRecipient(shipToName, shipToAddress, null);
+      const linkIsNirmal = linkDetect.isNirmal;
       console.info(
-        `[vine-nirmal-detect] order=LINK:${productId} source=link-tracking shipToName="${shipToName ? shipToName.slice(0, 32) : ''}" isNirmal=${linkIsNirmal}`,
+        `[vine-nirmal-detect] order=LINK:${productId} isNirmal=${linkIsNirmal} reason=${linkDetect.reason}`,
       );
 
       if (!productId) {

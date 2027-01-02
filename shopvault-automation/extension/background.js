@@ -1,4 +1,4 @@
-// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.5)
+// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.6)
 // Strict per-item HTML extraction, ASIN/URL verification, recommendation stripping,
 // deterministic fingerprint deduplication, preview/confirm batch flow, and HTML-safe HTTP handling.
 // NOTE: Uses balanced-tag & regex HTML parsing instead of DOMParser because
@@ -18,7 +18,7 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.7.5';
+const PARSER_VERSION = '1.7.6';
 const PRIMARY_WINDOW_DAYS = 20; // Primary fetch filter: order date >= now - 20 days
 const FETCH_TIMEOUT_MS = 75000;
 const PUSH_TIMEOUT_MS = 75000;
@@ -501,16 +501,19 @@ function extractShipToInfo(html) {
   return { shipToName, shipToAddress };
 }
 
-function isNirmalShipTo(shipToName) {
-  const clean = String(shipToName || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-  if (!clean) return false;
-  if (/^nirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|pur|puram|vihar|enclave|sector|ward|city|town|district)\b/i.test(clean)) {
-    return false;
-  }
-  return /^nirmal(?:\s|$)/i.test(clean) || /\britik\s+nirmal\b/i.test(clean) || /\bnirmal\b/i.test(clean);
+function isNirmalShipTo(shipToName, shipToAddress) {
+  const check = (raw) => {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!clean || !/\bnirmal\b/i.test(clean)) return false;
+    const scrubbed = clean
+      .replace(/\bnirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|bazar|pur|puram|vihar|enclave|sector|ward|city|town|district|building|apartment|apartments|tower|residency|heights|plaza|complex|hospital|clinic|school|college|temple|mandir|chauraha|circle|square|point|park|garden|farms?|hotel|dhaba|store|shop|traders|enterprise|enterprises)\b/gi, ' ')
+      .replace(/\b(?:near|opp\.?|opposite|behind|beside|next\s+to|at\s+post|landmark|via)\s+(?:[a-z]+\s+){0,2}nirmal\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!scrubbed) return false;
+    return /\britik\s+nirmal\b/i.test(scrubbed) || /\bnirmal\b/i.test(scrubbed);
+  };
+  return check(shipToName) || check(shipToAddress);
 }
 
 function extractOrderTotalAmount(html) {
@@ -2112,7 +2115,7 @@ function buildPreparedBatchItem({
     updateOnly: Boolean(updateOnly),
     shipToName: cleanShipToName,
     shipToAddress: cleanShipToAddress,
-    isNirmalAddress: isNirmalShipTo(cleanShipToName),
+    isNirmalAddress: isNirmalShipTo(cleanShipToName, cleanShipToAddress),
     isVine: Boolean(isVine),
     totalAmount: resolvedAmount,
     receiverLocation: receiverLocation || '',
@@ -2158,7 +2161,7 @@ function buildPreparedBatchItem({
         : {}),
     ...(candidate.receiverLocation ? { receiverLocation: candidate.receiverLocation } : {}),
     shipToName: candidate.shipToName || '',
-    ...(candidate.shipToAddress ? { shipToAddress: candidate.shipToAddress } : {}),
+    shipToAddress: candidate.shipToAddress || '',
     ...(candidate.expectedDelivery ? { expectedDelivery: candidate.expectedDelivery } : {}),
     ...(candidate.sharedBoxOrder ? { sharedBoxOrder: true, ordersInPackage: candidate.ordersInPackage } : {}),
   };

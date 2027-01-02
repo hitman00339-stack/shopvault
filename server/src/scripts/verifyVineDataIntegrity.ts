@@ -138,7 +138,7 @@ async function run() {
     }
 
     if (r.status !== 'MERGED_DUPLICATE') {
-      const matchedNirmal = isNirmalRecipient(r.shipToName);
+      const matchedNirmal = isNirmalRecipient(r.shipToName, r.shipToAddress, r.recipient);
       if (matchedNirmal) {
         if (r.isNirmalAddress) nirmalFlaggedCount += 1;
         else nirmalUnflaggedCount += 1;

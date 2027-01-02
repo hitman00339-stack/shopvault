@@ -60,12 +60,17 @@ async function countSummary() {
   for (const r of rows) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;
 
-    // Strict recipient rule: ONLY check shipToName! Never check address, note, title, or rawEmailSnippet.
-    const matchesStrictNirmal = isNirmalRecipient(r.shipToName);
-    if (r.isNirmalAddress && !matchesStrictNirmal) {
+    // Field-scoped recipient rule: ONLY check shipToName, shipToAddress (place-scrubbed), and explicit recipient.
+    // Never check productTitle, description, notes, trackingId, or rawEmailSnippet body.
+    const matchesFieldNirmal = isNirmalRecipient(
+      r.shipToName,
+      r.shipToAddress,
+      r.recipient,
+    );
+    if (r.isNirmalAddress && !matchesFieldNirmal) {
       falsePositives.push(r);
     }
-    if (matchesStrictNirmal && !r.isNirmalAddress && r.status !== 'MERGED_DUPLICATE') {
+    if (matchesFieldNirmal && !r.isNirmalAddress && r.status !== 'MERGED_DUPLICATE') {
       nirmalUnflagged.push(r);
     }
 
@@ -169,7 +174,8 @@ async function run() {
           : null;
       const effectiveShipToName = r.shipToName || snippetShipTo;
       const shouldFlagNirmal =
-        !r.isNirmalAddress && isNirmalRecipient(effectiveShipToName);
+        !r.isNirmalAddress &&
+        isNirmalRecipient(effectiveShipToName, r.shipToAddress, r.recipient);
 
       const data: Record<string, unknown> = {};
       if (shouldFlagNirmal) data.isNirmalAddress = true;

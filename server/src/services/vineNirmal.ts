@@ -35,26 +35,54 @@ export function normalizeNirmalWhatsappPhone(raw: string | null | undefined): st
 }
 
 const NIRMAL_PLACE_SUFFIX_RE =
-  /^nirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|pur|puram|vihar|enclave|sector|ward|city|town|district)\b/i;
+  /\bnirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|bazar|pur|puram|vihar|enclave|sector|ward|city|town|district|building|apartment|apartments|tower|residency|heights|plaza|complex|hospital|clinic|school|college|temple|mandir|chauraha|circle|square|point|park|garden|farms?|hotel|dhaba|store|shop|traders|enterprise|enterprises)\b/gi;
+
+const NIRMAL_PLACE_PREFIX_RE =
+  /\b(?:near|opp\.?|opposite|behind|beside|next\s+to|at\s+post|landmark|via)\s+(?:[a-z]+\s+){0,2}nirmal\b/gi;
+
+function matchesNirmalNameText(raw: string | null | undefined): boolean {
+  const clean = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || !/\bnirmal\b/i.test(clean)) return false;
+  const scrubbed = clean
+    .replace(NIRMAL_PLACE_SUFFIX_RE, ' ')
+    .replace(NIRMAL_PLACE_PREFIX_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!scrubbed) return false;
+  return /\britik\s+nirmal\b/i.test(scrubbed) || /\bnirmal\b/i.test(scrubbed);
+}
 
 /**
- * Strict Nirmal shipping-recipient check.
- * Evaluates ONLY shipToName (from the order's "Ship to" line).
- * Never inspects productTitle, description, note, trackingId, rawEmailSnippet, or full address block.
- * Empty/null shipToName ALWAYS returns false.
+ * Field-scoped Nirmal recipient detection.
+ * Evaluates ONLY shipToName (primary), shipToAddress (secondary, place/landmark-scrubbed),
+ * and explicit recipientName (parsed from "Ship to:" line — never notes, titles, descriptions,
+ * trackingId, orderNumber, asin, or raw email snippet body).
  */
-export function isNirmalRecipient(shipToName?: string | null): boolean {
-  const clean = String(shipToName ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-  if (!clean) return false;
-  // Reject city/street/locality labels like "Nirmal Nagar"
-  if (NIRMAL_PLACE_SUFFIX_RE.test(clean)) return false;
-  if (/^nirmal(?:\s|$)/i.test(clean)) return true;
-  if (/\britik\s+nirmal\b/i.test(clean)) return true;
-  if (/\bnirmal\b/i.test(clean)) return true;
-  return false;
+export function detectNirmalRecipient(
+  shipToName?: string | null,
+  shipToAddress?: string | null,
+  recipientName?: string | null,
+): { isNirmal: boolean; reason: 'shipToName' | 'shipToAddress' | 'recipientName' | 'none' } {
+  if (matchesNirmalNameText(shipToName)) {
+    return { isNirmal: true, reason: 'shipToName' };
+  }
+  if (matchesNirmalNameText(shipToAddress)) {
+    return { isNirmal: true, reason: 'shipToAddress' };
+  }
+  if (matchesNirmalNameText(recipientName)) {
+    return { isNirmal: true, reason: 'recipientName' };
+  }
+  return { isNirmal: false, reason: 'none' };
+}
+
+export function isNirmalRecipient(
+  shipToName?: string | null,
+  shipToAddress?: string | null,
+  recipientName?: string | null,
+): boolean {
+  return detectNirmalRecipient(shipToName, shipToAddress, recipientName).isNirmal;
 }
 
 /**
