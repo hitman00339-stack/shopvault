@@ -1,14 +1,30 @@
 function initPopup() {
   const statusEl = document.getElementById('status');
   const lastSyncText = document.getElementById('lastSyncText');
-  const countsText = document.getElementById('countsText');
-  const skippedText = document.getElementById('skippedText');
-  const arrivingText = document.getElementById('arrivingText');
   const errorText = document.getElementById('errorText');
+
+  const kpiDetected = document.getElementById('kpiDetected');
+  const kpiReady = document.getElementById('kpiReady');
+  const kpiAdded = document.getElementById('kpiAdded');
+  const kpiSkipped = document.getElementById('kpiSkipped');
+  const kpiFailed = document.getElementById('kpiFailed');
+  const kpiDuplicates = document.getElementById('kpiDuplicates');
+
+  const previewBtn = document.getElementById('previewBtn');
   const syncBtn = document.getElementById('syncBtn');
   const optionsBtn = document.getElementById('optionsBtn');
+  const previewActions = document.getElementById('previewActions');
+  const confirmPushBtn = document.getElementById('confirmPushBtn');
+  const cancelPreviewBtn = document.getElementById('cancelPreviewBtn');
+  const retryRow = document.getElementById('retryRow');
+  const retryFailedBtn = document.getElementById('retryFailedBtn');
 
-  if (!syncBtn || !optionsBtn || !statusEl) return;
+  const listSection = document.getElementById('listSection');
+  const listTitle = document.getElementById('listTitle');
+  const listCount = document.getElementById('listCount');
+  const itemList = document.getElementById('itemList');
+
+  if (!previewBtn || !syncBtn || !optionsBtn || !statusEl) return;
 
   function formatSyncTime(iso) {
     if (!iso) return 'Never';
@@ -23,139 +39,314 @@ function initPopup() {
   }
 
   function showError(msg) {
-    errorText.textContent = String(msg || 'Sync failed.');
-    errorText.hidden = false;
-  }
-
-  function renderSyncState(syncState) {
-    if (syncState && syncState.running) {
-      syncBtn.disabled = true;
-      syncBtn.textContent = 'Syncing…';
-      const progress =
-        syncState.total > 0
-          ? ` (${syncState.current ?? 0}/${syncState.total} orders)`
-          : '';
-      const phase = syncState.phase ? ` — ${syncState.phase}` : '';
-      statusEl.textContent = `Syncing…${progress}${phase}. May take 1–5 min with 1–2s Amazon delays.`;
-      return true;
-    }
-    syncBtn.disabled = false;
-    syncBtn.textContent = 'Sync Now';
-    return false;
-  }
-
-  function renderLastSync(lastSync) {
-    if (!lastSync) {
-      lastSyncText.textContent = 'Last sync: Never';
-      countsText.textContent = 'Orders: 0 · Pushed: 0';
-      skippedText.hidden = true;
-      arrivingText.textContent = 'Arriving today: 0';
+    const clean = String(msg || '').trim();
+    if (!clean) {
       errorText.hidden = true;
       return;
     }
+    errorText.textContent = clean;
+    errorText.hidden = false;
+  }
 
-    lastSyncText.textContent = `Last sync: ${formatSyncTime(lastSync.at)}`;
-    const unchangedPart =
-      lastSync.unchanged > 0 ? ` · Unchanged: ${lastSync.unchanged}` : '';
-    countsText.textContent = `Orders: ${lastSync.count ?? 0} · Pushed: ${lastSync.pushed ?? 0}${unchangedPart}`;
-    arrivingText.textContent = `Arriving today: ${lastSync.arrivingToday ?? 0}`;
+  function setBusy(busy, labelText) {
+    previewBtn.disabled = busy;
+    syncBtn.disabled = busy;
+    confirmPushBtn.disabled = busy;
+    cancelPreviewBtn.disabled = busy;
+    retryFailedBtn.disabled = busy;
+    if (busy && labelText) {
+      statusEl.textContent = labelText;
+    }
+  }
 
-    const skipped = Array.isArray(lastSync.skipped) ? lastSync.skipped : [];
-    if (skipped.length > 0) {
-      const first = skipped[0];
-      const summary =
-        typeof first === 'string'
-          ? first
-          : `${first.orderNumber || 'Order'}: ${first.reason || 'Skipped'}`;
-      skippedText.textContent = `Skipped (${skipped.length}): ${summary}`;
-      skippedText.hidden = false;
+  function setKpis({ detected, ready, added, skipped, failed, duplicates }) {
+    kpiDetected.textContent = String(detected ?? 0);
+    kpiReady.textContent = String(ready ?? 0);
+    kpiAdded.textContent = String(added ?? 0);
+    kpiSkipped.textContent = String(skipped ?? 0);
+    kpiFailed.textContent = String(failed ?? 0);
+    kpiDuplicates.textContent = String(duplicates ?? 0);
+  }
+
+  function clearList() {
+    while (itemList.firstChild) {
+      itemList.removeChild(itemList.firstChild);
+    }
+  }
+
+  function createItemRow(item, kind) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    row.setAttribute('role', 'listitem');
+
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    const imgUrl = String(item.productImageUrl || '').trim();
+    if (/^https?:\/\//i.test(imgUrl)) {
+      const img = document.createElement('img');
+      img.src = imgUrl;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        if (img.parentNode === thumb) {
+          thumb.removeChild(img);
+          thumb.textContent = 'SV';
+        }
+      });
+      thumb.appendChild(img);
     } else {
-      skippedText.hidden = true;
+      thumb.textContent = 'SV';
+    }
+    row.appendChild(thumb);
+
+    const body = document.createElement('div');
+    body.className = 'item-body';
+
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = String(item.productTitle || item.orderNumber || 'Order item');
+    body.appendChild(title);
+
+    const metaParts = [];
+    if (item.orderNumber) metaParts.push(item.orderNumber);
+    if (item.asin) metaParts.push(`ASIN ${item.asin}`);
+    if (item.trackingId) metaParts.push(`TRK ${item.trackingId}`);
+    if (item.available) metaParts.push(`Qty ${item.available}`);
+    if (item.isVine) {
+      metaParts.push('₹0 Vine');
+    } else if (typeof item.totalAmount === 'number') {
+      metaParts.push(`₹${item.totalAmount}`);
+    }
+    if (item.receiverLocation) metaParts.push(item.receiverLocation);
+
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = metaParts.join(' · ') || 'No metadata';
+    body.appendChild(sub);
+
+    const reasonText = String(item.reason || item.error || '').trim();
+    if (reasonText) {
+      const reasonEl = document.createElement('div');
+      reasonEl.className = kind === 'fail' ? 'reason reason--fail' : 'reason';
+      reasonEl.textContent = reasonText;
+      body.appendChild(reasonEl);
+    }
+
+    row.appendChild(body);
+
+    const pill = document.createElement('span');
+    pill.className =
+      kind === 'ready'
+        ? 'pill pill--ready'
+        : kind === 'dup'
+          ? 'pill pill--dup'
+          : kind === 'fail'
+            ? 'pill pill--fail'
+            : 'pill pill--skip';
+    pill.textContent =
+      kind === 'ready'
+        ? 'Ready'
+        : kind === 'dup'
+          ? 'Dupe'
+          : kind === 'fail'
+            ? 'Failed'
+            : 'Skipped';
+    row.appendChild(pill);
+
+    return row;
+  }
+
+  function renderState(store) {
+    const syncState = store?.syncState || null;
+    const pendingBatch = store?.pendingBatch || null;
+    const lastSync = store?.lastSync || null;
+
+    if (syncState && syncState.running) {
+      const progress =
+        syncState.total > 0
+          ? ` (${syncState.current ?? 0}/${syncState.total})`
+          : '';
+      const phase = syncState.phase ? ` — ${syncState.phase}` : '';
+      setBusy(true, `Running${progress}${phase}…`);
+    } else {
+      setBusy(false);
+      if (pendingBatch) {
+        statusEl.textContent = 'Preview ready. Review items and click Confirm & Push.';
+      } else if (lastSync) {
+        const failedCount = lastSync.failedCount ?? (lastSync.failedItems?.length || 0);
+        statusEl.textContent =
+          failedCount > 0
+            ? `Last run finished with ${failedCount} failed item(s).`
+            : 'Ready to scan orders from 23 Dec 2026 onward.';
+      } else {
+        statusEl.textContent = 'Ready to scan orders from 23 Dec 2026 onward.';
+      }
+    }
+
+    clearList();
+
+    if (pendingBatch) {
+      const readyItems = Array.isArray(pendingBatch.readyItems) ? pendingBatch.readyItems : [];
+      const dupItems = Array.isArray(pendingBatch.duplicateItems) ? pendingBatch.duplicateItems : [];
+      const skipItems = Array.isArray(pendingBatch.skippedItems) ? pendingBatch.skippedItems : [];
+      const failItems = Array.isArray(pendingBatch.failedItems) ? pendingBatch.failedItems : [];
+
+      lastSyncText.textContent = `Preview scanned: ${formatSyncTime(pendingBatch.at)} · Arriving today: ${pendingBatch.arrivingToday ?? 0}`;
+      setKpis({
+        detected: pendingBatch.detectedCount ?? readyItems.length + dupItems.length + skipItems.length,
+        ready: readyItems.length,
+        added: lastSync?.added ?? 0,
+        skipped: skipItems.length,
+        failed: failItems.length,
+        duplicates: dupItems.length,
+      });
+
+      previewActions.hidden = false;
+      confirmPushBtn.textContent = `Confirm & Push (${readyItems.length})`;
+      confirmPushBtn.disabled = Boolean(syncState?.running) || readyItems.length === 0;
+      retryRow.hidden = true;
+
+      const combined = [
+        ...readyItems.map((it) => ({ it, kind: 'ready' })),
+        ...skipItems.map((it) => ({ it, kind: 'skip' })),
+        ...dupItems.map((it) => ({ it, kind: 'dup' })),
+        ...failItems.map((it) => ({ it, kind: 'fail' })),
+      ];
+      if (combined.length > 0) {
+        listTitle.textContent = 'Preview Batch';
+        listCount.textContent = `${combined.length} item(s)`;
+        combined.slice(0, 60).forEach(({ it, kind }) => itemList.appendChild(createItemRow(it, kind)));
+        listSection.hidden = false;
+      } else {
+        listSection.hidden = true;
+      }
+      showError(failItems[0]?.error || '');
+      return;
+    }
+
+    previewActions.hidden = true;
+
+    if (!lastSync) {
+      lastSyncText.textContent = 'Last sync: Never · Arriving today: 0';
+      setKpis({ detected: 0, ready: 0, added: 0, skipped: 0, failed: 0, duplicates: 0 });
+      retryRow.hidden = true;
+      listSection.hidden = true;
+      showError('');
+      return;
+    }
+
+    const failedItems = Array.isArray(lastSync.failedItems) ? lastSync.failedItems : [];
+    const skippedItems = Array.isArray(lastSync.skipped) ? lastSync.skipped : [];
+    const failedCount = lastSync.failedCount ?? failedItems.length;
+    const skippedCount = lastSync.skippedCount ?? skippedItems.length;
+    const addedCount = (lastSync.added ?? lastSync.pushed ?? 0) + (lastSync.updated ?? 0);
+
+    lastSyncText.textContent = `Last sync: ${formatSyncTime(lastSync.at)} · Arriving today: ${lastSync.arrivingToday ?? 0}`;
+    setKpis({
+      detected: lastSync.count ?? 0,
+      ready: lastSync.ready ?? 0,
+      added: addedCount,
+      skipped: skippedCount,
+      failed: failedCount,
+      duplicates: lastSync.duplicates ?? lastSync.unchanged ?? 0,
+    });
+
+    if (failedItems.some((it) => it && it.payload)) {
+      const retryableCount = failedItems.filter((it) => it && it.payload).length;
+      retryFailedBtn.textContent = `Retry Failed (${retryableCount})`;
+      retryRow.hidden = false;
+    } else {
+      retryRow.hidden = true;
+    }
+
+    const notes = [
+      ...failedItems.map((it) => ({ it, kind: 'fail' })),
+      ...skippedItems.map((it) => ({ it: typeof it === 'string' ? { orderNumber: 'Order', reason: it } : it, kind: 'skip' })),
+    ];
+    if (notes.length > 0) {
+      listTitle.textContent = 'Skipped & Failed';
+      listCount.textContent = `${notes.length}`;
+      notes.slice(0, 40).forEach(({ it, kind }) => itemList.appendChild(createItemRow(it, kind)));
+      listSection.hidden = false;
+    } else {
+      listSection.hidden = true;
     }
 
     const errs = Array.isArray(lastSync.errors) ? lastSync.errors : [];
-    if (errs.length > 0) {
-      showError(errs[0]);
-    } else {
-      errorText.hidden = true;
-    }
+    showError(errs[0] || '');
   }
 
   async function refreshPopup() {
     try {
-      const store = await chrome.storage.local.get(['lastSync', 'syncState']);
-      renderLastSync(store?.lastSync || null);
-      const isRunning = renderSyncState(store?.syncState || null);
-      if (!isRunning) {
-        statusEl.textContent = 'Ready to sync orders from 23 Dec 2026 onward.';
-      }
+      const store = await chrome.storage.local.get(['lastSync', 'syncState', 'pendingBatch']);
+      renderState(store || {});
     } catch (err) {
       showError(`Could not read sync status: ${err?.message || String(err)}`);
     }
   }
 
-  function sendSyncMessage() {
+  function sendRuntimeMessage(payload) {
     return new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ type: 'SYNC_NOW' }, (response) => {
+        chrome.runtime.sendMessage(payload, (response) => {
           const lastErr = chrome.runtime.lastError;
           if (lastErr) {
             resolve({
               ok: false,
-              reason: lastErr.message || 'Could not reach background service worker.',
+              reason: lastErr.message || 'Could not reach background worker.',
             });
             return;
           }
           resolve(response || { ok: false, reason: 'No response from background worker.' });
         });
       } catch (err) {
-        resolve({
-          ok: false,
-          reason: err?.message || 'Failed to send SYNC_NOW message.',
-        });
+        resolve({ ok: false, reason: err?.message || 'Failed to send message.' });
       }
     });
   }
 
-  syncBtn.addEventListener('click', async () => {
-    syncBtn.disabled = true;
-    syncBtn.textContent = 'Syncing…';
-    errorText.hidden = true;
-    statusEl.textContent =
-      'Syncing… This may take 1–5 min due to 1–2s Amazon delays. Keep Chrome open.';
-
-    let keepDisabled = false;
-    try {
-      const res = await sendSyncMessage();
-      if (res && res.alreadyRunning) {
-        keepDisabled = true;
-        statusEl.textContent =
-          res.reason || 'Sync is already running (may take 1–5 min). Please wait…';
-        return;
-      }
-
-      await refreshPopup();
-
-      if (!res || res.ok === false) {
-        const msg =
-          res?.reason ||
-          (Array.isArray(res?.errors) && res.errors[0]) ||
-          'Sync failed.';
-        statusEl.textContent = 'Sync finished with an error.';
-        showError(msg);
-      } else {
-        statusEl.textContent = `Done — Orders: ${res.count ?? 0}, Pushed: ${res.pushed ?? 0}${res.unchanged ? `, Unchanged: ${res.unchanged}` : ''}.`;
-      }
-    } catch (err) {
-      const msg = err?.message || String(err);
-      statusEl.textContent = 'Sync failed.';
-      showError(msg);
-    } finally {
-      if (!keepDisabled) {
-        syncBtn.disabled = false;
-        syncBtn.textContent = 'Sync Now';
-      }
+  async function runAction(type, busyLabel) {
+    showError('');
+    setBusy(true, busyLabel);
+    const res = await sendRuntimeMessage({ type });
+    await refreshPopup();
+    if (res && res.alreadyRunning) {
+      setBusy(true, res.reason || 'Already running. Please wait…');
+      return;
     }
+    if (!res || res.ok === false) {
+      const msg =
+        res?.reason ||
+        (Array.isArray(res?.errors) && res.errors[0]) ||
+        'Action failed.';
+      showError(msg);
+      return;
+    }
+    if (res.preview) {
+      statusEl.textContent = `Preview ready: ${res.ready ?? 0} ready, ${res.duplicates ?? 0} duplicate, ${res.skipped ?? 0} skipped.`;
+    } else {
+      statusEl.textContent = `Done — Added/Updated: ${res.pushed ?? 0}, Duplicates: ${res.duplicates ?? 0}, Skipped: ${res.skippedCount ?? 0}, Failed: ${res.failedCount ?? 0}.`;
+    }
+  }
+
+  previewBtn.addEventListener('click', () => {
+    void runAction('PREVIEW_SYNC', 'Scanning orders for preview…');
+  });
+
+  syncBtn.addEventListener('click', () => {
+    void runAction('SYNC_NOW', 'Scanning & syncing orders…');
+  });
+
+  confirmPushBtn.addEventListener('click', () => {
+    void runAction('PUSH_PENDING_BATCH', 'Pushing previewed batch…');
+  });
+
+  cancelPreviewBtn.addEventListener('click', () => {
+    void runAction('CLEAR_PREVIEW', 'Clearing preview…');
+  });
+
+  retryFailedBtn.addEventListener('click', () => {
+    void runAction('RETRY_FAILED', 'Retrying failed items…');
   });
 
   optionsBtn.addEventListener('click', () => {
@@ -165,14 +356,8 @@ function initPopup() {
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
-      if (changes.lastSync) {
-        renderLastSync(changes.lastSync.newValue || null);
-      }
-      if (changes.syncState) {
-        const running = renderSyncState(changes.syncState.newValue || null);
-        if (!running && syncBtn.disabled === false) {
-          void refreshPopup();
-        }
+      if (changes.lastSync || changes.syncState || changes.pendingBatch) {
+        void refreshPopup();
       }
     });
   }

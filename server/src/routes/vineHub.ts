@@ -2249,6 +2249,14 @@ router.post(
         return;
       }
       const isExtensionRequest = Boolean(req.header('x-api-key')?.trim());
+      if (isExtensionRequest && !providedOrderNoRaw) {
+        res.status(400).json({
+          ok: false,
+          code: 'SKIPPED_AMBIGUOUS',
+          error: 'orderNumber is required for extension sync.',
+        });
+        return;
+      }
       const sanitizedTitle = sanitizeIncomingParcelTitle(
         rawProductTitle,
         isAmazonOrderNo,
