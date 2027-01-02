@@ -340,6 +340,11 @@ const VINE_EXPECTED_SELECT = {
   id: true,
   memberCode: true,
   orderNumber: true,
+  asin: true,
+  sourceAccount: true,
+  sourceAccountDisplay: true,
+  orderPlacedAt: true,
+  deliveryStatus: true,
   productTitle: true,
   productImageUrl: true,
   category: true,
@@ -393,6 +398,9 @@ const VINE_LOG_SELECT = {
   expectedId: true,
   orderNumber: true,
   memberCode: true,
+  sourceAccount: true,
+  shipToName: true,
+  orderPlacedAt: true,
   productTitle: true,
   productImageUrl: true,
   receivedBy: true,
@@ -732,6 +740,46 @@ function pickBetterEta(
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
+const LEDGER_ORDER_BY = [
+  { orderPlacedAt: { sort: 'desc' as const, nulls: 'last' as const } },
+  { createdAt: 'desc' as const },
+];
+
+function normalizeSourceAccountInput(
+  rawAccount?: unknown,
+  rawDisplay?: unknown,
+): { sourceAccount: string | null; sourceAccountDisplay: string | null } {
+  const s = `${String(rawAccount ?? '')} ${String(rawDisplay ?? '')}`.trim().toLowerCase();
+  if (s.includes('rajat')) return { sourceAccount: 'rajat', sourceAccountDisplay: 'Rajat' };
+  if (s.includes('vikas')) return { sourceAccount: 'vikas', sourceAccountDisplay: 'Vikas' };
+  if (s.includes('satyendra')) return { sourceAccount: 'satyendra', sourceAccountDisplay: 'Satyendra' };
+  return { sourceAccount: null, sourceAccountDisplay: null };
+}
+
+function parseOrderPlacedAtInput(
+  rawOrderPlacedAt?: unknown,
+  fallbackOrderDate?: string | null,
+): Date | null {
+  const tryParse = (val: unknown): Date | null => {
+    const s = String(val ?? '').trim();
+    if (!s) return null;
+    if (
+      /\b(?:arriving|delivered|out\s+for\s+delivery|expected)\b/i.test(s) &&
+      !/\b(?:order\s+placed|ordered\s+on)\b/i.test(s)
+    ) {
+      return null;
+    }
+    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+      const d = new Date(s);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const utc = parseParcelOrderDateUtc(s);
+    if (utc === null) return null;
+    return new Date(utc);
+  };
+  return tryParse(rawOrderPlacedAt) ?? tryParse(fallbackOrderDate);
+}
+
 const PROTECTED_VINE_STATUSES = new Set([
   'RECEIVED',
   'SENT',
@@ -1030,6 +1078,11 @@ function serializeExpected(row: {
   id: string;
   memberCode: string | null;
   orderNumber: string | null;
+  asin?: string | null;
+  sourceAccount?: string | null;
+  sourceAccountDisplay?: string | null;
+  orderPlacedAt?: Date | null;
+  deliveryStatus?: string | null;
   productTitle: string;
   productImageUrl: string | null;
   category?: string | null;
@@ -1084,6 +1137,11 @@ function serializeExpected(row: {
     id: row.id,
     memberCode: row.memberCode ?? null,
     orderNumber: row.orderNumber ?? '',
+    asin: row.asin ?? null,
+    sourceAccount: row.sourceAccount ?? null,
+    sourceAccountDisplay: row.sourceAccountDisplay ?? null,
+    orderPlacedAt: row.orderPlacedAt ? row.orderPlacedAt.toISOString() : null,
+    deliveryStatus: row.deliveryStatus ?? null,
     last4: digits ? digits.slice(-4) : trackingClean.slice(-4),
     trackingLast6,
     manualEntry: Boolean(row.manualEntry),
@@ -2453,6 +2511,9 @@ router.post(
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;
+        sourceAccount?: unknown;
+        sourceAccountDisplay?: unknown;
+        orderPlacedAt?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
         sharedBoxOrder?: unknown;
@@ -2599,6 +2660,14 @@ router.post(
           : null;
       const isUpdateOnly = body.updateOnly === true;
       const suppressNirmalAlert = body.suppressNirmalAlert === true || isUpdateOnly;
+      const { sourceAccount, sourceAccountDisplay } = normalizeSourceAccountInput(
+        body.sourceAccount,
+        body.sourceAccountDisplay,
+      );
+      const orderPlacedAt = parseOrderPlacedAtInput(
+        body.orderPlacedAt,
+        typeof body.orderDate === 'string' ? body.orderDate : null,
+      );
       const incomingIsDelivered =
         body.isDelivered === true ||
         isOrderDelivered(deliveryStatus, sanitizeExpectedDate(body.expectedDelivery) ?? sanitizeExpectedDate(body.expectedDate), null);
@@ -2988,7 +3057,33 @@ router.post(
             if (!existingByOrder.trackingId && nextTrackingId) {
               updateData.trackingId = nextTrackingId;
             }
+            if (!existingByOrder.sourceAccount && sourceAccount) {
+              updateData.sourceAccount = sourceAccount;
+              updateData.sourceAccountDisplay = sourceAccountDisplay;
+            }
+            if (!existingByOrder.orderPlacedAt && orderPlacedAt) {
+              updateData.orderPlacedAt = orderPlacedAt;
+            }
+            if (!existingByOrder.asin && incomingAsin) {
+              updateData.asin = incomingAsin;
+            }
+            if (!existingByOrder.deliveryStatus && deliveryStatus) {
+              updateData.deliveryStatus = deliveryStatus;
+            }
           } else {
+            if (!existingByOrder.sourceAccount && sourceAccount) {
+              updateData.sourceAccount = sourceAccount;
+              updateData.sourceAccountDisplay = sourceAccountDisplay;
+            }
+            if (!existingByOrder.orderPlacedAt && orderPlacedAt) {
+              updateData.orderPlacedAt = orderPlacedAt;
+            }
+            if (!existingByOrder.asin && incomingAsin) {
+              updateData.asin = incomingAsin;
+            }
+            if (deliveryStatus && deliveryStatus !== existingByOrder.deliveryStatus) {
+              updateData.deliveryStatus = deliveryStatus;
+            }
             if (!isUpdateOnly && nextTitle !== existingByOrder.productTitle) {
               updateData.productTitle = nextTitle;
             }
@@ -3233,6 +3328,11 @@ router.post(
           assignedToName: null,
           assignedToType: null,
           orderNumber: providedOrderNo || generateManualOrderNumber(),
+          asin: incomingAsin,
+          sourceAccount,
+          sourceAccountDisplay,
+          orderPlacedAt,
+          deliveryStatus,
           productTitle,
           productImageUrl: createBundlePatch?.productImageUrl ?? productImageUrl,
           category,
@@ -3493,12 +3593,15 @@ router.get(
         };
       }
 
+      const rawSort = String(req.query.sort ?? '').trim().toLowerCase();
       const orderBy =
-        validStatus === 'EXPECTED'
-          ? [{ expectedDate: 'asc' as const }, { createdAt: 'asc' as const }]
-          : validStatus === 'SENT'
-            ? [{ sentAt: 'desc' as const }, { updatedAt: 'desc' as const }]
-            : [{ receivedAt: 'desc' as const }, { createdAt: 'desc' as const }];
+        validStatus === 'RECEIVED' && rawSort !== 'orderplacedat'
+          ? [{ receivedAt: 'desc' as const }, ...LEDGER_ORDER_BY]
+          : validStatus === 'SENT' && rawSort !== 'orderplacedat'
+            ? [{ sentAt: 'desc' as const }, ...LEDGER_ORDER_BY]
+            : rawSort === 'receivedat'
+              ? [{ receivedAt: 'desc' as const }, ...LEDGER_ORDER_BY]
+              : LEDGER_ORDER_BY;
 
       const includeToday =
         String(req.query.receivedToday ?? req.query.includeToday ?? '').trim() === '1' ||
@@ -4023,6 +4126,9 @@ router.post(
             expectedId: row.id,
             orderNumber: row.orderNumber,
             memberCode: row.memberCode,
+            sourceAccount: row.sourceAccount ?? null,
+            shipToName: row.shipToName ?? null,
+            orderPlacedAt: row.orderPlacedAt ?? null,
             productTitle: row.productTitle,
             productImageUrl: row.productImageUrl,
             receivedBy: actorName,
@@ -4379,6 +4485,9 @@ router.post(
             expectedId: row.id,
             orderNumber: row.orderNumber,
             memberCode: row.memberCode,
+            sourceAccount: row.sourceAccount ?? null,
+            shipToName: row.shipToName ?? null,
+            orderPlacedAt: row.orderPlacedAt ?? null,
             productTitle: row.productTitle,
             productImageUrl: row.productImageUrl,
             receivedBy: 'Admin',
@@ -4537,6 +4646,15 @@ router.get(
         ];
       }
 
+      const sourceAcctFilter = String(req.query.sourceAccount ?? '').trim().toLowerCase();
+      if (sourceAcctFilter && ['rajat', 'vikas', 'satyendra'].includes(sourceAcctFilter)) {
+        where.sourceAccount = sourceAcctFilter;
+      }
+      const listSort = String(req.query.sort ?? '').trim().toLowerCase();
+      const listOrderBy =
+        listSort === 'receivedat'
+          ? [{ receivedAt: 'desc' as const }, ...LEDGER_ORDER_BY]
+          : LEDGER_ORDER_BY;
       const [
         rows,
         total,
@@ -4552,7 +4670,7 @@ router.get(
         prisma.vineExpected.findMany({
           where,
           select: VINE_EXPECTED_SELECT,
-          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          orderBy: listOrderBy,
           take: limit,
           skip,
         }),
@@ -5264,6 +5382,9 @@ router.post(
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;
+        sourceAccount?: unknown;
+        sourceAccountDisplay?: unknown;
+        orderPlacedAt?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
       };
@@ -5362,12 +5483,19 @@ router.post(
       console.info(
         `[vine-sync-guard] source=link-tracking existing=NONE productId=${product.id} action=CREATE`,
       );
+      const linkAcct = normalizeSourceAccountInput(body.sourceAccount, body.sourceAccountDisplay);
+      const linkOrderPlacedAt = parseOrderPlacedAtInput(body.orderPlacedAt, null);
       const created = await prisma.vineExpected.create({
         data: {
           memberCode: null,
           assignedToName: null,
           assignedToType: null,
           orderNumber: generateManualOrderNumber(),
+          asin: incomingAsin,
+          sourceAccount: linkAcct.sourceAccount,
+          sourceAccountDisplay: linkAcct.sourceAccountDisplay,
+          orderPlacedAt: linkOrderPlacedAt,
+          deliveryStatus,
           linkedProductId: product.id,
           trackingId,
           productTitle: product.name,
@@ -5703,6 +5831,9 @@ router.patch(
         updateOnly?: unknown;
         suppressNirmalAlert?: unknown;
         asin?: unknown;
+        sourceAccount?: unknown;
+        sourceAccountDisplay?: unknown;
+        orderPlacedAt?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
         sharedBoxOrder?: unknown;
@@ -6028,6 +6159,152 @@ router.use(
 // 16. Receiver-wise PDF JSON Data & Nirmal WhatsApp Alert/Report APIs
 // ---------------------------------------------------------------------
 
+// ---------------------------------------------------------------------
+// 17. GET /api/vine-hub/ledger (Admin JWT or Admin PIN)
+//     Full spreadsheet ledger across Rajat / Vikas / Satyendra ordered by orderPlacedAt DESC
+// ---------------------------------------------------------------------
+
+router.get(
+  '/ledger',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const page = Math.max(1, parseInt(String(req.query.page ?? '1'), 10) || 1);
+      const rawLimit = parseInt(String(req.query.limit ?? '50'), 10) || 50;
+      const limit = Math.min(200, Math.max(1, rawLimit));
+      const skip = (page - 1) * limit;
+
+      const sourceAccountRaw = String(req.query.sourceAccount ?? 'all').trim().toLowerCase();
+      const rawStatus = String(req.query.status ?? 'ALL').trim().toUpperCase();
+      const receiverFilter = String(req.query.receiver ?? '').trim();
+      const shipToSearch = String(req.query.shipToSearch ?? '').trim();
+      const fromDate = String(req.query.fromDate ?? '').trim();
+      const toDate = String(req.query.toDate ?? '').trim();
+      const q = String(req.query.q ?? '').trim();
+      const sort = String(req.query.sort ?? 'orderPlacedAt').trim().toLowerCase();
+
+      const where: Record<string, unknown> = {
+        status: { not: 'MERGED_DUPLICATE' },
+      };
+      if (['rajat', 'vikas', 'satyendra'].includes(sourceAccountRaw)) {
+        where.sourceAccount = sourceAccountRaw;
+      }
+      if (rawStatus === 'COMPLETED') {
+        where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
+      } else if (['EXPECTED', 'RECEIVED', 'SENT'].includes(rawStatus)) {
+        where.status = rawStatus;
+      }
+      const andClauses: Array<Record<string, unknown>> = [];
+      if (receiverFilter && receiverFilter.toLowerCase() !== 'all') {
+        andClauses.push({
+          OR: [
+            { receivedByReceiverName: { equals: receiverFilter, mode: 'insensitive' } },
+            { sentByReceiverName: { equals: receiverFilter, mode: 'insensitive' } },
+          ],
+        });
+      }
+      if (shipToSearch) {
+        andClauses.push({
+          OR: [
+            { shipToName: { contains: shipToSearch, mode: 'insensitive' } },
+            { shipToAddress: { contains: shipToSearch, mode: 'insensitive' } },
+          ],
+        });
+      }
+      if (q) {
+        andClauses.push({
+          OR: [
+            { orderNumber: { contains: q, mode: 'insensitive' } },
+            { asin: { contains: q, mode: 'insensitive' } },
+            { productTitle: { contains: q, mode: 'insensitive' } },
+            { trackingId: { contains: q, mode: 'insensitive' } },
+            { shipToName: { contains: q, mode: 'insensitive' } },
+            { shipToAddress: { contains: q, mode: 'insensitive' } },
+            { sourceAccountDisplay: { contains: q, mode: 'insensitive' } },
+          ],
+        });
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+        const range: Record<string, Date> = {};
+        if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+          range.gte = new Date(`${fromDate}T00:00:00.000Z`);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+          range.lte = new Date(`${toDate}T23:59:59.999Z`);
+        }
+        andClauses.push({
+          OR: [
+            { orderPlacedAt: range },
+            { AND: [{ orderPlacedAt: null }, { createdAt: range }] },
+          ],
+        });
+      }
+      if (andClauses.length > 0) {
+        where.AND = andClauses;
+      }
+
+      const orderBy =
+        sort === 'receivedat'
+          ? [{ receivedAt: { sort: 'desc' as const, nulls: 'last' as const } }, ...LEDGER_ORDER_BY]
+          : LEDGER_ORDER_BY;
+
+      const [rows, total, allSummaryRows] = await Promise.all([
+        prisma.vineExpected.findMany({
+          where,
+          select: VINE_EXPECTED_SELECT,
+          orderBy,
+          take: limit,
+          skip,
+        }),
+        prisma.vineExpected.count({ where }),
+        prisma.vineExpected.findMany({
+          where: { status: { not: 'MERGED_DUPLICATE' } },
+          select: { sourceAccount: true, status: true },
+        }),
+      ]);
+
+      const byAccount = { rajat: 0, vikas: 0, satyendra: 0, unassigned: 0 };
+      const byStatus = { EXPECTED: 0, RECEIVED: 0, SENT: 0, COMPLETED: 0 };
+      for (const r of allSummaryRows) {
+        const acc = String(r.sourceAccount ?? '').toLowerCase();
+        if (acc === 'rajat') byAccount.rajat += 1;
+        else if (acc === 'vikas') byAccount.vikas += 1;
+        else if (acc === 'satyendra') byAccount.satyendra += 1;
+        else byAccount.unassigned += 1;
+
+        const st = String(r.status ?? '').toUpperCase();
+        if (st === 'EXPECTED') byStatus.EXPECTED += 1;
+        else if (st === 'RECEIVED') byStatus.RECEIVED += 1;
+        else if (st === 'SENT') byStatus.SENT += 1;
+        else if (st === 'COMPLETED' || st === 'HANDED_OVER') byStatus.COMPLETED += 1;
+      }
+
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      res.json({
+        ok: true,
+        page,
+        limit,
+        total,
+        totalPages,
+        hasMore: skip + rows.length < total,
+        summary: {
+          total: allSummaryRows.length,
+          byAccount,
+          byStatus,
+          pending: byStatus.EXPECTED,
+          received: byStatus.RECEIVED,
+          sent: byStatus.SENT,
+          completed: byStatus.COMPLETED,
+        },
+        items: rows.map(serializeExpected),
+      });
+    } catch (err) {
+      console.error('Vine ledger error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to load Vine ledger.' });
+    }
+  },
+);
+
 router.get(
   '/receiver-pdf',
   requireVineAdminOrAdminJwt,
@@ -6100,7 +6377,7 @@ router.get(
       const [rows, allForSummary] = await Promise.all([
         prisma.vineExpected.findMany({
           where,
-          orderBy: [{ createdAt: 'desc' }],
+          orderBy: LEDGER_ORDER_BY,
           select: VINE_EXPECTED_SELECT,
           take: 500,
         }),

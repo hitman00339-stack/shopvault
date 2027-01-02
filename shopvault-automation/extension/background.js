@@ -1,4 +1,4 @@
-// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.6)
+// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.8.0)
 // Strict per-item HTML extraction, ASIN/URL verification, recommendation stripping,
 // deterministic fingerprint deduplication, preview/confirm batch flow, and HTML-safe HTTP handling.
 // NOTE: Uses balanced-tag & regex HTML parsing instead of DOMParser because
@@ -10,6 +10,7 @@ const DEFAULT_CONFIG = {
   shopvaultBaseUrl: '',
   extApiKey: '',
   receiverLocation: '',
+  sourceAccount: 'auto',
   intervalMinutes: 30,
   amazonDomain: 'www.amazon.in',
 };
@@ -18,7 +19,45 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.7.6';
+const PARSER_VERSION = '1.8.0';
+
+function normalizeSourceAccount(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s.includes('rajat')) return { sourceAccount: 'rajat', sourceAccountDisplay: 'Rajat' };
+  if (s.includes('vikas')) return { sourceAccount: 'vikas', sourceAccountDisplay: 'Vikas' };
+  if (s.includes('satyendra')) return { sourceAccount: 'satyendra', sourceAccountDisplay: 'Satyendra' };
+  return { sourceAccount: '', sourceAccountDisplay: '' };
+}
+
+function detectSourceAccountFromAmazonHeader(html, fallbackSetting = 'auto') {
+  const source = String(html || '');
+  const headerPatterns = [
+    /id=["']nav-link-accountList-nav-line-1["'][^>]*>([\s\S]{0,120}?)<\/span>/i,
+    /\bhello[,!\s]+([A-Za-z][A-Za-z\s]{1,32}?)(?=[<\n"'|,]|$)/i,
+    /"customerName"\s*:\s*"([^"]{2,48})"/i,
+    /"accountHolderName"\s*:\s*"([^"]{2,48})"/i,
+  ];
+  for (const re of headerPatterns) {
+    const m = source.match(re);
+    if (m && m[1]) {
+      const hit = normalizeSourceAccount(stripTags(m[1]));
+      if (hit.sourceAccount) return hit;
+    }
+  }
+  return normalizeSourceAccount(fallbackSetting);
+}
+
+function parseOrderPlacedIsoDate(raw, now = new Date()) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  // Reject delivery/ETA strings so arriving/delivered dates never become orderPlacedAt
+  if (/\b(?:arriving|delivered|out\s+for\s+delivery|expected)\b/i.test(s) && !/\border\s+placed|ordered\s+on\b/i.test(s)) {
+    return null;
+  }
+  const utc = parseOrderPlacedDate(s, now);
+  if (utc === null) return null;
+  return new Date(utc).toISOString().slice(0, 10);
+}
 const PRIMARY_WINDOW_DAYS = 20; // Primary fetch filter: order date >= now - 20 days
 const FETCH_TIMEOUT_MS = 75000;
 const PUSH_TIMEOUT_MS = 75000;
@@ -2062,6 +2101,8 @@ function buildPreparedBatchItem({
   syncedAt,
   deliveryStatus = '',
   updateOnly = false,
+  sourceAccount = '',
+  sourceAccountDisplay = '',
 }) {
   const summary = pkg.summary;
   const cleanTitle = sanitizeProductTitle(summary.productTitle);
@@ -2098,6 +2139,9 @@ function buildPreparedBatchItem({
     resolvedAmount = orderTotalAmount;
   }
 
+  const normAcct = normalizeSourceAccount(sourceAccount || sourceAccountDisplay);
+  const orderPlacedAtIso = parseOrderPlacedIsoDate(bestOrderDate);
+
   const candidate = {
     orderNumber: pkg.orderNumber,
     parentOrderNumber: orderNumber,
@@ -2107,7 +2151,9 @@ function buildPreparedBatchItem({
     itemUrl,
     trackingId,
     available: quantity,
+    quantity,
     orderDate: bestOrderDate,
+    orderPlacedAt: orderPlacedAtIso,
     expectedDate: expectedDelivery,
     expectedDelivery,
     deliveryStatus: resolvedDeliveryStatus,
@@ -2115,9 +2161,12 @@ function buildPreparedBatchItem({
     updateOnly: Boolean(updateOnly),
     shipToName: cleanShipToName,
     shipToAddress: cleanShipToAddress,
+    sourceAccount: normAcct.sourceAccount,
+    sourceAccountDisplay: normAcct.sourceAccountDisplay,
     isNirmalAddress: isNirmalShipTo(cleanShipToName, cleanShipToAddress),
     isVine: Boolean(isVine),
     totalAmount: resolvedAmount,
+    itemAmount: typeof resolvedAmount === 'number' ? resolvedAmount : null,
     receiverLocation: receiverLocation || '',
     syncedAt,
     sharedBoxOrder: Boolean(pkg.sharedBoxOrder),
@@ -2148,9 +2197,13 @@ function buildPreparedBatchItem({
     orderNumber: candidate.orderNumber,
     productTitle: candidate.productTitle,
     available: candidate.available,
+    quantity: candidate.quantity,
     idempotencyKey: fingerprint,
     syncedAt,
     ...(candidate.asin ? { asin: candidate.asin } : {}),
+    ...(candidate.orderPlacedAt ? { orderPlacedAt: candidate.orderPlacedAt } : {}),
+    ...(candidate.sourceAccount ? { sourceAccount: candidate.sourceAccount, sourceAccountDisplay: candidate.sourceAccountDisplay } : {}),
+    ...(typeof candidate.itemAmount === 'number' ? { itemAmount: candidate.itemAmount } : {}),
     ...(candidate.deliveryStatus ? { deliveryStatus: candidate.deliveryStatus } : {}),
     isDelivered: Boolean(candidate.isDelivered),
     ...(candidate.updateOnly ? { updateOnly: true, suppressNirmalAlert: true } : {}),
@@ -2213,6 +2266,7 @@ async function scanOrdersToBatch() {
 
   const allOrders = [];
   const seenOrderIds = new Set();
+  let detectedAccount = normalizeSourceAccount(config.sourceAccount || 'auto');
   let nextPageUrl = `https://${domain}/gp/your-account/order-history?timeFilter=last30&startIndex=0`;
   let currentStartIndex = 0;
 
@@ -2237,6 +2291,11 @@ async function scanOrdersToBatch() {
         throw new Error(`Amazon order-history returned HTTP ${listRes.status}`);
       }
       break;
+    }
+
+    if (page === 0 || !detectedAccount.sourceAccount) {
+      const autoHit = detectSourceAccountFromAmazonHeader(listHtml, config.sourceAccount || 'auto');
+      if (autoHit.sourceAccount) detectedAccount = autoHit;
     }
 
     const pageOrders = parseOrderList(listHtml, domain);
@@ -2597,6 +2656,8 @@ async function scanOrdersToBatch() {
               syncedAt: startedAt,
               deliveryStatus: parseDeliveryStatusInfo(pkg.etaRaw || enriched.etaRaw).label,
               updateOnly: isOldExpectedUpdate,
+              sourceAccount: detectedAccount.sourceAccount,
+              sourceAccountDisplay: detectedAccount.sourceAccountDisplay,
             });
             if (subPrepared.status === 'READY') {
               detectedItems.push(subPrepared);
@@ -2638,6 +2699,8 @@ async function scanOrdersToBatch() {
           syncedAt: startedAt,
           deliveryStatus: parseDeliveryStatusInfo(pkg.etaRaw || enriched.etaRaw).label,
           updateOnly: isOldExpectedUpdate,
+          sourceAccount: detectedAccount.sourceAccount,
+          sourceAccountDisplay: detectedAccount.sourceAccountDisplay,
         });
         if (prepared.status === 'READY') {
           detectedItems.push(prepared);
@@ -2778,6 +2841,9 @@ function toCompactSummaryItem(item) {
     available: item.available || 1,
     totalAmount: typeof item.totalAmount === 'number' ? item.totalAmount : null,
     isVine: Boolean(item.isVine),
+    sourceAccount: item.sourceAccount || '',
+    sourceAccountDisplay: item.sourceAccountDisplay || '',
+    orderPlacedAt: item.orderPlacedAt || null,
     updateOnly: Boolean(item.updateOnly),
     deliveryStatus: item.deliveryStatus || '',
     receiverLocation: item.receiverLocation || '',
@@ -3096,6 +3162,9 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     PARSER_VERSION,
     PRIMARY_WINDOW_DAYS,
+    normalizeSourceAccount,
+    detectSourceAccountFromAmazonHeader,
+    parseOrderPlacedIsoDate,
     FETCH_TIMEOUT_MS,
     PUSH_TIMEOUT_MS,
     KEEPALIVE_INTERVAL_MS,

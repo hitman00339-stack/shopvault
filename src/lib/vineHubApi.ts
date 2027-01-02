@@ -31,6 +31,11 @@ export interface VineExpectedItem {
   id: string;
   memberCode: VineMemberCode | string | null;
   orderNumber: string;
+  asin?: string | null;
+  sourceAccount?: string | null;
+  sourceAccountDisplay?: string | null;
+  orderPlacedAt?: string | null;
+  deliveryStatus?: string | null;
   last4: string;
   trackingLast6?: string;
   manualEntry?: boolean;
@@ -286,6 +291,7 @@ export function fetchVineExpected(
   params?: {
     member?: VineMemberCode | 'ALL';
     status?: VineStatus;
+    sort?: 'orderPlacedAt' | 'receivedAt';
     q?: string;
     limit?: number;
     skip?: number;
@@ -294,6 +300,7 @@ export function fetchVineExpected(
   const qs = new URLSearchParams();
   if (params?.member && params.member !== 'ALL') qs.set('member', params.member);
   if (params?.status) qs.set('status', params.status);
+  if (params?.sort) qs.set('sort', params.sort);
   if (params?.q?.trim()) qs.set('q', params.q.trim());
   qs.set('limit', String(params?.limit ?? 50));
   qs.set('skip', String(params?.skip ?? 0));
@@ -983,6 +990,73 @@ export function createBulkManualVineItems(
     method: 'POST',
     ...resolveAdminFetchAuth(adminAuth),
     body: JSON.stringify({ text }),
+  });
+}
+
+export interface VineLedgerResponse {
+  ok: boolean;
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasMore: boolean;
+  summary: {
+    total: number;
+    byAccount: {
+      rajat: number;
+      vikas: number;
+      satyendra: number;
+      unassigned: number;
+    };
+    byStatus: {
+      EXPECTED: number;
+      RECEIVED: number;
+      SENT: number;
+      COMPLETED: number;
+    };
+    pending: number;
+    received: number;
+    sent: number;
+    completed: number;
+  };
+  items: VineExpectedItem[];
+}
+
+export function fetchVineLedger(
+  adminAuth: VineAdminAuth,
+  params?: {
+    sourceAccount?: string;
+    status?: string;
+    receiver?: string;
+    shipToSearch?: string;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    sort?: 'orderPlacedAt' | 'receivedAt';
+    page?: number;
+    limit?: number;
+  },
+): Promise<VineLedgerResponse> {
+  const qs = new URLSearchParams();
+  if (params?.sourceAccount && params.sourceAccount !== 'all') {
+    qs.set('sourceAccount', params.sourceAccount);
+  }
+  if (params?.status && params.status !== 'ALL') {
+    qs.set('status', params.status);
+  }
+  if (params?.receiver && params.receiver !== 'all') {
+    qs.set('receiver', params.receiver);
+  }
+  if (params?.shipToSearch?.trim()) qs.set('shipToSearch', params.shipToSearch.trim());
+  if (params?.fromDate) qs.set('fromDate', params.fromDate);
+  if (params?.toDate) qs.set('toDate', params.toDate);
+  if (params?.q?.trim()) qs.set('q', params.q.trim());
+  if (params?.sort) qs.set('sort', params.sort);
+  qs.set('page', String(params?.page ?? 1));
+  qs.set('limit', String(params?.limit ?? 50));
+  return vineFetch<VineLedgerResponse>(`/api/vine-hub/ledger?${qs.toString()}`, {
+    method: 'GET',
+    ...resolveAdminFetchAuth(adminAuth),
   });
 }
 

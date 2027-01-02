@@ -142,6 +142,17 @@
         </label>
 
         <label>
+          Amazon Source Account (Ordering ID)
+          <select id="sourceAccount">
+            <option value="auto">Auto-detect from Amazon header</option>
+            <option value="rajat">Rajat</option>
+            <option value="vikas">Vikas</option>
+            <option value="satyendra">Satyendra</option>
+          </select>
+          <span class="hint">Auto-detects "Hello, Rajat/Vikas/Satyendra" from Amazon; falls back to your selection.</span>
+        </label>
+
+        <label>
           Receiver Name / Location
           <input
             id="receiverLocation"

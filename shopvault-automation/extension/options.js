@@ -1,5 +1,6 @@
 const form = document.getElementById('optionsForm');
 const amazonDomainEl = document.getElementById('amazonDomain');
+const sourceAccountEl = document.getElementById('sourceAccount');
 const baseUrlEl = document.getElementById('shopvaultBaseUrl');
 const extApiKeyEl = document.getElementById('extApiKey');
 const receiverLocationEl = document.getElementById('receiverLocation');
@@ -17,6 +18,10 @@ async function restore() {
   const cfg = store?.config || {};
   amazonDomainEl.value =
     cfg.amazonDomain === 'www.amazon.com' ? 'www.amazon.com' : 'www.amazon.in';
+  if (sourceAccountEl) {
+    const sa = String(cfg.sourceAccount || 'auto').toLowerCase();
+    sourceAccountEl.value = ['rajat', 'vikas', 'satyendra', 'auto'].includes(sa) ? sa : 'auto';
+  }
   baseUrlEl.value = cfg.shopvaultBaseUrl || '';
   extApiKeyEl.value = cfg.extApiKey || '';
   receiverLocationEl.value = cfg.receiverLocation || '';
@@ -42,6 +47,7 @@ form.addEventListener('submit', async (e) => {
       amazonDomainEl.value === 'www.amazon.com'
         ? 'www.amazon.com'
         : 'www.amazon.in',
+    sourceAccount: sourceAccountEl ? sourceAccountEl.value : 'auto',
     shopvaultBaseUrl: baseUrl,
     extApiKey,
     receiverLocation: receiverLocationEl.value.trim(),

@@ -157,6 +157,8 @@ function initPopup() {
       metaParts.push(`₹${item.totalAmount}`);
     }
     if (item.receiverLocation) metaParts.push(item.receiverLocation);
+    if (item.sourceAccountDisplay) metaParts.push(`Acct: ${item.sourceAccountDisplay}`);
+    if (item.orderPlacedAt) metaParts.push(`Placed: ${String(item.orderPlacedAt).slice(0, 10)}`);
     if (item.updateOnly) metaParts.push('EXPECTED update');
     if (item.deliveryStatus) metaParts.push(item.deliveryStatus);
     if (item.shipToName) metaParts.push(`Ship to: ${item.shipToName}`);

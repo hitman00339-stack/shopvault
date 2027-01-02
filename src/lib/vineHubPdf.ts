@@ -338,9 +338,13 @@ export async function exportVineReceiverPdf(
 
   const tableRows = data.items.map((item) => [
     item.productTitle,
+    item.sourceAccountDisplay || item.sourceAccount || '—',
+    item.orderPlacedAt
+      ? formatPdfDate(item.orderPlacedAt)
+      : item.orderDate || '—',
     item.orderNumber || '—',
+    [item.shipToName, item.shipToAddress].filter(Boolean).join('\n') || '—',
     item.trackingId || item.amwb || '—',
-    item.expectedDelivery || item.expectedDate || '—',
     statusLabel(item.status),
     item.receivedAt
       ? `${formatPdfDate(item.receivedAt)}${item.receivedByReceiverName ? `\nBy: ${item.receivedByReceiverName}` : ''}`
@@ -348,11 +352,6 @@ export async function exportVineReceiverPdf(
     item.sentAt
       ? `${formatPdfDate(item.sentAt)}${item.sentByReceiverName || item.sentBy ? `\nBy: ${item.sentByReceiverName || item.sentBy}` : ''}`
       : '—',
-    item.handedOverAt
-      ? formatPdfDate(item.handedOverAt)
-      : item.approvedAt
-        ? formatPdfDate(item.approvedAt)
-        : '—',
   ]);
 
   const drawFooterAndWatermark = (pageNum: number, totalPages: number) => {
@@ -379,13 +378,14 @@ export async function exportVineReceiverPdf(
     head: [
       [
         'Product',
+        'Account',
+        'Placed',
         'Order No',
+        'Ship-To',
         'Tracking ID',
-        'Expected',
         'Status',
         'Received At / By',
         'Sent At / By',
-        'Completed At',
       ],
     ],
     body: tableRows,
@@ -409,14 +409,15 @@ export async function exportVineReceiverPdf(
     },
     alternateRowStyles: { fillColor: STRIPE },
     columnStyles: {
-      0: { cellWidth: 185, cellPadding: { top: 6, right: 4, bottom: 6, left: 30 } },
-      1: { cellWidth: 96 },
-      2: { cellWidth: 88 },
-      3: { cellWidth: 74 },
-      4: { cellWidth: 64 },
-      5: { cellWidth: 98 },
-      6: { cellWidth: 98 },
-      7: { cellWidth: 72 },
+      0: { cellWidth: 148, cellPadding: { top: 6, right: 4, bottom: 6, left: 30 } },
+      1: { cellWidth: 52 },
+      2: { cellWidth: 64 },
+      3: { cellWidth: 84 },
+      4: { cellWidth: 108 },
+      5: { cellWidth: 74 },
+      6: { cellWidth: 58 },
+      7: { cellWidth: 92 },
+      8: { cellWidth: 90 },
     },
     didDrawCell: (hookData) => {
       if (hookData.section !== 'body' || hookData.column.index !== 0) return;

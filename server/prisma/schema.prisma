@@ -367,6 +367,11 @@ model VineExpected {
   id                     String    @id @default(uuid())
   memberCode             String?
   orderNumber            String?   @unique
+  asin                   String?
+  sourceAccount          String?
+  sourceAccountDisplay   String?
+  orderPlacedAt          DateTime?
+  deliveryStatus         String?
   productTitle           String
   productImageUrl        String?
   category               String?
@@ -425,6 +430,8 @@ model VineExpected {
   @@index([shipmentId])
   @@index([linkedProductId])
   @@index([createdAt])
+  @@index([sourceAccount])
+  @@index([orderPlacedAt])
   @@map("vine_expected")
 }
 
@@ -461,6 +468,9 @@ model VineReceivedLog {
   expectedId      String?
   orderNumber     String?
   memberCode      String?
+  sourceAccount   String?
+  shipToName      String?
+  orderPlacedAt   DateTime?
   productTitle    String?
   productImageUrl String?
   receivedBy      String?

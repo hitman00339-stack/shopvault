@@ -89,6 +89,7 @@ import {
   type VineStatus,
   type VineUnknownLog,
 } from '../../lib/vineHubApi';
+import { VineLedgerTab } from '../../components/vine/VineLedgerTab';
 import {
   getDeliveredBadgeLabel,
   getUrgentEtaBadge,
@@ -98,6 +99,7 @@ import {
 
 type AdminTab =
   | 'ADD'
+  | 'LEDGER'
   | 'EXPECTED'
   | 'RECEIVED'
   | 'SENT'
@@ -109,6 +111,7 @@ type AdminTab =
   | 'RECEIVERS';
 
 const STATUS_TABS: Array<{ id: AdminTab; label: string }> = [
+  { id: 'LEDGER', label: 'All Vine Ledger' },
   { id: 'ADD', label: 'Add Parcel' },
   { id: 'EXPECTED', label: 'Pending (Unclaimed)' },
   { id: 'RECEIVED', label: 'Received at Hub' },
@@ -159,6 +162,7 @@ function formatDateOnly(iso: string | null): string {
 function isNonItemTab(tab: AdminTab): boolean {
   return (
     tab === 'ADD' ||
+    tab === 'LEDGER' ||
     tab === 'FIXED_PRODUCTS' ||
     tab === 'FIXED_SALES' ||
     tab === 'UNKNOWN' ||
@@ -241,6 +245,7 @@ function parseInitialTab(raw: string | null): AdminTab {
   const upper = (raw ?? '').trim().toUpperCase();
   if (
     upper === 'ADD' ||
+    upper === 'LEDGER' ||
     upper === 'EXPECTED' ||
     upper === 'RECEIVED' ||
     upper === 'SENT' ||
@@ -1754,6 +1759,18 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           })}
         </nav>
 
+        {/* All Vine Ledger Tab */}
+        {activeTab === 'LEDGER' && adminAuth && (
+          <VineLedgerTab
+            adminAuth={adminAuth}
+            authKey={authKey}
+            receivers={(receiverSummaryData?.receiversSummary ?? [])
+              .filter((r) => r.key !== 'NIRMAL_ADDRESS')
+              .map((r) => r.name)}
+            onSelectItem={openEditItemModal}
+          />
+        )}
+
         {/* Add Parcel Tab (Single + Bulk Manual Entry) */}
         {activeTab === 'ADD' && (
           <section aria-label="Add expected Vine parcels manually" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -2238,6 +2255,9 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                                     ? 'Completed'
                                     : 'Pending'}
                             </Chip>
+                            {item.sourceAccountDisplay && (
+                              <Chip tone="info">{item.sourceAccountDisplay}</Chip>
+                            )}
                             {item.manualEntry && (
                               <Chip tone="neutral">Manual</Chip>
                             )}
@@ -2381,17 +2401,22 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                               AMWB: {item.amwb}
                             </span>
                           )}
-                          {item.orderDate && (
+                          {item.orderPlacedAt ? (
+                            <span className="sv-micro tabular-nums">
+                              Placed: {formatDateTime(item.orderPlacedAt)}
+                            </span>
+                          ) : item.orderDate ? (
                             <span className="sv-micro tabular-nums">
                               Ordered: {item.orderDate}
                             </span>
-                          )}
+                          ) : null}
                           <span className="sv-micro tabular-nums">
                             Added: {formatDateTime(item.createdAt)}
                           </span>
-                          {item.recipient && (
+                          {(item.shipToName || item.recipient) && (
                             <span className="sv-micro">
-                              Ship-To: {item.recipient}
+                              Ship-To: {item.shipToName || item.recipient}
+                              {item.shipToAddress ? ` · ${item.shipToAddress}` : ''}
                             </span>
                           )}
                           {item.expectedDate && (

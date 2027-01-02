@@ -277,6 +277,7 @@ export function VineReceiverPage() {
   const [activeTab, setActiveTab] = useState<
     'EXPECTED' | 'RECEIVED' | 'SENT' | 'COMPLETED'
   >('EXPECTED');
+  const [sortMode, setSortMode] = useState<'orderPlacedAt' | 'receivedAt'>('orderPlacedAt');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
 
@@ -410,10 +411,11 @@ export function VineReceiverPage() {
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['vine', 'receiver', activeTab, pin, debouncedSearch, activeLimit],
+    queryKey: ['vine', 'receiver', activeTab, sortMode, pin, debouncedSearch, activeLimit],
     queryFn: () =>
       fetchVineExpected(pin, {
         status: activeTab,
+        sort: sortMode,
         q: debouncedSearch,
         limit: activeLimit,
         skip: 0,
@@ -1211,6 +1213,21 @@ export function VineReceiverPage() {
               </h2>
 
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                {item.sourceAccountDisplay && (
+                  <span className="sv-chip sv-chip--info font-semibold">
+                    {item.sourceAccountDisplay}
+                  </span>
+                )}
+                {item.isNirmalAddress && (
+                  <span className="sv-chip sv-chip--purple font-semibold">
+                    Nirmal Address
+                  </span>
+                )}
+                {item.orderPlacedAt && (
+                  <span className="sv-micro text-ink-secondary tabular-nums">
+                    Placed {formatDateTime(item.orderPlacedAt)}
+                  </span>
+                )}
                 {item.trackingId && (
                   <span className="sv-micro text-ink-secondary tabular-nums">
                     …<strong className="font-bold text-ink">{last6.toUpperCase()}</strong>
@@ -1223,6 +1240,11 @@ export function VineReceiverPage() {
                       {item.expectedDate}
                     </span>
                   )}
+                {(item.shipToName || item.shipToAddress) && (
+                  <span className="sv-micro text-ink-secondary truncate max-w-full">
+                    Ship to: {[item.shipToName, item.shipToAddress].filter(Boolean).join(' · ')}
+                  </span>
+                )}
                 {item.receivedAt && activeTab === 'RECEIVED' && (
                   <span className="sv-micro text-ink-secondary tabular-nums">
                     {formatTimeOnly(item.receivedAt)}
@@ -1393,6 +1415,7 @@ export function VineReceiverPage() {
                   type="button"
                   onClick={() => {
                     setActiveTab(tab.id);
+                    setSortMode(tab.id === 'RECEIVED' ? 'receivedAt' : 'orderPlacedAt');
                     resetPagination();
                   }}
                   aria-pressed={active}
@@ -1405,6 +1428,35 @@ export function VineReceiverPage() {
               );
             })}
           </nav>
+
+          <div className="flex items-center gap-2 pt-0.5" role="group" aria-label="Sort parcels">
+            <button
+              type="button"
+              onClick={() => {
+                setSortMode('orderPlacedAt');
+                resetPagination();
+              }}
+              aria-pressed={sortMode === 'orderPlacedAt'}
+              className={`sv-chip cursor-pointer min-h-10 px-3 ${
+                sortMode === 'orderPlacedAt' ? 'sv-chip--info' : 'sv-chip--neutral'
+              }`.trim()}
+            >
+              Recent Ordered
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSortMode('receivedAt');
+                resetPagination();
+              }}
+              aria-pressed={sortMode === 'receivedAt'}
+              className={`sv-chip cursor-pointer min-h-10 px-3 ${
+                sortMode === 'receivedAt' ? 'sv-chip--info' : 'sv-chip--neutral'
+              }`.trim()}
+            >
+              Recent Received
+            </button>
+          </div>
         </div>
       </header>
 
