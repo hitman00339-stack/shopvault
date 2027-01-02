@@ -118,6 +118,7 @@ function initPopup() {
       metaParts.push(`₹${item.totalAmount}`);
     }
     if (item.receiverLocation) metaParts.push(item.receiverLocation);
+    if (item.updateOnly) metaParts.push('EXPECTED update');
     if (item.shipToName) metaParts.push(`Ship to: ${item.shipToName}`);
     if (item.isNirmalAddress) metaParts.push('Nirmal Address');
 
@@ -183,9 +184,9 @@ function initPopup() {
         statusEl.textContent =
           failedCount > 0
             ? `Last run finished with ${failedCount} failed item(s).`
-            : 'Ready to scan orders from 23 Dec 2026 onward.';
+            : 'Ready to scan last 20 days (+ EXPECTED updates).';
       } else {
-        statusEl.textContent = 'Ready to scan orders from 23 Dec 2026 onward.';
+        statusEl.textContent = 'Ready to scan last 20 days (+ EXPECTED updates).';
       }
     }
 

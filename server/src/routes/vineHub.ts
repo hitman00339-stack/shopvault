@@ -521,6 +521,40 @@ function etaSpecificityRank(eta: string | null | undefined): number {
 }
 
 const VINE_ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
+const VINE_ASIN_RE = /\b(B0[A-Z0-9]{8})\b/i;
+
+function extractFirstAsinFromRow(row: {
+  productTitle?: string | null;
+  description?: string | null;
+  rawEmailSnippet?: string | null;
+  bundledItemsJson?: string | null;
+}): string | null {
+  const blob = [
+    row.productTitle,
+    row.description,
+    row.rawEmailSnippet,
+    row.bundledItemsJson,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const hit = blob.match(VINE_ASIN_RE);
+  return hit ? hit[1].toUpperCase() : null;
+}
+
+function formatDeliveryStatusFallback(status: string | null): string | null {
+  if (!status) return null;
+  const map: Record<string, string> = {
+    DELIVERED: 'Delivered',
+    OUT_FOR_DELIVERY: 'Out for delivery',
+    ARRIVING_TODAY: 'Arriving today',
+    ARRIVING_TOMORROW: 'Arriving tomorrow',
+    ARRIVING_SOON: 'Arriving soon',
+    SHIPPED: 'Shipped',
+    PREPARING: 'Preparing for dispatch',
+    ORDERED: 'Ordered',
+  };
+  return map[status] ?? null;
+}
 const VINE_ORDER_MONTH_INDEX: Record<string, number> = {
   jan: 0,
   january: 0,
@@ -2252,6 +2286,64 @@ router.post(
 );
 
 // ---------------------------------------------------------------------
+// 1b. GET /api/vine-hub/extension/expected (EXT_API_KEY or Admin JWT/PIN)
+//     Returns pending EXPECTED orders so the extension can safely refresh
+//     delivery status / ETA / tracking / shipTo for orders older than 20 days.
+// ---------------------------------------------------------------------
+
+router.get(
+  '/extension/expected',
+  requireManualItemAuth,
+  async (_req: Request, res: Response): Promise<void> => {
+    try {
+      const rows = await prisma.vineExpected.findMany({
+        where: {
+          status: 'EXPECTED',
+          orderNumber: { not: null },
+        },
+        select: {
+          orderNumber: true,
+          status: true,
+          trackingId: true,
+          expectedDelivery: true,
+          expectedDate: true,
+          orderDate: true,
+          shipToName: true,
+          productTitle: true,
+          description: true,
+          rawEmailSnippet: true,
+          bundledItemsJson: true,
+          isNirmalAddress: true,
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const items = rows
+        .filter((r) => Boolean(r.orderNumber && r.orderNumber.trim()))
+        .map((r) => ({
+          orderNumber: r.orderNumber!.trim(),
+          asin: extractFirstAsinFromRow(r),
+          status: 'EXPECTED',
+          trackingId: r.trackingId ?? null,
+          expectedDelivery: r.expectedDelivery ?? r.expectedDate ?? null,
+          orderDate: r.orderDate ?? null,
+          shipToName: r.shipToName ?? null,
+          isNirmalAddress: Boolean(r.isNirmalAddress),
+        }));
+
+      res.status(200).json({
+        ok: true,
+        count: items.length,
+        items,
+      });
+    } catch (err) {
+      console.error('Vine extension/expected error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to load expected orders.' });
+    }
+  },
+);
+
+// ---------------------------------------------------------------------
 // 1c. POST /api/vine-hub/manual-item (Admin JWT or Admin PIN)
 //     PRIMARY entry point: Admin manually adds expected parcel + trackingId
 // ---------------------------------------------------------------------
@@ -2274,6 +2366,10 @@ router.post(
         description?: unknown;
         expectedDate?: unknown;
         expectedDelivery?: unknown;
+        deliveryStatus?: unknown;
+        updateOnly?: unknown;
+        suppressNirmalAlert?: unknown;
+        asin?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
         sharedBoxOrder?: unknown;
@@ -2385,7 +2481,18 @@ router.post(
         const uploadedUrl = await uploadImageToSupabase(req.file, 'products');
         productImageUrl = sanitizeImageUrl(uploadedUrl) ?? uploadedUrl;
       }
-      const expectedDate = sanitizeExpectedDate(body.expectedDate);
+      const deliveryStatus =
+        typeof body.deliveryStatus === 'string' && body.deliveryStatus.trim()
+          ? body.deliveryStatus.trim().toUpperCase().slice(0, 40)
+          : null;
+      const isUpdateOnly = body.updateOnly === true;
+      const suppressNirmalAlert = body.suppressNirmalAlert === true || isUpdateOnly;
+      const incomingAsin =
+        typeof body.asin === 'string' && /^[A-Z0-9]{10}$/i.test(body.asin.trim())
+          ? body.asin.trim().toUpperCase()
+          : null;
+      const statusFallbackEta = formatDeliveryStatusFallback(deliveryStatus);
+      const expectedDate = sanitizeExpectedDate(body.expectedDate) ?? statusFallbackEta;
       const expectedDelivery =
         sanitizeExpectedDate(body.expectedDelivery) ?? expectedDate;
       const shipToName =
@@ -2408,6 +2515,7 @@ router.post(
           ? rawOrderDate
           : new Date().toISOString().slice(0, 10);
       if (
+        !isUpdateOnly &&
         (isExtensionRequest || isAmazonOrderNo) &&
         !isVineOrZeroTotal &&
         parsedOrderDateUtc !== null &&
@@ -2534,6 +2642,32 @@ router.post(
           }
         }
         if (existingByOrder) {
+          if (isUpdateOnly) {
+            if (existingByOrder.status !== 'EXPECTED') {
+              res.status(200).json({
+                ok: true,
+                updated: false,
+                unchanged: true,
+                skipped: true,
+                reason: `Order status is ${existingByOrder.status} (updateOnly requires EXPECTED).`,
+                item: serializeExpected(existingByOrder),
+              });
+              return;
+            }
+            const storedAsin = extractFirstAsinFromRow(existingByOrder);
+            if (incomingAsin && storedAsin && incomingAsin !== storedAsin) {
+              res.status(200).json({
+                ok: true,
+                updated: false,
+                unchanged: true,
+                skipped: true,
+                reason: 'ASIN mismatch for existing EXPECTED order.',
+                item: serializeExpected(existingByOrder),
+              });
+              return;
+            }
+          }
+
           let nextTrackingId = existingByOrder.trackingId;
           let trackingSkipped = false;
           if (
@@ -2673,7 +2807,10 @@ router.post(
             existingByOrder.expectedDate,
           );
           const nextExpectedDelivery =
-            expectedDelivery || existingByOrder.expectedDelivery || nextExpectedDate;
+            pickBetterEta(expectedDelivery, existingByOrder.expectedDelivery) ||
+            expectedDelivery ||
+            existingByOrder.expectedDelivery ||
+            nextExpectedDate;
           const nextShipToName = shipToName || existingByOrder.shipToName;
           const nextShipToAddress = shipToAddress || existingByOrder.shipToAddress;
           const nextIsNirmal =
@@ -2684,13 +2821,13 @@ router.post(
           // Build minimal diff so no-op syncs never write DB or bump updatedAt,
           // and never touch status / receivedAt / receivedByReceiverName / createdAt / linkedProductId / publishedProductId / approvedAt / handedOverAt
           const updateData: Record<string, unknown> = {};
-          if (nextTitle !== existingByOrder.productTitle) {
+          if (!isUpdateOnly && nextTitle !== existingByOrder.productTitle) {
             updateData.productTitle = nextTitle;
           }
-          if ((nextImageUrl ?? null) !== (existingByOrder.productImageUrl ?? null)) {
+          if (!isUpdateOnly && (nextImageUrl ?? null) !== (existingByOrder.productImageUrl ?? null)) {
             updateData.productImageUrl = nextImageUrl;
           }
-          if (nextAvailable !== existingByOrder.available) {
+          if (!isUpdateOnly && nextAvailable !== existingByOrder.available) {
             updateData.available = nextAvailable;
           }
           if ((nextExpectedDate ?? null) !== (existingByOrder.expectedDate ?? null)) {
@@ -2708,10 +2845,10 @@ router.post(
           if (nextIsNirmal !== Boolean(existingByOrder.isNirmalAddress)) {
             updateData.isNirmalAddress = nextIsNirmal;
           }
-          if (orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
+          if (!isUpdateOnly && orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
             updateData.orderDate = nextOrderDate;
           }
-          if (extraBundlePatch) {
+          if (!isUpdateOnly && extraBundlePatch) {
             if (extraBundlePatch.bundleCount !== existingByOrder.bundleCount) {
               updateData.bundleCount = extraBundlePatch.bundleCount;
             }
@@ -2731,7 +2868,7 @@ router.post(
           if ((nextTrackingId ?? null) !== (existingByOrder.trackingId ?? null)) {
             updateData.trackingId = nextTrackingId;
           }
-          if (note && (nextRecipient ?? null) !== (existingByOrder.recipient ?? null)) {
+          if (!isUpdateOnly && note && (nextRecipient ?? null) !== (existingByOrder.recipient ?? null)) {
             updateData.recipient = nextRecipient;
           }
 
@@ -2752,9 +2889,15 @@ router.post(
             select: VINE_EXPECTED_SELECT,
           });
 
-          // Never re-alert an already-flagged Nirmal order on resync/metadata refresh;
-          // only fire when a previously unflagged order newly becomes isNirmalAddress=true.
-          if (!existingByOrder.isNirmalAddress && updated.isNirmalAddress && updated.status === 'EXPECTED' && !updated.nirmalNotifiedAt) {
+          // Never re-alert an already-flagged Nirmal order on resync/metadata refresh,
+          // and never trigger WhatsApp alerts on old-order updateOnly refreshes.
+          if (
+            !suppressNirmalAlert &&
+            !existingByOrder.isNirmalAddress &&
+            updated.isNirmalAddress &&
+            updated.status === 'EXPECTED' &&
+            !updated.nirmalNotifiedAt
+          ) {
             void notifyNirmalBoxOrParcels([updated.id]).catch((err) => {
               console.warn('[vine-nirmal] manual-item upsert notify error:', err instanceof Error ? err.message : err);
             });
@@ -2764,10 +2907,22 @@ router.post(
             ok: true,
             updated: true,
             trackingSkipped,
+            ...(isUpdateOnly ? { updateOnly: true } : {}),
+            ...(deliveryStatus ? { deliveryStatus } : {}),
             item: serializeExpected(updated),
           });
           return;
         }
+      }
+
+      if (isUpdateOnly) {
+        res.status(200).json({
+          ok: true,
+          updated: false,
+          skipped: true,
+          reason: 'Old order not found in Vine Hub (updateOnly never creates rows).',
+        });
+        return;
       }
 
       // Create path: prevent cross-order auto-bundling without explicit package-bundle evidence!
@@ -2908,7 +3063,7 @@ router.post(
         select: VINE_EXPECTED_SELECT,
       });
 
-      if (created.isNirmalAddress && created.status === 'EXPECTED' && !created.nirmalNotifiedAt) {
+      if (!suppressNirmalAlert && created.isNirmalAddress && created.status === 'EXPECTED' && !created.nirmalNotifiedAt) {
         void notifyNirmalParcelOnce(created.id).catch((err) => {
           console.warn('[vine-nirmal] manual-item create notify error:', err instanceof Error ? err.message : err);
         });
@@ -4906,6 +5061,10 @@ router.post(
         trackingId?: unknown;
         expectedDate?: unknown;
         expectedDelivery?: unknown;
+        deliveryStatus?: unknown;
+        updateOnly?: unknown;
+        suppressNirmalAlert?: unknown;
+        asin?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
       };
@@ -4915,7 +5074,18 @@ router.post(
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
-      const expectedDate = sanitizeExpectedDate(body.expectedDate);
+      const deliveryStatus =
+        typeof body.deliveryStatus === 'string' && body.deliveryStatus.trim()
+          ? body.deliveryStatus.trim().toUpperCase().slice(0, 40)
+          : null;
+      const isUpdateOnly = body.updateOnly === true;
+      const suppressNirmalAlert = body.suppressNirmalAlert === true || isUpdateOnly;
+      const incomingAsin =
+        typeof body.asin === 'string' && /^[A-Z0-9]{10}$/i.test(body.asin.trim())
+          ? body.asin.trim().toUpperCase()
+          : null;
+      const statusFallbackEta = formatDeliveryStatusFallback(deliveryStatus);
+      const expectedDate = sanitizeExpectedDate(body.expectedDate) ?? statusFallbackEta;
       const expectedDelivery =
         sanitizeExpectedDate(body.expectedDelivery) ?? expectedDate;
       const shipToName =
@@ -5299,6 +5469,10 @@ router.patch(
         trackingId?: unknown;
         expectedDate?: unknown;
         expectedDelivery?: unknown;
+        deliveryStatus?: unknown;
+        updateOnly?: unknown;
+        suppressNirmalAlert?: unknown;
+        asin?: unknown;
         shipToName?: unknown;
         shipToAddress?: unknown;
         sharedBoxOrder?: unknown;

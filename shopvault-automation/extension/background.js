@@ -1,4 +1,4 @@
-// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.6.0)
+// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.7.4)
 // Strict per-item HTML extraction, ASIN/URL verification, recommendation stripping,
 // deterministic fingerprint deduplication, preview/confirm batch flow, and HTML-safe HTTP handling.
 // NOTE: Uses balanced-tag & regex HTML parsing instead of DOMParser because
@@ -18,8 +18,8 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.7.2';
-const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
+const PARSER_VERSION = '1.7.4';
+const PRIMARY_WINDOW_DAYS = 20; // Primary fetch filter: order date >= now - 20 days
 const FETCH_TIMEOUT_MS = 75000;
 const PUSH_TIMEOUT_MS = 75000;
 const KEEPALIVE_INTERVAL_MS = 20000;
@@ -604,10 +604,95 @@ function parseOrderPlacedDate(raw, now = new Date()) {
   return null;
 }
 
-function isOnOrAfterCutoffDate(raw) {
-  const utc = parseOrderPlacedDate(raw);
+function formatDeliveryStatusLabel(status) {
+  const map = {
+    DELIVERED: 'Delivered',
+    OUT_FOR_DELIVERY: 'Out for delivery',
+    ARRIVING_TODAY: 'Arriving today',
+    ARRIVING_TOMORROW: 'Arriving tomorrow',
+    ARRIVING_SOON: 'Arriving soon',
+    SHIPPED: 'Shipped',
+    PREPARING: 'Preparing for dispatch',
+    ORDERED: 'Ordered',
+  };
+  return map[String(status || '').toUpperCase()] || '';
+}
+
+function getPrimaryWindowCutoffUtc(now = new Date()) {
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return todayUtc - PRIMARY_WINDOW_DAYS * 86400000;
+}
+
+function isWithinPrimaryWindow(raw, now = new Date()) {
+  const utc = parseOrderPlacedDate(raw, now);
   if (utc === null) return null;
-  return utc >= ORDER_CUTOFF_UTC;
+  return utc >= getPrimaryWindowCutoffUtc(now);
+}
+
+function isOnOrAfterCutoffDate(raw, now = new Date()) {
+  return isWithinPrimaryWindow(raw, now);
+}
+
+function matchesExpectedOrder(orderNumber, asin, expectedLookup) {
+  if (!expectedLookup) return false;
+  const cleanOrder = String(orderNumber || '').trim().toUpperCase();
+  if (!cleanOrder) return false;
+  const entry =
+    expectedLookup instanceof Map
+      ? expectedLookup.get(cleanOrder)
+      : expectedLookup[cleanOrder];
+  if (!entry) return false;
+  if (String(entry.status || '').toUpperCase() !== 'EXPECTED') return false;
+  const cleanAsin = String(asin || '').trim().toUpperCase();
+  const storedAsin = String(entry.asin || '').trim().toUpperCase();
+  if (cleanAsin && storedAsin && cleanAsin !== storedAsin) return false;
+  return true;
+}
+
+async function fetchExpectedOrdersLookup(baseUrl, extApiKey) {
+  const map = new Map();
+  let oldestDateUtc = null;
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/api/vine-hub/extension/expected`,
+      {
+        method: 'GET',
+        headers: { 'x-api-key': extApiKey },
+      },
+      FETCH_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      console.warn(`[ShopVault Sync] expected lookup HTTP ${res.status}; proceeding with 20-day primary window.`);
+      return { map, oldestDateUtc };
+    }
+    const text = await res.text();
+    if (/<\s*(?:!doctype|html|head|body)\b/i.test(text)) {
+      console.warn('[ShopVault Sync] expected lookup returned HTML; proceeding with 20-day primary window.');
+      return { map, oldestDateUtc };
+    }
+    const data = JSON.parse(text || '{}');
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const item of items) {
+      const ord = String(item?.orderNumber || '').trim().toUpperCase();
+      if (!ord || String(item?.status || '').toUpperCase() !== 'EXPECTED') continue;
+      map.set(ord, {
+        orderNumber: ord,
+        asin: String(item?.asin || '').trim().toUpperCase(),
+        status: 'EXPECTED',
+        trackingId: String(item?.trackingId || '').trim().toUpperCase(),
+        expectedDelivery: String(item?.expectedDelivery || '').trim(),
+        shipToName: String(item?.shipToName || '').trim(),
+        orderDate: String(item?.orderDate || '').trim(),
+      });
+      const dt = parseOrderPlacedDate(item?.orderDate);
+      if (dt !== null && (oldestDateUtc === null || dt < oldestDateUtc)) {
+        oldestDateUtc = dt;
+      }
+    }
+  } catch (err) {
+    console.warn(`[ShopVault Sync] expected lookup failed (${err?.message || String(err)}); proceeding with 20-day primary window.`);
+  }
+  return { map, oldestDateUtc };
 }
 
 // ---------------------------------------------------------------------
@@ -936,6 +1021,7 @@ function buildCanonicalPayloadHash(payload) {
   const keys = Object.keys(payload || {}).sort();
   const normalized = {};
   for (const k of keys) {
+    if (k === 'syncedAt') continue;
     normalized[k] = payload[k];
   }
   return JSON.stringify(normalized);
@@ -1887,6 +1973,8 @@ function buildPreparedBatchItem({
   shipToAddress,
   receiverLocation,
   syncedAt,
+  deliveryStatus = '',
+  updateOnly = false,
 }) {
   const summary = pkg.summary;
   const cleanTitle = sanitizeProductTitle(summary.productTitle);
@@ -1896,7 +1984,12 @@ function buildPreparedBatchItem({
   const asin = summary.asin || '';
   const itemUrl = summary.itemUrl || '';
   const quantity = Math.max(1, Math.floor(Number(summary.available) || 1));
-  const expectedDelivery = sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate);
+  const resolvedDeliveryStatus =
+    String(deliveryStatus || '').trim().toUpperCase() ||
+    classifyDeliveryStatus(pkg.etaRaw || expectedIsoDate);
+  const expectedDelivery =
+    sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate) ||
+    formatDeliveryStatusLabel(resolvedDeliveryStatus);
   const cleanShipToName = String(pkg.shipToName || shipToName || '').trim().slice(0, 120);
   const cleanShipToAddress = String(pkg.shipToAddress || shipToAddress || '').trim().slice(0, 240);
 
@@ -1928,6 +2021,8 @@ function buildPreparedBatchItem({
     orderDate: bestOrderDate,
     expectedDate: expectedDelivery,
     expectedDelivery,
+    deliveryStatus: resolvedDeliveryStatus,
+    updateOnly: Boolean(updateOnly),
     shipToName: cleanShipToName,
     shipToAddress: cleanShipToAddress,
     isNirmalAddress: isNirmalShipTo(cleanShipToName, cleanShipToAddress),
@@ -1966,6 +2061,8 @@ function buildPreparedBatchItem({
     idempotencyKey: fingerprint,
     syncedAt,
     ...(candidate.asin ? { asin: candidate.asin } : {}),
+    ...(candidate.deliveryStatus ? { deliveryStatus: candidate.deliveryStatus } : {}),
+    ...(candidate.updateOnly ? { updateOnly: true, suppressNirmalAlert: true } : {}),
     ...(candidate.isVine
       ? { isVine: true, totalAmount: 0 }
       : typeof candidate.totalAmount === 'number'
@@ -2017,6 +2114,12 @@ async function scanOrdersToBatch() {
     throw new Error('EXT_API_KEY is empty. Set it in Options.');
   }
 
+  const expectedLookup = await fetchExpectedOrdersLookup(baseUrl, extApiKey);
+  const stopDateUtc =
+    expectedLookup.oldestDateUtc !== null
+      ? Math.min(getPrimaryWindowCutoffUtc(), expectedLookup.oldestDateUtc - 2 * 86400000)
+      : getPrimaryWindowCutoffUtc();
+
   const allOrders = [];
   const seenOrderIds = new Set();
   let nextPageUrl = `https://${domain}/gp/your-account/order-history?timeFilter=last30&startIndex=0`;
@@ -2047,13 +2150,22 @@ async function scanOrdersToBatch() {
 
     const pageOrders = parseOrderList(listHtml, domain);
     let newOnPage = 0;
-    let hitPreCutoff = false;
+    let hitStopDate = false;
     for (const ord of pageOrders) {
       if (seenOrderIds.has(ord.orderId)) continue;
       seenOrderIds.add(ord.orderId);
-      const afterCutoff = isOnOrAfterCutoffDate(ord.orderDate);
-      if (!ord.isVine && afterCutoff === false) {
-        hitPreCutoff = true;
+      const inWindow = isWithinPrimaryWindow(ord.orderDate);
+      if (!ord.isVine && inWindow === false) {
+        if (matchesExpectedOrder(ord.orderId, '', expectedLookup.map)) {
+          allOrders.push({ ...ord, isOldExpectedCandidate: true });
+          newOnPage += 1;
+        } else {
+          const ordUtc = parseOrderPlacedDate(ord.orderDate);
+          if (ordUtc !== null && ordUtc < stopDateUtc) {
+            hitStopDate = true;
+          }
+        }
+        if (allOrders.length >= MAX_ORDERS_PER_SYNC) break;
         continue;
       }
       allOrders.push(ord);
@@ -2061,7 +2173,7 @@ async function scanOrdersToBatch() {
       if (allOrders.length >= MAX_ORDERS_PER_SYNC) break;
     }
 
-    if (hitPreCutoff || newOnPage === 0 || allOrders.length >= MAX_ORDERS_PER_SYNC) break;
+    if (hitStopDate || (page > 0 && newOnPage === 0) || pageOrders.length === 0 || allOrders.length >= MAX_ORDERS_PER_SYNC) break;
 
     const candidateNext = extractNextPageUrl(listHtml, domain, currentStartIndex);
     if (!candidateNext || candidateNext === nextPageUrl) break;
@@ -2117,6 +2229,7 @@ async function scanOrdersToBatch() {
       );
       const cardStatus = classifyDeliveryStatus(card.etaRaw);
       const alreadyComplete =
+        !card.isOldExpectedCandidate &&
         cacheFromCurrentParser &&
         cardStatus === 'DELIVERED' &&
         cachedTrackingValid &&
@@ -2147,13 +2260,18 @@ async function scanOrdersToBatch() {
         }
       }
 
-      if (!enriched.isVine && isOnOrAfterCutoffDate(enriched.orderDate) === false) {
-        skipped.push({
-          orderNumber,
-          status: 'SKIPPED_CUTOFF',
-          reason: `Before 23 Dec (${enriched.orderDate})`,
-        });
-        continue;
+      let isOldExpectedUpdate = Boolean(card.isOldExpectedCandidate);
+      if (!enriched.isVine && isWithinPrimaryWindow(enriched.orderDate) === false) {
+        if (matchesExpectedOrder(orderNumber, '', expectedLookup.map)) {
+          isOldExpectedUpdate = true;
+        } else {
+          skipped.push({
+            orderNumber,
+            status: 'SKIPPED_CUTOFF',
+            reason: `Older than ${PRIMARY_WINDOW_DAYS} days & not EXPECTED (${enriched.orderDate})`,
+          });
+          continue;
+        }
       }
 
       const shipments = [];
@@ -2253,13 +2371,17 @@ async function scanOrdersToBatch() {
       const resolvedOrderDate =
         String(enriched.orderDate || cachedMeta.orderDate || '').trim() ||
         formatIsoDate(new Date());
-      if (!enriched.isVine && isOnOrAfterCutoffDate(resolvedOrderDate) === false) {
-        skipped.push({
-          orderNumber,
-          status: 'SKIPPED_CUTOFF',
-          reason: `Order date ${resolvedOrderDate} (< 23 Dec)`,
-        });
-        continue;
+      if (!enriched.isVine && isWithinPrimaryWindow(resolvedOrderDate) === false) {
+        if (matchesExpectedOrder(orderNumber, '', expectedLookup.map)) {
+          isOldExpectedUpdate = true;
+        } else {
+          skipped.push({
+            orderNumber,
+            status: 'SKIPPED_CUTOFF',
+            reason: `Older than ${PRIMARY_WINDOW_DAYS} days & not EXPECTED (${resolvedOrderDate})`,
+          });
+          continue;
+        }
       }
 
       const deliveryStatus = classifyDeliveryStatus(enriched.etaRaw);
@@ -2337,6 +2459,17 @@ async function scanOrdersToBatch() {
           pkg.bundleItems.length > 1
         ) {
           for (const bi of pkg.bundleItems) {
+            if (isOldExpectedUpdate) {
+              if (!matchesExpectedOrder(bi.orderNumber, bi.asin || '', expectedLookup.map)) {
+                skipped.push({
+                  orderNumber: bi.orderNumber,
+                  productTitle: bi.productTitle || 'Unknown item',
+                  status: 'SKIPPED_CUTOFF',
+                  reason: `Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
+                });
+                continue;
+              }
+            }
             const subPrepared = buildPreparedBatchItem({
               pkg: {
                 orderNumber: bi.orderNumber,
@@ -2369,6 +2502,8 @@ async function scanOrdersToBatch() {
               shipToAddress: enriched.shipToAddress,
               receiverLocation,
               syncedAt: startedAt,
+              deliveryStatus: classifyDeliveryStatus(pkg.etaRaw || enriched.etaRaw),
+              updateOnly: isOldExpectedUpdate,
             });
             if (subPrepared.status === 'READY') {
               detectedItems.push(subPrepared);
@@ -2384,6 +2519,19 @@ async function scanOrdersToBatch() {
           continue;
         }
 
+        if (isOldExpectedUpdate) {
+          const itemAsin = pkg.summary?.asin || '';
+          if (!matchesExpectedOrder(pkg.orderNumber, itemAsin, expectedLookup.map)) {
+            skipped.push({
+              orderNumber: pkg.orderNumber,
+              productTitle: pkg.summary?.productTitle || 'Unknown item',
+              status: 'SKIPPED_CUTOFF',
+              reason: `Older than ${PRIMARY_WINDOW_DAYS} days & orderNumber+ASIN not EXPECTED in Vine Hub`,
+            });
+            continue;
+          }
+        }
+
         const prepared = buildPreparedBatchItem({
           pkg,
           orderNumber,
@@ -2395,6 +2543,8 @@ async function scanOrdersToBatch() {
           shipToAddress: enriched.shipToAddress,
           receiverLocation,
           syncedAt: startedAt,
+          deliveryStatus: classifyDeliveryStatus(pkg.etaRaw || enriched.etaRaw),
+          updateOnly: isOldExpectedUpdate,
         });
         if (prepared.status === 'READY') {
           detectedItems.push(prepared);
@@ -2535,6 +2685,8 @@ function toCompactSummaryItem(item) {
     available: item.available || 1,
     totalAmount: typeof item.totalAmount === 'number' ? item.totalAmount : null,
     isVine: Boolean(item.isVine),
+    updateOnly: Boolean(item.updateOnly),
+    deliveryStatus: item.deliveryStatus || '',
     receiverLocation: item.receiverLocation || '',
     status: item.status || 'READY',
     reason: item.reason || item.error || '',
@@ -2716,7 +2868,7 @@ async function syncAll() {
   syncInFlight = true;
   const startedAt = new Date().toISOString();
   await setSyncState({ running: true, phase: 'Loading order history', current: 0, total: 0, startedAt });
-  console.info(`[ShopVault Sync] started v${PARSER_VERSION} (cutoff >= 23 Dec 2026)`);
+  console.info(`[ShopVault Sync] started v${PARSER_VERSION} (window=${PRIMARY_WINDOW_DAYS}d + EXPECTED updates)`);
 
   try {
     const { batch, extApiKey, pushedFingerprints } = await scanOrdersToBatch();
@@ -2850,11 +3002,17 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     PARSER_VERSION,
+    PRIMARY_WINDOW_DAYS,
     FETCH_TIMEOUT_MS,
     PUSH_TIMEOUT_MS,
     KEEPALIVE_INTERVAL_MS,
     RETRY_BACKOFF_MS,
     COLD_START_EXHAUSTED_MSG,
+    getPrimaryWindowCutoffUtc,
+    isWithinPrimaryWindow,
+    matchesExpectedOrder,
+    fetchExpectedOrdersLookup,
+    scanOrdersToBatch,
     stripRecommendationSections,
     extractItemRowBlocks,
     extractSingleRowItem,
