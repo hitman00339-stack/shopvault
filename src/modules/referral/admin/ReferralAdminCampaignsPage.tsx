@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Trash2 } from 'lucide-react';
+import { AlertTriangle, ImagePlus, Trash2, X } from 'lucide-react';
 import { BottomSheet, Button, Card, EmptyState, Input, Toast } from '../../../components/ui';
+import { isAllowedImageMime, useImagePaste } from '../../../hooks/useImagePaste';
+import { uploadProductImage } from '../../../lib/api';
+import { compressUploadImage } from '../../../lib/imageCompression';
 import {
   addAdminCampaignProduct,
   addAdminCampaignReward,
@@ -11,6 +14,14 @@ import {
   saveAdminReferralCampaign,
 } from '../../../lib/referralApi';
 import { ReferralAdminShell } from './ReferralAdminShell';
+
+const MAX_ORIGINAL_IMAGE_BYTES = 9 * 1024 * 1024;
+const MAX_UPLOAD_IMAGE_BYTES = 2 * 1024 * 1024;
+
+function isPreviewableImageUrl(value: string): boolean {
+  const trimmed = value.trim();
+  return /^https?:\/\/\S+$/i.test(trimmed) || /^\/\S+/.test(trimmed);
+}
 
 export function ReferralAdminCampaignsPage() {
   const queryClient = useQueryClient();
@@ -41,6 +52,12 @@ export function ReferralAdminCampaignsPage() {
   const [itemImageUrl, setItemImageUrl] = useState('');
   const [itemStock, setItemStock] = useState('10');
   const [itemReqEligible, setItemReqEligible] = useState('20');
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageDragOver, setImageDragOver] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [addingKind, setAddingKind] = useState<'product' | 'reward' | null>(null);
+  const rewardFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<Record<string, unknown> | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -147,20 +164,118 @@ export function ReferralAdminCampaignsPage() {
     }
   };
 
+  const campaigns = query.data?.campaigns ?? [];
+
+  const handleRewardImageFile = async (
+    file: File | undefined,
+    source: 'picker' | 'drop' | 'paste' = 'picker',
+  ) => {
+    if (!file || uploadingImage) return;
+    if (!isAllowedImageMime(file.type)) {
+      const msg = 'Please select a PNG, JPG, or WebP image.';
+      setImageError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+    if (file.size > MAX_ORIGINAL_IMAGE_BYTES) {
+      const msg = 'Original image exceeds 9MB. Please select a smaller image.';
+      setImageError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+
+    setImageError(null);
+    setPreviewFailed(false);
+    if (source === 'paste') {
+      showToast('Screenshot pasted — uploading…');
+    }
+    setUploadingImage(true);
+    try {
+      const compressed = await compressUploadImage(file, {
+        maxSizeMB: 0.5,
+        maxWidthOrHeight: 1200,
+        preferredMimeType: 'image/webp',
+      });
+      if (compressed.size > MAX_UPLOAD_IMAGE_BYTES) {
+        throw new Error('Compressed image exceeds 2MB. Please select a smaller image.');
+      }
+      const uploadedUrl = await uploadProductImage(compressed);
+      setItemImageUrl(uploadedUrl);
+      setPreviewFailed(false);
+      showToast('Image compressed and uploaded.');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to upload image.';
+      setImageError(msg);
+      showToast(msg, 'danger');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleRewardImageSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    try {
+      await handleRewardImageFile(file, 'picker');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleRewardImageDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setImageDragOver(false);
+    void handleRewardImageFile(e.dataTransfer.files?.[0], 'drop');
+  };
+
+  const handleDropzoneKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (uploadingImage) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      rewardFileInputRef.current?.click();
+    }
+  };
+
+  const handleClearRewardImage = () => {
+    setItemImageUrl('');
+    setImageError(null);
+    setPreviewFailed(false);
+    if (rewardFileInputRef.current) {
+      rewardFileInputRef.current.value = '';
+    }
+  };
+
+  useImagePaste(
+    (file) => {
+      void handleRewardImageFile(file, 'paste');
+    },
+    {
+      enabled:
+        campaigns.length > 0 &&
+        !uploadingImage &&
+        !saving &&
+        !deleting &&
+        !deleteTarget,
+    },
+  );
+
   const handleAddProductAndReward = async (kind: 'product' | 'reward') => {
-    if (!itemCampaignId || !itemTitle.trim()) {
+    const targetCampaignId = itemCampaignId || String(campaigns[0]?.id ?? '');
+    if (!targetCampaignId || !itemTitle.trim()) {
       showToast('Select a campaign and enter a title.', 'danger');
       return;
     }
+    if (uploadingImage || addingKind !== null) return;
+    setAddingKind(kind);
     try {
       if (kind === 'product') {
-        await addAdminCampaignProduct(itemCampaignId, {
+        await addAdminCampaignProduct(targetCampaignId, {
           title: itemTitle.trim(),
           imageUrl: itemImageUrl.trim() || undefined,
           stock: Number(itemStock) || 0,
         });
       } else {
-        await addAdminCampaignReward(itemCampaignId, {
+        await addAdminCampaignReward(targetCampaignId, {
           title: itemTitle.trim(),
           imageUrl: itemImageUrl.trim() || undefined,
           stock: Number(itemStock) || 0,
@@ -168,15 +283,15 @@ export function ReferralAdminCampaignsPage() {
         });
       }
       setItemTitle('');
-      setItemImageUrl('');
+      handleClearRewardImage();
       await queryClient.invalidateQueries({ queryKey: ['referral'] });
       showToast(`${kind === 'product' ? 'Showcase product' : 'Reward'} added.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save item.', 'danger');
+    } finally {
+      setAddingKind(null);
     }
   };
-
-  const campaigns = query.data?.campaigns ?? [];
 
   return (
     <ReferralAdminShell
@@ -230,52 +345,185 @@ export function ReferralAdminCampaignsPage() {
         </form>
       </Card>
 
-      {campaigns.length > 0 && (
-        <Card className="p-5 flex flex-col gap-3">
-          <h2 className="sv-h2 text-ink m-0">Add Reward / Showcase Product</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            <select
-              value={itemCampaignId || String(campaigns[0].id ?? '')}
-              onChange={(e) => setItemCampaignId(e.target.value)}
-              className="min-h-11 px-3 rounded-[var(--r-sm)] border border-line bg-surface text-ink sv-body"
-            >
-              {campaigns.map((c) => (
-                <option key={String(c.id)} value={String(c.id)}>
-                  {String(c.title)}
-                </option>
-              ))}
-            </select>
-            <Input placeholder="Product / Reward title" value={itemTitle} onChange={(e) => setItemTitle(e.target.value)} />
-            <Input placeholder="Image URL (optional)" value={itemImageUrl} onChange={(e) => setItemImageUrl(e.target.value)} />
-            <div className="flex gap-2">
-              <Input type="number" placeholder="Stock" value={itemStock} onChange={(e) => setItemStock(e.target.value)} />
-              <Input type="number" placeholder="Req" value={itemReqEligible} onChange={(e) => setItemReqEligible(e.target.value)} />
+      {campaigns.length > 0 && (() => {
+        const trimmedPreviewUrl = itemImageUrl.trim();
+        const hasPreviewUrl = isPreviewableImageUrl(trimmedPreviewUrl);
+
+        return (
+          <Card className="p-5 flex flex-col gap-3">
+            <h2 className="sv-h2 text-ink m-0">Add Reward / Showcase Product</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <select
+                value={itemCampaignId || String(campaigns[0].id ?? '')}
+                onChange={(e) => setItemCampaignId(e.target.value)}
+                aria-label="Select campaign"
+                className="min-h-11 px-3 rounded-[var(--r-sm)] border border-line bg-surface text-ink sv-body"
+              >
+                {campaigns.map((c) => (
+                  <option key={String(c.id)} value={String(c.id)}>
+                    {String(c.title)}
+                  </option>
+                ))}
+              </select>
+              <Input
+                placeholder="Product / Reward title"
+                aria-label="Product or reward title"
+                value={itemTitle}
+                onChange={(e) => setItemTitle(e.target.value)}
+              />
+              <Input
+                placeholder="Image URL (optional)"
+                aria-label="Image URL (optional)"
+                value={itemImageUrl}
+                disabled={uploadingImage}
+                onChange={(e) => {
+                  setItemImageUrl(e.target.value);
+                  setImageError(null);
+                  setPreviewFailed(false);
+                }}
+              />
+              <div className="flex gap-2">
+                <Input
+                  type="number"
+                  placeholder="Stock"
+                  aria-label="Stock"
+                  value={itemStock}
+                  onChange={(e) => setItemStock(e.target.value)}
+                />
+                <Input
+                  type="number"
+                  placeholder="Req"
+                  aria-label="Required eligible referrals"
+                  value={itemReqEligible}
+                  onChange={(e) => setItemReqEligible(e.target.value)}
+                />
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                if (!itemCampaignId && campaigns[0]) setItemCampaignId(String(campaigns[0].id));
-                void handleAddProductAndReward('product');
-              }}
-            >
-              Add Showcase Product
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => {
-                if (!itemCampaignId && campaigns[0]) setItemCampaignId(String(campaigns[0].id));
-                void handleAddProductAndReward('reward');
-              }}
-            >
-              Add Eligible Reward
-            </Button>
-          </div>
-        </Card>
-      )}
+
+            <div className="flex flex-col sm:flex-row sm:items-stretch gap-3">
+              <input
+                ref={rewardFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void handleRewardImageSelect(e)}
+                className="hidden"
+                tabIndex={-1}
+                aria-hidden="true"
+              />
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Click to upload image, or press Ctrl+V to paste"
+                aria-busy={uploadingImage}
+                aria-disabled={uploadingImage}
+                onClick={() => {
+                  if (!uploadingImage) rewardFileInputRef.current?.click();
+                }}
+                onKeyDown={handleDropzoneKeyDown}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!uploadingImage) setImageDragOver(true);
+                }}
+                onDragLeave={() => setImageDragOver(false)}
+                onDrop={handleRewardImageDrop}
+                className={`sv-dropzone flex-1 min-w-0 ${imageDragOver ? 'sv-dropzone--active' : ''} ${
+                  imageError ? 'sv-dropzone--error' : ''
+                }`.trim()}
+              >
+                <ImagePlus className="w-6 h-6 text-ink-secondary" aria-hidden="true" />
+                <span className="sv-label text-ink font-medium">
+                  {uploadingImage
+                    ? 'Compressing & uploading image…'
+                    : 'Click to upload image, or press Ctrl+V to paste'}
+                </span>
+                <span className="sv-micro text-ink-tertiary">
+                  PNG, JPG or WebP · drag &amp; drop supported · compressed before upload
+                </span>
+              </div>
+
+              {(hasPreviewUrl || itemImageUrl.trim()) && (
+                <div className="flex items-center gap-3 p-3 rounded-[var(--r-md)] border border-line bg-surface sm:shrink-0">
+                  {hasPreviewUrl && !previewFailed ? (
+                    <div className="sv-admin-thumb sv-admin-thumb--lg">
+                      <img
+                        src={trimmedPreviewUrl}
+                        alt="Reward preview"
+                        onError={() => setPreviewFailed(true)}
+                      />
+                    </div>
+                  ) : (
+                    <div className="sv-admin-thumb sv-admin-thumb--lg flex items-center justify-center text-ink-tertiary">
+                      <ImagePlus className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <span className="sv-label text-ink font-medium">
+                      {previewFailed
+                        ? 'Preview unavailable'
+                        : hasPreviewUrl
+                          ? 'Image preview'
+                          : 'Invalid URL'}
+                    </span>
+                    <span className="sv-micro text-ink-tertiary truncate max-w-40">
+                      {previewFailed
+                        ? 'Could not load URL'
+                        : hasPreviewUrl
+                          ? 'Ready to save'
+                          : 'Enter http(s):// URL'}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="Remove image"
+                    disabled={uploadingImage}
+                    onClick={handleClearRewardImage}
+                    className="min-h-11 min-w-11 p-0 shrink-0 text-ink-secondary"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {imageError && (
+              <span className="sv-label text-danger" role="alert">
+                {imageError}
+              </span>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                className="min-h-11"
+                disabled={uploadingImage || addingKind !== null}
+                loading={addingKind === 'product'}
+                onClick={() => {
+                  if (!itemCampaignId && campaigns[0]) setItemCampaignId(String(campaigns[0].id));
+                  void handleAddProductAndReward('product');
+                }}
+              >
+                Add Showcase Product
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                className="min-h-11"
+                disabled={uploadingImage || addingKind !== null}
+                loading={addingKind === 'reward'}
+                onClick={() => {
+                  if (!itemCampaignId && campaigns[0]) setItemCampaignId(String(campaigns[0].id));
+                  void handleAddProductAndReward('reward');
+                }}
+              >
+                Add Eligible Reward
+              </Button>
+            </div>
+          </Card>
+        );
+      })()}
 
       {campaigns.length === 0 ? (
         <EmptyState
