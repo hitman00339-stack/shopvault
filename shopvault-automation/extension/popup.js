@@ -2,6 +2,9 @@ function initPopup() {
   const statusEl = document.getElementById('status');
   const lastSyncText = document.getElementById('lastSyncText');
   const errorText = document.getElementById('errorText');
+  const configWarn = document.getElementById('configWarn');
+  const configWarnText = document.getElementById('configWarnText');
+  const warnOptionsBtn = document.getElementById('warnOptionsBtn');
 
   const kpiDetected = document.getElementById('kpiDetected');
   const kpiReady = document.getElementById('kpiReady');
@@ -382,8 +385,45 @@ function initPopup() {
     });
   }
 
+  function showConfigWarn(msg) {
+    if (!configWarn || !configWarnText) return;
+    const clean = String(msg || '').trim();
+    if (!clean) {
+      configWarn.hidden = true;
+      configWarnText.textContent = '';
+      return;
+    }
+    configWarnText.textContent = clean;
+    configWarn.hidden = false;
+  }
+
+  async function ensureBackendConfiguredBeforeAction() {
+    try {
+      const store = await chrome.storage.local.get('config');
+      const cfg = store?.config || {};
+      const url = String(cfg.shopvaultBaseUrl || cfg.backendUrl || '').trim();
+      if (!url) {
+        showConfigWarn('Backend URL is empty. Open Options to review and save the default ShopVault Backend URL.');
+        return false;
+      }
+      if (!/^https:\/\//i.test(url)) {
+        showConfigWarn('Backend URL must start with https://. Open Options to update it.');
+        return false;
+      }
+      showConfigWarn('');
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
   async function runAction(type, busyLabel) {
     showError('');
+    showConfigWarn('');
+    if (type === 'PREVIEW_SYNC' || type === 'SYNC_NOW') {
+      const configured = await ensureBackendConfiguredBeforeAction();
+      if (!configured) return;
+    }
     setBusy(true, busyLabel);
     const res = await sendRuntimeMessage({ type });
     await refreshPopup();
@@ -396,7 +436,11 @@ function initPopup() {
         res?.reason ||
         (Array.isArray(res?.errors) && res.errors[0]) ||
         'Action failed.';
-      showError(msg);
+      if (/backend url|ext_api_key|options/i.test(msg)) {
+        showConfigWarn(msg);
+      } else {
+        showError(msg);
+      }
       return;
     }
     if (res.preview) {
@@ -429,6 +473,12 @@ function initPopup() {
   optionsBtn.addEventListener('click', () => {
     chrome.runtime.openOptionsPage();
   });
+
+  if (warnOptionsBtn) {
+    warnOptionsBtn.addEventListener('click', () => {
+      chrome.runtime.openOptionsPage();
+    });
+  }
 
   if (chrome?.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {

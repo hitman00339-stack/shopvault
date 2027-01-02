@@ -1,11 +1,38 @@
+const DEFAULT_BACKEND_URL = 'https://shopvault-backend-ul0n.onrender.com';
+
 const form = document.getElementById('optionsForm');
 const amazonDomainEl = document.getElementById('amazonDomain');
 const sourceAccountEl = document.getElementById('sourceAccount');
 const baseUrlEl = document.getElementById('shopvaultBaseUrl');
+const resetUrlBtn = document.getElementById('resetUrlBtn');
+const urlErrorEl = document.getElementById('urlError');
 const extApiKeyEl = document.getElementById('extApiKey');
 const receiverLocationEl = document.getElementById('receiverLocation');
 const intervalEl = document.getElementById('intervalMinutes');
 const statusEl = document.getElementById('status');
+
+function normalizeBackendUrl(raw) {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\/\S+/i.test(cleaned)) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return '';
+    return cleaned.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function showUrlError(msg) {
+  if (!urlErrorEl) return;
+  if (!msg) {
+    urlErrorEl.hidden = true;
+    urlErrorEl.textContent = '';
+    return;
+  }
+  urlErrorEl.textContent = msg;
+  urlErrorEl.hidden = false;
+}
 
 function clampInterval(raw) {
   const n = Number(raw);
@@ -22,25 +49,39 @@ async function restore() {
     const sa = String(cfg.sourceAccount || 'auto').toLowerCase();
     sourceAccountEl.value = ['rajat', 'vikas', 'satyendra', 'auto'].includes(sa) ? sa : 'auto';
   }
-  baseUrlEl.value = cfg.shopvaultBaseUrl || '';
-  extApiKeyEl.value = cfg.extApiKey || '';
+  const storedUrl = normalizeBackendUrl(cfg.shopvaultBaseUrl || cfg.backendUrl || '');
+  baseUrlEl.value = storedUrl || DEFAULT_BACKEND_URL;
+  showUrlError('');
+  extApiKeyEl.value = cfg.extApiKey || cfg.apiKey || '';
   receiverLocationEl.value = cfg.receiverLocation || '';
   intervalEl.value = String(clampInterval(cfg.intervalMinutes ?? 30));
 }
 
+if (resetUrlBtn) {
+  resetUrlBtn.addEventListener('click', () => {
+    baseUrlEl.value = DEFAULT_BACKEND_URL;
+    showUrlError('');
+    statusEl.textContent = 'Reset to default Render backend URL. Click Save Settings to persist.';
+  });
+}
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const baseUrl = baseUrlEl.value.trim().replace(/\/+$/, '');
+  showUrlError('');
+  const rawBaseUrl = baseUrlEl.value.trim();
+  const baseUrl = normalizeBackendUrl(rawBaseUrl);
   const extApiKey = extApiKeyEl.value.trim();
 
-  if (!/^https?:\/\//i.test(baseUrl)) {
-    statusEl.textContent = 'Enter a valid http:// or https:// backend URL.';
+  if (!baseUrl) {
+    showUrlError('Backend URL must be a valid https:// URL without trailing slash (e.g. ' + DEFAULT_BACKEND_URL + ').');
+    statusEl.textContent = '';
     return;
   }
   if (!extApiKey) {
     statusEl.textContent = 'EXT_API_KEY is required.';
     return;
   }
+  baseUrlEl.value = baseUrl;
 
   const config = {
     amazonDomain:
@@ -49,6 +90,7 @@ form.addEventListener('submit', async (e) => {
         : 'www.amazon.in',
     sourceAccount: sourceAccountEl ? sourceAccountEl.value : 'auto',
     shopvaultBaseUrl: baseUrl,
+    backendUrl: baseUrl,
     extApiKey,
     receiverLocation: receiverLocationEl.value.trim(),
     intervalMinutes: clampInterval(intervalEl.value),

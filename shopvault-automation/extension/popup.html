@@ -352,7 +352,7 @@
       <section class="card">
         <div class="head">
           <h1>ShopVault Order Sync</h1>
-          <span class="ver">v1.8.0</span>
+          <span class="ver">v1.8.1</span>
         </div>
         <p id="status" class="meta" aria-live="polite">
           Ready to scan last 20 days (+ EXPECTED updates).
@@ -384,6 +384,13 @@
             <span class="kpi-label">Duplicates</span>
             <span id="kpiDuplicates" class="kpi-value">0</span>
           </div>
+        </div>
+
+        <div id="configWarn" class="why-skipped" role="alert" hidden>
+          <div id="configWarnText" style="font-size: 11px; color: var(--warning); margin-bottom: 6px;"></div>
+          <button id="warnOptionsBtn" type="button" class="btn-warn" style="min-height: 32px; font-size: 11px;">
+            Open Options
+          </button>
         </div>
 
         <p id="errorText" class="err" role="alert" hidden></p>

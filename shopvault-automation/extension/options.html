@@ -124,7 +124,15 @@
             placeholder="https://shopvault-backend-ul0n.onrender.com"
             required
           />
-          <span class="hint">Base URL only, without trailing slash.</span>
+          <span class="hint">Must start with https:// with no trailing slash.</span>
+          <span id="urlError" class="hint" role="alert" style="color: #d93a3a; font-weight: 500;" hidden></span>
+          <button
+            id="resetUrlBtn"
+            type="button"
+            style="margin-top: 2px; min-height: 32px; background: transparent; color: var(--accent); border: 1px solid var(--line); font-size: 12px; align-self: flex-start; padding: 0 12px;"
+          >
+            Reset to default
+          </button>
         </label>
 
         <label>

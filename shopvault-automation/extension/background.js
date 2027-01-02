@@ -1,4 +1,4 @@
-// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.8.0)
+// ShopVault Order Sync — Manifest V3 Background Service Worker (v1.8.1)
 // Strict per-item HTML extraction, ASIN/URL verification, recommendation stripping,
 // deterministic fingerprint deduplication, preview/confirm batch flow, and HTML-safe HTTP handling.
 // NOTE: Uses balanced-tag & regex HTML parsing instead of DOMParser because
@@ -6,8 +6,10 @@
 
 const ALARM_NAME = 'shopvault-sync';
 
+const DEFAULT_BACKEND_URL = 'https://shopvault-backend-ul0n.onrender.com';
+
 const DEFAULT_CONFIG = {
-  shopvaultBaseUrl: '',
+  shopvaultBaseUrl: DEFAULT_BACKEND_URL,
   extApiKey: '',
   receiverLocation: '',
   sourceAccount: 'auto',
@@ -15,11 +17,23 @@ const DEFAULT_CONFIG = {
   amazonDomain: 'www.amazon.in',
 };
 
+function normalizeBackendUrl(raw) {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\/\S+/i.test(cleaned)) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return '';
+    return cleaned.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.8.0';
+const PARSER_VERSION = '1.8.1';
 
 function normalizeSourceAccount(raw) {
   const s = String(raw || '').trim().toLowerCase();
@@ -2036,13 +2050,29 @@ function parseOrderDetails(html, domain, fallbackOrder) {
 async function loadConfig() {
   const data = await chrome.storage.local.get('config');
   const raw = data?.config || {};
-  return {
+  const rawUrl = raw.shopvaultBaseUrl || raw.backendUrl || '';
+  const validUrl = normalizeBackendUrl(rawUrl);
+  const resolvedUrl = validUrl || DEFAULT_BACKEND_URL;
+  const normalized = {
     ...DEFAULT_CONFIG,
     ...raw,
+    shopvaultBaseUrl: resolvedUrl,
+    extApiKey: String(raw.extApiKey || raw.apiKey || '').trim(),
+    receiverLocation: String(raw.receiverLocation || '').trim(),
+    sourceAccount: String(raw.sourceAccount || 'auto').trim().toLowerCase() || 'auto',
     intervalMinutes: clampInterval(raw.intervalMinutes),
     amazonDomain:
       raw.amazonDomain === 'www.amazon.com' ? 'www.amazon.com' : 'www.amazon.in',
   };
+  // Persist default/normalized https:// backend URL when storage was empty or invalid
+  if (!validUrl || raw.shopvaultBaseUrl !== resolvedUrl) {
+    try {
+      await chrome.storage.local.set({ config: normalized });
+    } catch {
+      // Ignore storage write errors in restricted contexts
+    }
+  }
+  return normalized;
 }
 
 async function recreateAlarm(intervalMinutes) {
@@ -3161,6 +3191,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     PARSER_VERSION,
+    DEFAULT_BACKEND_URL,
+    normalizeBackendUrl,
+    loadConfig,
     PRIMARY_WINDOW_DAYS,
     normalizeSourceAccount,
     detectSourceAccountFromAmazonHeader,
