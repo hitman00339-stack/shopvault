@@ -1654,14 +1654,33 @@ function parseOrderList(html, domain) {
   return orders;
 }
 
-function isValidRealTrackingId(raw) {
-  const s = String(raw || '').trim().toUpperCase();
-  if (!s) return false;
-  if (/^\d{10,18}$/.test(s)) return true;
-  if (/^TBA\d{8,}$/.test(s)) return true;
-  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}$/.test(s)) return true;
-  if (/^1Z[A-Z0-9]{16}$/.test(s)) return true;
-  return false;
+function normalizeTrackingId(raw, orderNumber = '', asin = '') {
+  const trimmed = String(raw || '').trim().toUpperCase();
+  if (!trimmed) return '';
+  if (/^\d{3}-\d{7}-\d{7}$/.test(trimmed)) return '';
+  if (/^20\d{2}-\d{2}-\d{2}$/.test(trimmed)) return '';
+  const compact = trimmed.replace(/[\s-]+/g, '');
+  if (!compact) return '';
+  if (orderNumber) {
+    const ordDigits = String(orderNumber).replace(/\D/g, '');
+    if (ordDigits.length >= 10 && compact.replace(/\D/g, '') === ordDigits) return '';
+  }
+  if (asin && compact === String(asin).trim().toUpperCase()) return '';
+  if (/^B0[A-Z0-9]{8}$/.test(compact)) return '';
+  if (/^(?:RS|INR|MRP)\d+(?:\.\d+)?$/.test(compact)) return '';
+  if (/^20\d{6}$/.test(compact)) return '';
+  if (/^\d{10,18}$/.test(compact)) return compact;
+  if (/^TBA\d{8,17}$/.test(compact)) return compact;
+  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{7,17}$/.test(compact)) return compact;
+  if (/^1Z[A-Z0-9]{16}$/.test(compact)) return compact;
+  if (/^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,20}$/.test(compact)) {
+    return compact;
+  }
+  return '';
+}
+
+function isValidRealTrackingId(raw, orderNumber = '', asin = '') {
+  return Boolean(normalizeTrackingId(raw, orderNumber, asin));
 }
 
 function isLikelyShortAmazonToken(raw) {
@@ -1713,17 +1732,13 @@ function extractTrackingId(html, expectedOrderId = '') {
   const text = stripTags(source);
   const candidates = [];
 
-  const pushCandidate = (raw, priority, allowLabeledAlphaNum = false) => {
-    const clean = String(raw || '')
+  const pushCandidate = (raw, priority) => {
+    const rawClean = String(raw || '')
       .replace(/^(?:tracking\s*(?:id|number|#)?|awb|waybill)\s*[:#\-\s]*/i, '')
       .trim()
       .toUpperCase();
-    if (!clean || ORDER_ID_EXACT_RE.test(clean)) return;
-    if (allowLabeledAlphaNum) {
-      if (!/^[A-Z0-9\-]{6,30}$/.test(clean) || !/\d/.test(clean)) return;
-    } else if (!isValidRealTrackingId(clean)) {
-      return;
-    }
+    const clean = normalizeTrackingId(rawClean, expectedOrderId);
+    if (!clean) return;
     candidates.push({
       id: clean,
       priority,
@@ -1978,10 +1993,9 @@ function buildPreparedBatchItem({
 }) {
   const summary = pkg.summary;
   const cleanTitle = sanitizeProductTitle(summary.productTitle);
-  const trackingId =
-    pkg.trackingId && !isLikelyShortAmazonToken(pkg.trackingId) ? pkg.trackingId : '';
-  const pkgImage = summary.productImageUrl || pkg.imageFallback || '';
   const asin = summary.asin || '';
+  const trackingId = normalizeTrackingId(pkg.trackingId, orderNumber, asin);
+  const pkgImage = summary.productImageUrl || pkg.imageFallback || '';
   const itemUrl = summary.itemUrl || '';
   const quantity = Math.max(1, Math.floor(Number(summary.available) || 1));
   const resolvedDeliveryStatus =
@@ -2074,7 +2088,7 @@ function buildPreparedBatchItem({
     ...(candidate.expectedDelivery ? { expectedDelivery: candidate.expectedDelivery } : {}),
     ...(candidate.sharedBoxOrder ? { sharedBoxOrder: true, ordersInPackage: candidate.ordersInPackage } : {}),
   };
-  if (candidate.trackingId) payload.trackingId = candidate.trackingId;
+  payload.trackingId = candidate.trackingId || null;
   if (candidate.productImageUrl) payload.productImageUrl = candidate.productImageUrl;
   if (candidate.orderDate) payload.orderDate = candidate.orderDate;
   if (candidate.expectedDate) payload.expectedDate = candidate.expectedDate;
@@ -3041,6 +3055,7 @@ if (typeof module !== 'undefined' && module.exports) {
     extractTrackPackageLinks,
     extractOrdersInPackageInfo,
     sanitizeProductTitle,
+    normalizeTrackingId,
     isValidRealTrackingId,
     isLikelyShortAmazonToken,
     extractNextPageUrl,

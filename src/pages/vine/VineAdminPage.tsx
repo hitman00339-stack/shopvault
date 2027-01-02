@@ -1727,6 +1727,10 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
           ))}
         </section>
 
+        <p className="sv-label text-ink-secondary px-1">
+          Order Sync updates delivery details only and never removes or resets Received, Sent, or Completed orders.
+        </p>
+
         {/* Tabs */}
         <nav
           aria-label="Vine shipment status tabs"

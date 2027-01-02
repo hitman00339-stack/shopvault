@@ -730,14 +730,47 @@ function pickBetterEta(
   return etaSpecificityRank(inc) >= etaSpecificityRank(ex) ? inc : ex;
 }
 
+const PROTECTED_VINE_STATUSES = new Set([
+  'RECEIVED',
+  'SENT',
+  'COMPLETED',
+  'HANDED_OVER',
+]);
+
+function normalizeAndValidateTrackingId(
+  raw: string | null | undefined,
+  orderNumber?: string | null,
+): string | null {
+  const trimmed = String(raw ?? '').trim().toUpperCase();
+  if (!trimmed) return null;
+  // Reject Amazon order numbers before stripping dashes
+  if (/^\d{3}-\d{7}-\d{7}$/.test(trimmed)) return null;
+  // Reject ISO dates with dashes
+  if (/^20\d{2}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const compact = trimmed.replace(/[\s-]+/g, '');
+  if (!compact) return null;
+  if (orderNumber) {
+    const ordDigits = String(orderNumber).replace(/\D/g, '');
+    if (ordDigits.length >= 10 && compact.replace(/\D/g, '') === ordDigits) {
+      return null;
+    }
+  }
+  // Reject ASINs, price tokens, dates, and pure words
+  if (/^B0[A-Z0-9]{8}$/.test(compact)) return null;
+  if (/^(?:RS|INR|MRP)\d+(?:\.\d+)?$/.test(compact)) return null;
+  if (/^20\d{6}$/.test(compact)) return null;
+  if (/^\d{10,18}$/.test(compact)) return compact;
+  if (/^TBA\d{8,17}$/.test(compact)) return compact;
+  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{7,17}$/.test(compact)) return compact;
+  if (/^1Z[A-Z0-9]{16}$/.test(compact)) return compact;
+  if (/^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,20}$/.test(compact)) {
+    return compact;
+  }
+  return null;
+}
+
 function isRealCarrierTrackingId(raw: string | null | undefined): boolean {
-  const s = (raw ?? '').trim().toUpperCase();
-  if (!s) return false;
-  if (/^\d{10,18}$/.test(s)) return true;
-  if (/^TBA\d{8,}$/.test(s)) return true;
-  if (/^AMZ(?=[A-Z0-9]*\d)[A-Z0-9]{6,21}$/.test(s)) return true;
-  if (/^1Z[A-Z0-9]{16}$/.test(s)) return true;
-  return false;
+  return normalizeAndValidateTrackingId(raw) !== null;
 }
 
 function isLikelyShortAmazonToken(raw: string | null | undefined): boolean {
@@ -1818,32 +1851,63 @@ async function processInboundVineEmail(
   let savedStatus = 'EXPECTED';
 
   if (existing) {
+    const isProtected = PROTECTED_VINE_STATUSES.has(existing.status);
     savedIsNirmal = Boolean(existing.isNirmalAddress) || inboundIsNirmal;
     savedStatus = existing.status;
-    // Fill missing fields only; NEVER overwrite RECEIVED / HANDED_OVER status
-    const updatedRow = await prisma.vineExpected.update({
-      where: { id: existing.id },
-      data: {
-        productTitle:
-          existing.productTitle && existing.productTitle !== 'Amazon Vine Parcel'
-            ? existing.productTitle
-            : productTitle,
-        productImageUrl: existing.productImageUrl || productImageUrl,
-        expectedDate: existing.expectedDate || expectedDate,
-        expectedDelivery: existing.expectedDelivery || expectedDate,
-        recipient: existing.recipient || recipient,
-        shipToName: existing.shipToName || inboundShipToName,
-        isNirmalAddress: savedIsNirmal,
-        shipmentId: existing.shipmentId || shipmentId,
-        trackingId: existing.trackingId || trackingId,
-        amwb: existing.amwb || amwb,
-        qrPayload: ids.trackUrl || undefined,
-        rawEmailSnippet: rawEmailSnippet || undefined,
-      },
-      select: { id: true },
-    });
-    savedId = updatedRow.id;
+    const validIncomingTracking = normalizeAndValidateTrackingId(trackingId, orderNumber);
+    let nextTracking = existing.trackingId;
+    if (
+      validIncomingTracking &&
+      existing.trackingId &&
+      validIncomingTracking.toLowerCase() !== existing.trackingId.toLowerCase()
+    ) {
+      console.warn(
+        `[vine-tracking-conflict] source=inbound order=${orderNumber} existing=${existing.trackingId} incoming=${validIncomingTracking} status=${existing.status} action=KEEP_EXISTING`,
+      );
+    } else if (!existing.trackingId && validIncomingTracking) {
+      nextTracking = validIncomingTracking;
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (!existing.productImageUrl && productImageUrl) patch.productImageUrl = productImageUrl;
+    if (!existing.expectedDate && expectedDate) patch.expectedDate = expectedDate;
+    if (!existing.expectedDelivery && expectedDate) patch.expectedDelivery = expectedDate;
+    if (!existing.shipToName && inboundShipToName) patch.shipToName = inboundShipToName;
+    if (savedIsNirmal !== Boolean(existing.isNirmalAddress)) patch.isNirmalAddress = savedIsNirmal;
+    if ((nextTracking ?? null) !== (existing.trackingId ?? null)) patch.trackingId = nextTracking;
+
+    if (!isProtected) {
+      if ((!existing.productTitle || existing.productTitle === 'Amazon Vine Parcel') && productTitle) {
+        patch.productTitle = productTitle;
+      }
+      if (!existing.recipient && recipient) patch.recipient = recipient;
+      if (!existing.shipmentId && shipmentId) patch.shipmentId = shipmentId;
+      if (!existing.amwb && amwb) patch.amwb = amwb;
+      if (ids.trackUrl) patch.qrPayload = ids.trackUrl;
+      if (rawEmailSnippet) patch.rawEmailSnippet = rawEmailSnippet;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      console.info(
+        `[vine-sync-guard] existing=${existing.status} incoming order=${orderNumber} action=SKIP_STATUS_PROTECTED`,
+      );
+      savedId = existing.id;
+    } else {
+      const updatedRow = await prisma.vineExpected.update({
+        where: { id: existing.id },
+        data: patch,
+        select: { id: true },
+      });
+      console.info(
+        `[vine-sync-guard] existing=${existing.status} incoming order=${orderNumber} action=UPDATE_SAFE fields=${Object.keys(patch).join(',')}`,
+      );
+      savedId = updatedRow.id;
+    }
   } else {
+    const validTracking = normalizeAndValidateTrackingId(trackingId, orderNumber);
+    console.info(
+      `[vine-sync-guard] existing=NONE incoming order=${orderNumber} action=CREATE`,
+    );
     const createdRow = await prisma.vineExpected.create({
       data: {
         memberCode,
@@ -1856,7 +1920,7 @@ async function processInboundVineEmail(
         shipToName: inboundShipToName,
         isNirmalAddress: inboundIsNirmal,
         shipmentId,
-        trackingId,
+        trackingId: validTracking,
         amwb,
         qrPayload: ids.trackUrl,
         rawEmailSnippet,
@@ -2382,7 +2446,27 @@ router.post(
         packageOrderNumbers?: unknown;
         note?: unknown;
         orderNumber?: unknown;
+        status?: unknown;
       };
+
+      const isExtensionRequest = Boolean(req.header('x-api-key')?.trim());
+      const rawIncomingStatus =
+        typeof body.status === 'string' ? body.status.trim().toUpperCase() : '';
+      if (
+        rawIncomingStatus &&
+        rawIncomingStatus !== 'EXPECTED' &&
+        (isExtensionRequest || PROTECTED_VINE_STATUSES.has(rawIncomingStatus))
+      ) {
+        console.warn(
+          `[vine-sync-guard] existing=UNKNOWN incoming=${rawIncomingStatus} order=${typeof body.orderNumber === 'string' ? body.orderNumber.trim() : 'UNKNOWN'} action=REJECT_STATUS_TRANSITION`,
+        );
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_STATUS_TRANSITION',
+          error: 'Sync endpoint cannot change order status to RECEIVED, SENT, or COMPLETED.',
+        });
+        return;
+      }
 
       const providedOrderNoRaw =
         typeof body.orderNumber === 'string' && body.orderNumber.trim()
@@ -2399,7 +2483,6 @@ router.post(
         res.status(400).json({ error: 'Product name is required.' });
         return;
       }
-      const isExtensionRequest = Boolean(req.header('x-api-key')?.trim());
       if (isExtensionRequest && !providedOrderNoRaw) {
         res.status(400).json({
           ok: false,
@@ -2427,14 +2510,24 @@ router.post(
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
-      const trackingId =
-        rawTrackingId && !(isAmazonOrderNo && isLikelyShortAmazonToken(rawTrackingId))
-          ? rawTrackingId
-          : null;
-      if (rawTrackingId && !trackingId) {
-        console.warn(
-          `Vine manual-item: ignoring invalid short Amazon tracking token "${rawTrackingId}" for order "${providedOrderNoRaw}".`,
+      let trackingId: string | null = null;
+      if (rawTrackingId) {
+        const validated = normalizeAndValidateTrackingId(
+          rawTrackingId,
+          providedOrderNoRaw,
         );
+        if (!validated) {
+          console.warn(
+            `[vine-tracking-conflict] source=manual-item order=${providedOrderNoRaw || 'NONE'} existing=NONE incoming=${rawTrackingId} action=REJECT_INVALID_TRACKING_ID`,
+          );
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_TRACKING_ID',
+            error: `Invalid tracking ID format ("${rawTrackingId}").`,
+          });
+          return;
+        }
+        trackingId = validated;
       }
 
       const isVineOrZeroTotal =
@@ -2642,8 +2735,14 @@ router.post(
           }
         }
         if (existingByOrder) {
+          const isProtectedStatus = PROTECTED_VINE_STATUSES.has(
+            existingByOrder.status,
+          );
           if (isUpdateOnly) {
             if (existingByOrder.status !== 'EXPECTED') {
+              console.info(
+                `[vine-sync-guard] existing=${existingByOrder.status} incoming order=${providedOrderNo} action=SKIP_STATUS_PROTECTED`,
+              );
               res.status(200).json({
                 ok: true,
                 updated: false,
@@ -2656,6 +2755,9 @@ router.post(
             }
             const storedAsin = extractFirstAsinFromRow(existingByOrder);
             if (incomingAsin && storedAsin && incomingAsin !== storedAsin) {
+              console.info(
+                `[vine-sync-guard] existing=${existingByOrder.status} incoming order=${providedOrderNo} action=SKIP_ASIN_MISMATCH`,
+              );
               res.status(200).json({
                 ok: true,
                 updated: false,
@@ -2670,18 +2772,35 @@ router.post(
 
           let nextTrackingId = existingByOrder.trackingId;
           let trackingSkipped = false;
+          let trackingConflict = false;
+          const existingTrackingTrimmed = (existingByOrder.trackingId ?? '').trim();
+          const existingTrackingIsWeak =
+            Boolean(existingTrackingTrimmed) &&
+            isLikelyShortAmazonToken(existingTrackingTrimmed);
+
           if (
             !trackingId &&
             isAmazonOrderNo &&
             existingByOrder.status === 'EXPECTED' &&
-            isLikelyShortAmazonToken(existingByOrder.trackingId)
+            existingTrackingIsWeak
           ) {
             nextTrackingId = null;
           }
           if (
             trackingId &&
-            trackingId.toLowerCase() !==
-              (existingByOrder.trackingId ?? '').toLowerCase()
+            existingTrackingTrimmed &&
+            !existingTrackingIsWeak &&
+            trackingId.toLowerCase() !== existingTrackingTrimmed.toLowerCase()
+          ) {
+            // Strict no-overwrite conflict guard: keep existing non-empty valid trackingId!
+            console.warn(
+              `[vine-tracking-conflict] source=manual-item order=${providedOrderNo} existing=${existingTrackingTrimmed} incoming=${trackingId} status=${existingByOrder.status} action=KEEP_EXISTING`,
+            );
+            trackingSkipped = true;
+            trackingConflict = true;
+          } else if (
+            trackingId &&
+            (!existingTrackingTrimmed || existingTrackingIsWeak)
           ) {
             const owner = await prisma.vineExpected.findFirst({
               where: {
@@ -2695,13 +2814,11 @@ router.post(
               const sameProduct = areTitlesSimilar(owner.productTitle, productTitle);
               const canCrossOrderBundle =
                 hasPackageBundleEvidence && packageIncludesOrder(owner.orderNumber);
-              // Bundle/enrich ONLY if same product, MANUAL-* enrichment, OR explicit Amazon package-bundle evidence.
-              // NEVER auto-bundle unrelated Amazon orders solely because trackingId collided!
+              // Never delete/merge when existing row is protected OR already holds a valid trackingId
               const canMergeStub =
                 existingByOrder.status === 'EXPECTED' &&
-                (!existingByOrder.trackingId ||
-                  (isLikelyShortAmazonToken(existingByOrder.trackingId) &&
-                    isRealCarrierTrackingId(trackingId))) &&
+                !isProtectedStatus &&
+                (!existingTrackingTrimmed || existingTrackingIsWeak) &&
                 (sameProduct || ownerIsManual || canCrossOrderBundle);
               if (canMergeStub) {
                 const incomingTitle = !isPlaceholderParcelTitle(productTitle)
@@ -2747,16 +2864,16 @@ router.post(
                 }
               }
 
-              // Multi-order in one box: trackingId is now non-unique in DB, so distinct Amazon orders
-              // sharing a physical box keep the shared trackingId instead of dropping it or falsely merging.
+              // Multi-order in one box: distinct Amazon orders sharing a physical box keep
+              // the shared trackingId without modifying the other order's trackingId.
               if (isSharedBoxPayload || (isAmazonOrderNo && !ownerIsManual && !sameProduct)) {
                 nextTrackingId = trackingId;
               } else {
-                // Never delete/merge RECEIVED / SENT / COMPLETED / HANDED_OVER rows
                 console.warn(
-                  `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}" (status=${existingByOrder.status}).`,
+                  `[vine-tracking-conflict] source=manual-item order=${providedOrderNo} ownerOrder=${owner.orderNumber} incoming=${trackingId} status=${existingByOrder.status} action=SKIP_TRACKING`,
                 );
                 trackingSkipped = true;
+                trackingConflict = true;
               }
             } else {
               nextTrackingId = trackingId;
@@ -2818,66 +2935,93 @@ router.post(
           const nextOrderDate = orderDate || existingByOrder.orderDate;
           const nextRecipient = note || existingByOrder.recipient;
 
-          // Build minimal diff so no-op syncs never write DB or bump updatedAt,
-          // and never touch status / receivedAt / receivedByReceiverName / createdAt / linkedProductId / publishedProductId / approvedAt / handedOverAt
+          // Build minimal diff so no-op syncs never write DB or bump updatedAt.
+          // Status-protected statuses (RECEIVED / SENT / COMPLETED / HANDED_OVER)
+          // only fill missing safe display metadata; lifecycle, receiver, title, qty,
+          // and existing non-empty trackingId are strictly immutable via sync.
           const updateData: Record<string, unknown> = {};
-          if (!isUpdateOnly && nextTitle !== existingByOrder.productTitle) {
-            updateData.productTitle = nextTitle;
-          }
-          if (!isUpdateOnly && (nextImageUrl ?? null) !== (existingByOrder.productImageUrl ?? null)) {
-            updateData.productImageUrl = nextImageUrl;
-          }
-          if (!isUpdateOnly && nextAvailable !== existingByOrder.available) {
-            updateData.available = nextAvailable;
-          }
-          if ((nextExpectedDate ?? null) !== (existingByOrder.expectedDate ?? null)) {
-            updateData.expectedDate = nextExpectedDate;
-          }
-          if ((nextExpectedDelivery ?? null) !== (existingByOrder.expectedDelivery ?? null)) {
-            updateData.expectedDelivery = nextExpectedDelivery;
-          }
-          if ((nextShipToName ?? null) !== (existingByOrder.shipToName ?? null)) {
-            updateData.shipToName = nextShipToName;
-          }
-          if ((nextShipToAddress ?? null) !== (existingByOrder.shipToAddress ?? null)) {
-            updateData.shipToAddress = nextShipToAddress;
-          }
-          if (nextIsNirmal !== Boolean(existingByOrder.isNirmalAddress)) {
-            updateData.isNirmalAddress = nextIsNirmal;
-          }
-          if (!isUpdateOnly && orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
-            updateData.orderDate = nextOrderDate;
-          }
-          if (!isUpdateOnly && extraBundlePatch) {
-            if (extraBundlePatch.bundleCount !== existingByOrder.bundleCount) {
-              updateData.bundleCount = extraBundlePatch.bundleCount;
+          if (isProtectedStatus) {
+            if (!existingByOrder.productImageUrl && nextImageUrl) {
+              updateData.productImageUrl = nextImageUrl;
             }
-            if (
-              (extraBundlePatch.bundledItemsJson ?? null) !==
-              (existingByOrder.bundledItemsJson ?? null)
-            ) {
-              updateData.bundledItemsJson = extraBundlePatch.bundledItemsJson;
+            if (!existingByOrder.expectedDate && nextExpectedDate) {
+              updateData.expectedDate = nextExpectedDate;
             }
-            if (
-              (extraBundlePatch.linkedOrderNumbers ?? null) !==
-              (existingByOrder.linkedOrderNumbers ?? null)
-            ) {
-              updateData.linkedOrderNumbers = extraBundlePatch.linkedOrderNumbers;
+            if (!existingByOrder.expectedDelivery && nextExpectedDelivery) {
+              updateData.expectedDelivery = nextExpectedDelivery;
             }
-          }
-          if ((nextTrackingId ?? null) !== (existingByOrder.trackingId ?? null)) {
-            updateData.trackingId = nextTrackingId;
-          }
-          if (!isUpdateOnly && note && (nextRecipient ?? null) !== (existingByOrder.recipient ?? null)) {
-            updateData.recipient = nextRecipient;
+            if (!existingByOrder.shipToName && nextShipToName) {
+              updateData.shipToName = nextShipToName;
+            }
+            if (!existingByOrder.shipToAddress && nextShipToAddress) {
+              updateData.shipToAddress = nextShipToAddress;
+            }
+            if (!existingByOrder.trackingId && nextTrackingId) {
+              updateData.trackingId = nextTrackingId;
+            }
+          } else {
+            if (!isUpdateOnly && nextTitle !== existingByOrder.productTitle) {
+              updateData.productTitle = nextTitle;
+            }
+            if (!isUpdateOnly && (nextImageUrl ?? null) !== (existingByOrder.productImageUrl ?? null)) {
+              updateData.productImageUrl = nextImageUrl;
+            }
+            if (!isUpdateOnly && nextAvailable !== existingByOrder.available) {
+              updateData.available = nextAvailable;
+            }
+            if ((nextExpectedDate ?? null) !== (existingByOrder.expectedDate ?? null)) {
+              updateData.expectedDate = nextExpectedDate;
+            }
+            if ((nextExpectedDelivery ?? null) !== (existingByOrder.expectedDelivery ?? null)) {
+              updateData.expectedDelivery = nextExpectedDelivery;
+            }
+            if ((nextShipToName ?? null) !== (existingByOrder.shipToName ?? null)) {
+              updateData.shipToName = nextShipToName;
+            }
+            if ((nextShipToAddress ?? null) !== (existingByOrder.shipToAddress ?? null)) {
+              updateData.shipToAddress = nextShipToAddress;
+            }
+            if (nextIsNirmal !== Boolean(existingByOrder.isNirmalAddress)) {
+              updateData.isNirmalAddress = nextIsNirmal;
+            }
+            if (!isUpdateOnly && orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
+              updateData.orderDate = nextOrderDate;
+            }
+            if (!isUpdateOnly && extraBundlePatch) {
+              if (extraBundlePatch.bundleCount !== existingByOrder.bundleCount) {
+                updateData.bundleCount = extraBundlePatch.bundleCount;
+              }
+              if (
+                (extraBundlePatch.bundledItemsJson ?? null) !==
+                (existingByOrder.bundledItemsJson ?? null)
+              ) {
+                updateData.bundledItemsJson = extraBundlePatch.bundledItemsJson;
+              }
+              if (
+                (extraBundlePatch.linkedOrderNumbers ?? null) !==
+                (existingByOrder.linkedOrderNumbers ?? null)
+              ) {
+                updateData.linkedOrderNumbers = extraBundlePatch.linkedOrderNumbers;
+              }
+            }
+            if ((nextTrackingId ?? null) !== (existingByOrder.trackingId ?? null)) {
+              updateData.trackingId = nextTrackingId;
+            }
+            if (!isUpdateOnly && note && (nextRecipient ?? null) !== (existingByOrder.recipient ?? null)) {
+              updateData.recipient = nextRecipient;
+            }
           }
 
           if (Object.keys(updateData).length === 0) {
+            console.info(
+              `[vine-sync-guard] existing=${existingByOrder.status} incoming order=${providedOrderNo} action=${isProtectedStatus ? 'SKIP_STATUS_PROTECTED' : 'SKIP_NO_CHANGE'}`,
+            );
             res.status(200).json({
               ok: true,
               updated: false,
               unchanged: true,
               trackingSkipped,
+              ...(trackingConflict ? { trackingConflict: true } : {}),
               item: serializeExpected(existingByOrder),
             });
             return;
@@ -2888,11 +3032,15 @@ router.post(
             data: updateData,
             select: VINE_EXPECTED_SELECT,
           });
+          console.info(
+            `[vine-sync-guard] existing=${existingByOrder.status} incoming order=${providedOrderNo} action=UPDATE_SAFE fields=${Object.keys(updateData).join(',')}`,
+          );
 
           // Never re-alert an already-flagged Nirmal order on resync/metadata refresh,
-          // and never trigger WhatsApp alerts on old-order updateOnly refreshes.
+          // and never trigger WhatsApp alerts on protected rows or old-order updateOnly refreshes.
           if (
             !suppressNirmalAlert &&
+            !isProtectedStatus &&
             !existingByOrder.isNirmalAddress &&
             updated.isNirmalAddress &&
             updated.status === 'EXPECTED' &&
@@ -2907,6 +3055,7 @@ router.post(
             ok: true,
             updated: true,
             trackingSkipped,
+            ...(trackingConflict ? { trackingConflict: true } : {}),
             ...(isUpdateOnly ? { updateOnly: true } : {}),
             ...(deliveryStatus ? { deliveryStatus } : {}),
             item: serializeExpected(updated),
@@ -3032,6 +3181,9 @@ router.post(
             )
           : null;
 
+      console.info(
+        `[vine-sync-guard] existing=NONE incoming order=${providedOrderNo || 'AUTO'} action=CREATE`,
+      );
       const created = await prisma.vineExpected.create({
         data: {
           memberCode: null,
@@ -5068,12 +5220,12 @@ router.post(
         shipToName?: unknown;
         shipToAddress?: unknown;
       };
-      const productId =
-        typeof body.productId === 'string' ? body.productId.trim() : '';
-      const trackingId =
+      const rawTrackingId =
         typeof body.trackingId === 'string'
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
+      const productId =
+        typeof body.productId === 'string' ? body.productId.trim() : '';
       const deliveryStatus =
         typeof body.deliveryStatus === 'string' && body.deliveryStatus.trim()
           ? body.deliveryStatus.trim().toUpperCase().slice(0, 40)
@@ -5102,8 +5254,20 @@ router.post(
         res.status(400).json({ error: 'productId is required.' });
         return;
       }
-      if (!trackingId) {
+      if (!rawTrackingId) {
         res.status(400).json({ error: 'Tracking ID / Barcode is required.' });
+        return;
+      }
+      const trackingId = normalizeAndValidateTrackingId(rawTrackingId);
+      if (!trackingId) {
+        console.warn(
+          `[vine-tracking-conflict] source=link-tracking productId=${productId} existing=NONE incoming=${rawTrackingId} action=REJECT_INVALID_TRACKING_ID`,
+        );
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_TRACKING_ID',
+          error: `Invalid tracking ID format ("${rawTrackingId}").`,
+        });
         return;
       }
 
@@ -5141,6 +5305,9 @@ router.post(
         return;
       }
 
+      console.info(
+        `[vine-sync-guard] source=link-tracking existing=NONE productId=${product.id} action=CREATE`,
+      );
       const created = await prisma.vineExpected.create({
         data: {
           memberCode: null,
