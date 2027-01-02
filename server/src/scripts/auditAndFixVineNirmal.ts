@@ -11,7 +11,6 @@ dotenv.config();
 
 const APPLY_MODE = process.argv.includes('--apply');
 const TARGET_NIRMAL_PHONE = '918175044956';
-const NIRMAL_NAME_RE = /\b(?:nirmal|ritik\s+nirmal)\b/i;
 
 function extractSnippetShipTo(snippet: string | null): string | null {
   if (!snippet) return null;
@@ -53,6 +52,7 @@ async function countSummary() {
   });
 
   const byStatus: Record<string, number> = {};
+  const falsePositives: typeof rows = [];
   const nirmalUnflagged: typeof rows = [];
   const orderMap = new Map<string, typeof rows>();
   const trackingMap = new Map<string, typeof rows>();
@@ -60,11 +60,12 @@ async function countSummary() {
   for (const r of rows) {
     byStatus[r.status] = (byStatus[r.status] || 0) + 1;
 
-    const snippetName = !r.shipToName ? extractSnippetShipTo(r.rawEmailSnippet) : null;
-    const matchesNirmal =
-      isNirmalRecipient(r.shipToName || snippetName, r.shipToAddress, r.recipient) ||
-      Boolean(r.rawEmailSnippet && NIRMAL_NAME_RE.test(r.rawEmailSnippet));
-    if (matchesNirmal && !r.isNirmalAddress && r.status !== 'MERGED_DUPLICATE') {
+    // Strict recipient rule: ONLY check shipToName! Never check address, note, title, or rawEmailSnippet.
+    const matchesStrictNirmal = isNirmalRecipient(r.shipToName);
+    if (r.isNirmalAddress && !matchesStrictNirmal) {
+      falsePositives.push(r);
+    }
+    if (matchesStrictNirmal && !r.isNirmalAddress && r.status !== 'MERGED_DUPLICATE') {
       nirmalUnflagged.push(r);
     }
 
@@ -108,6 +109,13 @@ async function countSummary() {
     totalRows: rows.length,
     byStatus,
     nirmalFlaggedCount: rows.filter((r) => r.isNirmalAddress && r.status !== 'MERGED_DUPLICATE').length,
+    falsePositivesCount: falsePositives.length,
+    falsePositives: falsePositives.map((r) => ({
+      id: r.id,
+      orderNumber: r.orderNumber,
+      status: r.status,
+      shipToName: r.shipToName,
+    })),
     nirmalUnflaggedCount: nirmalUnflagged.length,
     nirmalUnflagged,
     duplicateOrderGroups,
@@ -131,8 +139,27 @@ async function run() {
   const actions: Array<Record<string, unknown>> = [];
 
   if (APPLY_MODE) {
-    // 1. Safe backfill: isNirmalAddress + shipToName + expectedDelivery (never touches status/receivedAt)
-    const touchedIds = new Set<string>();
+    // 1a. Unflag FALSE-POSITIVE rows where isNirmalAddress=true but strict shipToName does NOT match.
+    //     Never delete rows; never touch status / receivedAt / receivedByReceiverName.
+    for (const fp of before.falsePositives) {
+      await prisma.vineExpected.update({
+        where: { id: fp.id },
+        data: {
+          isNirmalAddress: false,
+          nirmalNotifiedAt: null,
+          nirmalReminderSentAt: null,
+        },
+      });
+      actions.push({
+        type: 'UNFLAG_FALSE_POSITIVE',
+        id: fp.id,
+        orderNumber: fp.orderNumber,
+        status: fp.status,
+        shipToName: fp.shipToName,
+      });
+    }
+
+    // 1b. Safe backfill: expectedDelivery (+ strict shipToName match only; never auto-flag from address/snippet/title)
     for (const r of before.rows) {
       if (r.status === 'MERGED_DUPLICATE') continue;
       const snippetShipTo = !r.shipToName ? extractSnippetShipTo(r.rawEmailSnippet) : null;
@@ -140,10 +167,9 @@ async function run() {
         !r.expectedDelivery
           ? r.expectedDate || extractSnippetExpectedDelivery(r.rawEmailSnippet)
           : null;
+      const effectiveShipToName = r.shipToName || snippetShipTo;
       const shouldFlagNirmal =
-        !r.isNirmalAddress &&
-        (isNirmalRecipient(r.shipToName || snippetShipTo, r.shipToAddress, r.recipient) ||
-          Boolean(r.rawEmailSnippet && NIRMAL_NAME_RE.test(r.rawEmailSnippet)));
+        !r.isNirmalAddress && isNirmalRecipient(effectiveShipToName);
 
       const data: Record<string, unknown> = {};
       if (shouldFlagNirmal) data.isNirmalAddress = true;
@@ -152,7 +178,6 @@ async function run() {
 
       if (Object.keys(data).length > 0) {
         await prisma.vineExpected.update({ where: { id: r.id }, data });
-        touchedIds.add(r.id);
         actions.push({ type: 'BACKFILL', id: r.id, orderNumber: r.orderNumber, fields: Object.keys(data) });
       }
     }
@@ -234,6 +259,8 @@ async function run() {
       totalRows: before.totalRows,
       byStatus: before.byStatus,
       nirmalFlaggedCount: before.nirmalFlaggedCount,
+      falsePositivesCount: before.falsePositivesCount,
+      falsePositives: before.falsePositives,
       nirmalUnflaggedCount: before.nirmalUnflaggedCount,
       duplicateOrderGroups: before.duplicateOrderGroups,
       sharedTrackingBoxesCount: before.sharedTrackingBoxes.length,
@@ -244,6 +271,7 @@ async function run() {
       totalRows: after.totalRows,
       byStatus: after.byStatus,
       nirmalFlaggedCount: after.nirmalFlaggedCount,
+      falsePositivesCount: after.falsePositivesCount,
       nirmalUnflaggedCount: after.nirmalUnflaggedCount,
       duplicateOrderGroups: after.duplicateOrderGroups,
       sharedTrackingBoxesCount: after.sharedTrackingBoxes.length,
@@ -264,7 +292,7 @@ async function run() {
 
   const outDir = path.resolve(process.cwd(), '..', 'artifacts');
   fs.mkdirSync(outDir, { recursive: true });
-  const outPath = path.join(outDir, 'vine_nirmal_audit_report.json');
+  const outPath = path.join(outDir, 'vine_nirmal_false_positive_report.json');
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
 
   console.log(JSON.stringify(report, null, 2));

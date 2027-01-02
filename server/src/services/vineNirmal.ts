@@ -9,6 +9,7 @@ import {
 
 export const NIRMAL_WEEKLY_RECEIVER_KEY = 'NIRMAL_ADDRESS';
 const NIRMAL_MATCH_RE = /\b(?:nirmal|ritik\s+nirmal)\b/i;
+void NIRMAL_MATCH_RE;
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -33,18 +34,26 @@ export function normalizeNirmalWhatsappPhone(raw: string | null | undefined): st
   return null;
 }
 
-export function isNirmalRecipient(
-  shipToName?: string | null,
-  shipToAddress?: string | null,
-  recipient?: string | null,
-): boolean {
-  const candidates = [shipToName, shipToAddress, recipient];
-  for (const val of candidates) {
-    const clean = String(val ?? '').trim();
-    if (clean && NIRMAL_MATCH_RE.test(clean)) {
-      return true;
-    }
-  }
+const NIRMAL_PLACE_SUFFIX_RE =
+  /^nirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|pur|puram|vihar|enclave|sector|ward|city|town|district)\b/i;
+
+/**
+ * Strict Nirmal shipping-recipient check.
+ * Evaluates ONLY shipToName (from the order's "Ship to" line).
+ * Never inspects productTitle, description, note, trackingId, rawEmailSnippet, or full address block.
+ * Empty/null shipToName ALWAYS returns false.
+ */
+export function isNirmalRecipient(shipToName?: string | null): boolean {
+  const clean = String(shipToName ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  // Reject city/street/locality labels like "Nirmal Nagar"
+  if (NIRMAL_PLACE_SUFFIX_RE.test(clean)) return false;
+  if (/^nirmal(?:\s|$)/i.test(clean)) return true;
+  if (/\britik\s+nirmal\b/i.test(clean)) return true;
+  if (/\bnirmal\b/i.test(clean)) return true;
   return false;
 }
 

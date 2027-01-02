@@ -1,0 +1,77 @@
+{
+  "generatedAt": "2027-01-02T12:41:59.387Z",
+  "mode": "APPLY",
+  "before": {
+    "totalRows": 173,
+    "byStatus": {
+      "RECEIVED": 69,
+      "EXPECTED": 104
+    },
+    "nirmalFlaggedCount": 66,
+    "falsePositivesCount": 0,
+    "falsePositives": [],
+    "nirmalUnflaggedCount": 0,
+    "duplicateOrderGroups": [],
+    "sharedTrackingBoxesCount": 4,
+    "sharedTrackingBoxes": [
+      {
+        "trackingId": "376547930910",
+        "orderNumbers": [
+          "407-2853579-0430757",
+          "407-4656310-2311504"
+        ],
+        "count": 2
+      },
+      {
+        "trackingId": "376360297504",
+        "orderNumbers": [
+          "406-8006772-6173959",
+          "406-6311308-1301908"
+        ],
+        "count": 2
+      },
+      {
+        "trackingId": "376277520221",
+        "orderNumbers": [
+          "404-3514655-7689124",
+          "404-0205397-0521948"
+        ],
+        "count": 2
+      },
+      {
+        "trackingId": "376436671016",
+        "orderNumbers": [
+          "406-6943327-3342705",
+          "406-9704192-8857931",
+          "406-5403686-0817155"
+        ],
+        "count": 3
+      }
+    ],
+    "missingExpectedDeliveryCount": 0
+  },
+  "after": {
+    "totalRows": 173,
+    "byStatus": {
+      "RECEIVED": 69,
+      "EXPECTED": 104
+    },
+    "nirmalFlaggedCount": 66,
+    "falsePositivesCount": 0,
+    "nirmalUnflaggedCount": 0,
+    "duplicateOrderGroups": [],
+    "sharedTrackingBoxesCount": 4,
+    "missingExpectedDeliveryCount": 0
+  },
+  "nirmalReceivers": [
+    {
+      "id": "1dfc4735-8483-4cfb-8c1a-d21afdc47246",
+      "name": "Nirmal",
+      "isActive": true,
+      "phoneConfigured": true,
+      "phoneMasked": "••••••4956"
+    }
+  ],
+  "actionsCount": 0,
+  "actions": []
+}

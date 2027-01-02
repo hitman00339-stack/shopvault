@@ -8,7 +8,6 @@ dotenv.config();
 
 const ASIN_RE = /\b(B0[A-Z0-9]{8})\b/gi;
 const PROTECTED_STATUSES = new Set(['RECEIVED', 'SENT', 'COMPLETED', 'HANDED_OVER']);
-const NIRMAL_NAME_RE = /\b(?:nirmal|ritik\s+nirmal)\b/i;
 
 function isValidTrackingFormat(raw: string | null | undefined, orderNumber?: string | null): boolean {
   const trimmed = String(raw ?? '').trim().toUpperCase();
@@ -139,10 +138,7 @@ async function run() {
     }
 
     if (r.status !== 'MERGED_DUPLICATE') {
-      const matchedNirmal =
-        r.isNirmalAddress ||
-        isNirmalRecipient(r.shipToName, r.shipToAddress, r.recipient) ||
-        Boolean(r.rawEmailSnippet && NIRMAL_NAME_RE.test(r.rawEmailSnippet));
+      const matchedNirmal = isNirmalRecipient(r.shipToName);
       if (matchedNirmal) {
         if (r.isNirmalAddress) nirmalFlaggedCount += 1;
         else nirmalUnflaggedCount += 1;

@@ -501,10 +501,16 @@ function extractShipToInfo(html) {
   return { shipToName, shipToAddress };
 }
 
-function isNirmalShipTo(shipToName, shipToAddress) {
-  return /\b(?:nirmal|ritik\s+nirmal)\b/i.test(
-    `${String(shipToName || '')} ${String(shipToAddress || '')}`,
-  );
+function isNirmalShipTo(shipToName) {
+  const clean = String(shipToName || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!clean) return false;
+  if (/^nirmal\s+(?:nagar|colony|chowk|road|marg|street|lane|market|bazaar|pur|puram|vihar|enclave|sector|ward|city|town|district)\b/i.test(clean)) {
+    return false;
+  }
+  return /^nirmal(?:\s|$)/i.test(clean) || /\britik\s+nirmal\b/i.test(clean) || /\bnirmal\b/i.test(clean);
 }
 
 function extractOrderTotalAmount(html) {
@@ -2106,7 +2112,7 @@ function buildPreparedBatchItem({
     updateOnly: Boolean(updateOnly),
     shipToName: cleanShipToName,
     shipToAddress: cleanShipToAddress,
-    isNirmalAddress: isNirmalShipTo(cleanShipToName, cleanShipToAddress),
+    isNirmalAddress: isNirmalShipTo(cleanShipToName),
     isVine: Boolean(isVine),
     totalAmount: resolvedAmount,
     receiverLocation: receiverLocation || '',
@@ -2151,7 +2157,7 @@ function buildPreparedBatchItem({
         ? { totalAmount: candidate.totalAmount }
         : {}),
     ...(candidate.receiverLocation ? { receiverLocation: candidate.receiverLocation } : {}),
-    ...(candidate.shipToName ? { shipToName: candidate.shipToName } : {}),
+    shipToName: candidate.shipToName || '',
     ...(candidate.shipToAddress ? { shipToAddress: candidate.shipToAddress } : {}),
     ...(candidate.expectedDelivery ? { expectedDelivery: candidate.expectedDelivery } : {}),
     ...(candidate.sharedBoxOrder ? { sharedBoxOrder: true, ordersInPackage: candidate.ordersInPackage } : {}),
