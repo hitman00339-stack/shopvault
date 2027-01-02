@@ -164,12 +164,16 @@ function initPopup() {
     const lastSync = store?.lastSync || null;
 
     if (syncState && syncState.running) {
-      const progress =
-        syncState.total > 0
-          ? ` (${syncState.current ?? 0}/${syncState.total})`
-          : '';
-      const phase = syncState.phase ? ` — ${syncState.phase}` : '';
-      setBusy(true, `Running${progress}${phase}…`);
+      if (syncState.retrying || /waking up/i.test(String(syncState.phase || ''))) {
+        setBusy(true, String(syncState.phase || 'Server waking up… retrying'));
+      } else {
+        const progress =
+          syncState.total > 0
+            ? ` (${syncState.current ?? 0}/${syncState.total})`
+            : '';
+        const phase = syncState.phase ? ` — ${syncState.phase}` : '';
+        setBusy(true, `Running${progress}${phase}…`);
+      }
     } else {
       setBusy(false);
       if (pendingBatch) {

@@ -18,16 +18,51 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.7.1';
+const PARSER_VERSION = '1.7.2';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
-const FETCH_TIMEOUT_MS = 25000;
-const PUSH_TIMEOUT_MS = 30000;
+const FETCH_TIMEOUT_MS = 75000;
+const PUSH_TIMEOUT_MS = 75000;
+const KEEPALIVE_INTERVAL_MS = 20000;
+const RETRY_BACKOFF_MS = [5000, 15000];
+const COLD_START_EXHAUSTED_MSG = 'Server is waking up — please retry in 30 seconds';
 const MAX_HISTORY_PAGES = 10;
 const MAX_ORDERS_PER_SYNC = 100;
 const MAX_STORED_FINGERPRINTS = 600;
 const MAX_PREVIEW_ITEMS = 120;
 
 let syncInFlight = false;
+let keepaliveRefCount = 0;
+let keepaliveTimer = null;
+
+function pingServiceWorkerKeepalive() {
+  try {
+    if (
+      typeof chrome !== 'undefined' &&
+      chrome.runtime &&
+      typeof chrome.runtime.getPlatformInfo === 'function'
+    ) {
+      chrome.runtime.getPlatformInfo(() => {
+        void chrome.runtime.lastError;
+      });
+    }
+  } catch {
+    // Ignore keepalive errors in non-extension contexts
+  }
+}
+
+function startServiceWorkerKeepalive() {
+  keepaliveRefCount += 1;
+  if (keepaliveTimer !== null) return;
+  keepaliveTimer = setInterval(pingServiceWorkerKeepalive, KEEPALIVE_INTERVAL_MS);
+}
+
+function stopServiceWorkerKeepalive() {
+  keepaliveRefCount = Math.max(0, keepaliveRefCount - 1);
+  if (keepaliveRefCount === 0 && keepaliveTimer !== null) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
+}
 
 // ---------------------------------------------------------------------
 // Utility Helpers
@@ -93,15 +128,19 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
   const timer = setTimeout(() => {
     controller.abort();
   }, timeoutMs);
+  startServiceWorkerKeepalive();
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
     if (err && err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      const timeoutErr = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      timeoutErr.code = 'TIMEOUT';
+      throw timeoutErr;
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    stopServiceWorkerKeepalive();
   }
 }
 
@@ -667,22 +706,44 @@ function parsePushResponse(status, rawBody, orderNumber) {
   };
 }
 
-async function pushOrderWithRetry(url, headers, body, orderNumber, maxRetries = 3) {
+async function pushOrderWithRetry(url, headers, body, orderNumber, optionsOrMaxRetries = {}) {
+  const isLegacyNum = typeof optionsOrMaxRetries === 'number';
+  const opts = isLegacyNum ? {} : optionsOrMaxRetries || {};
+  const maxAttempts = isLegacyNum
+    ? Math.max(1, optionsOrMaxRetries)
+    : Math.max(1, Number(opts.maxAttempts) || 3);
+  const backoffMs = Array.isArray(opts.backoffMs) && opts.backoffMs.length > 0
+    ? opts.backoffMs
+    : RETRY_BACKOFF_MS;
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : PUSH_TIMEOUT_MS;
+  const onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
+
   let lastResult = {
     ok: false,
     outcome: 'failed',
     status: 0,
-    error: `Order ${orderNumber}: Network error`,
+    error: COLD_START_EXHAUSTED_MSG,
+    coldStart: true,
   };
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    if (attempt > 0) {
-      await sleep(1500 * Math.pow(2, attempt - 1));
+  let sawColdStartFailure = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (attempt > 1) {
+      const waitMs = backoffMs[Math.min(attempt - 2, backoffMs.length - 1)] ?? 15000;
+      if (onRetry) {
+        try {
+          await onRetry(attempt, maxAttempts, waitMs);
+        } catch {
+          // Never fail retry loop over UI state update
+        }
+      }
+      await sleep(waitMs);
     }
     try {
       const pushRes = await fetchWithTimeout(
         url,
         { method: 'POST', headers, body },
-        PUSH_TIMEOUT_MS,
+        timeoutMs,
       );
       let rawText = '';
       try {
@@ -693,24 +754,34 @@ async function pushOrderWithRetry(url, headers, body, orderNumber, maxRetries = 
       const parsed = parsePushResponse(pushRes.status, rawText, orderNumber);
       if (parsed.ok) return parsed;
       lastResult = parsed;
-      if (!parsed.retryable || attempt === maxRetries) {
+      const isWakeStatus =
+        pushRes.status === 502 ||
+        pushRes.status === 503 ||
+        pushRes.status === 504;
+      if (isWakeStatus) sawColdStartFailure = true;
+      if (!parsed.retryable || attempt === maxAttempts) {
+        if (attempt === maxAttempts && sawColdStartFailure) {
+          return { ...parsed, error: COLD_START_EXHAUSTED_MSG, coldStart: true };
+        }
         return parsed;
       }
-      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxRetries}: ${parsed.error}`);
+      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxAttempts}: ${parsed.error}`);
     } catch (err) {
+      sawColdStartFailure = true;
       lastResult = {
         ok: false,
         outcome: 'failed',
         status: 0,
         error: `Order ${orderNumber}: ${err?.message || String(err)}`,
+        coldStart: true,
       };
-      if (attempt === maxRetries) {
-        return lastResult;
+      if (attempt === maxAttempts) {
+        return { ...lastResult, error: COLD_START_EXHAUSTED_MSG };
       }
-      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxRetries}: ${lastResult.error}`);
+      console.warn(`[ShopVault Sync] retry ${attempt + 1}/${maxAttempts}: ${lastResult.error}`);
     }
   }
-  return lastResult;
+  return sawColdStartFailure ? { ...lastResult, error: COLD_START_EXHAUSTED_MSG } : lastResult;
 }
 
 // ---------------------------------------------------------------------
@@ -2400,6 +2471,21 @@ async function pushBatchItems(readyItems, { baseUrl, extApiKey, pushedFingerprin
       },
       bodyStr,
       item.orderNumber,
+      {
+        maxAttempts: 3,
+        backoffMs: RETRY_BACKOFF_MS,
+        timeoutMs: PUSH_TIMEOUT_MS,
+        onRetry: async (nextAttempt, maxAttempts) => {
+          await setSyncState({
+            running: true,
+            retrying: true,
+            phase: `Server waking up… retrying (${nextAttempt}/${maxAttempts})`,
+            current: i + 1,
+            total: readyItems.length,
+            startedAt,
+          });
+        },
+      },
     );
 
     if (pushRes.ok) {
@@ -2764,6 +2850,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     PARSER_VERSION,
+    FETCH_TIMEOUT_MS,
+    PUSH_TIMEOUT_MS,
+    KEEPALIVE_INTERVAL_MS,
+    RETRY_BACKOFF_MS,
+    COLD_START_EXHAUSTED_MSG,
     stripRecommendationSections,
     extractItemRowBlocks,
     extractSingleRowItem,
