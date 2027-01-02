@@ -3,6 +3,11 @@ import { getPublicAppUrl } from '../utils/appUrl';
 import { sendWhatsAppText } from '../services/referral/whatsappSender';
 import { processPendingOrderConfirmationReminders } from '../services/referral/whatsappOrders';
 import {
+  isNirmalWeeklyWindowIST,
+  processNirmalUnreceivedReminders,
+  sendNirmalWeeklyReport,
+} from '../services/vineNirmal';
+import {
   sendAdminExchangeOrderEmail,
   sendMediatorDailyDigestEmail,
   sendOverdueReviewReminderEmail,
@@ -775,6 +780,8 @@ export async function runScheduledReminders(): Promise<void> {
     processMediatorDailyDigests(),
     processPendingOrderConfirmationReminders(),
     processAbandonedCarts(),
+    processNirmalUnreceivedReminders(),
+    ...(isNirmalWeeklyWindowIST() ? [sendNirmalWeeklyReport()] : []),
   ]);
   if (Date.now() - lastCleanupRunAt >= CLEANUP_INTERVAL_MS) {
     lastCleanupRunAt = Date.now();

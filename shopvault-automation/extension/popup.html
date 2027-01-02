@@ -278,6 +278,25 @@
         background: var(--danger-soft);
         color: var(--danger);
       }
+      .pkg-group {
+        border: 1px dashed var(--accent);
+        border-radius: var(--r-sm);
+        padding: 6px;
+        background: var(--accent-soft);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .pkg-group-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--accent);
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+      }
       .reason {
         font-size: 11px;
         color: var(--warning);
@@ -296,7 +315,7 @@
       <section class="card">
         <div class="head">
           <h1>ShopVault Order Sync</h1>
-          <span class="ver">v1.6</span>
+          <span class="ver">v1.7</span>
         </div>
         <p id="status" class="meta" aria-live="polite">
           Ready to scan orders from 23 Dec 2026 onward.

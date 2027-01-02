@@ -61,6 +61,8 @@ import {
   fetchVineByPerson,
   fetchVineFixedSales,
   fetchVineFixedStoreProducts,
+  fetchVineNirmalStatus,
+  fetchVineReceiverPdfData,
   fetchVineReceivers,
   linkVineTrackingToProduct,
   loadVinePin,
@@ -70,6 +72,8 @@ import {
   rejectVineSent,
   resetVineReceiverPin,
   saveVinePin,
+  triggerNirmalUnreceivedReminder,
+  triggerNirmalWeeklyReport,
   unpublishVineParcelFromFixedStore,
   updateVineExpectedItem,
   uploadVineImage,
@@ -419,6 +423,15 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const [resetPinValue, setResetPinValue] = useState('');
   const [resettingPin, setResettingPin] = useState(false);
 
+  // Receiver-wise PDF & Nirmal WhatsApp reports state
+  const [receiverPdfFilter, setReceiverPdfFilter] = useState('all');
+  const [receiverPdfFrom, setReceiverPdfFrom] = useState('');
+  const [receiverPdfTo, setReceiverPdfTo] = useState('');
+  const [receiverPdfStatus, setReceiverPdfStatus] = useState('ALL');
+  const [downloadingReceiverPdf, setDownloadingReceiverPdf] = useState(false);
+  const [sendingNirmalReminder, setSendingNirmalReminder] = useState(false);
+  const [sendingNirmalWeekly, setSendingNirmalWeekly] = useState(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
 
@@ -500,6 +513,103 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
+
+  const {
+    data: receiverSummaryData,
+    refetch: refetchReceiverSummary,
+  } = useQuery({
+    queryKey: ['vine', 'admin', 'receiver-pdf-summary', authKey],
+    queryFn: () => fetchVineReceiverPdfData(adminAuth!, { receiver: 'all' }),
+    enabled: Boolean(adminAuth) && activeTab === 'RECEIVERS',
+    staleTime: 60_000,
+  });
+
+  const {
+    data: nirmalStatusData,
+    refetch: refetchNirmalStatus,
+  } = useQuery({
+    queryKey: ['vine', 'admin', 'nirmal-status', authKey],
+    queryFn: () => fetchVineNirmalStatus(adminAuth!),
+    enabled: Boolean(adminAuth) && activeTab === 'RECEIVERS',
+    staleTime: 60_000,
+  });
+
+  const handleDownloadReceiverPdf = async () => {
+    if (!adminAuth || downloadingReceiverPdf) return;
+    setDownloadingReceiverPdf(true);
+    try {
+      const reportData = await fetchVineReceiverPdfData(adminAuth, {
+        receiver: receiverPdfFilter,
+        from: receiverPdfFrom || undefined,
+        to: receiverPdfTo || undefined,
+        status: receiverPdfStatus,
+      });
+      const { exportVineReceiverPdf } = await import('../../lib/vineHubPdf');
+      await exportVineReceiverPdf(reportData);
+      showToast(
+        `Receiver PDF downloaded (${reportData.items.length} item(s)).`,
+        'success',
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to generate receiver PDF.',
+        'danger',
+      );
+    } finally {
+      setDownloadingReceiverPdf(false);
+    }
+  };
+
+  const handleSendNirmalReminder = async () => {
+    if (!adminAuth || sendingNirmalReminder) return;
+    setSendingNirmalReminder(true);
+    try {
+      const res = await triggerNirmalUnreceivedReminder(adminAuth, { force: false });
+      if (res.skipped && res.reason === 'none_overdue') {
+        showToast('No 10+ day unreceived Nirmal parcels pending.', 'success');
+      } else if (res.skipped && res.reason === 'no_phone') {
+        showToast('Nirmal WhatsApp number not configured.', 'danger');
+      } else if (res.ok) {
+        showToast(`10-day Hindi reminder sent (${res.count} parcel(s)) ✅`, 'success');
+      } else {
+        showToast(res.reason || 'Could not send reminder.', 'danger');
+      }
+      void refetchNirmalStatus();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to send unreceived reminder.',
+        'danger',
+      );
+    } finally {
+      setSendingNirmalReminder(false);
+    }
+  };
+
+  const handleSendNirmalWeeklyReport = async () => {
+    if (!adminAuth || sendingNirmalWeekly) return;
+    setSendingNirmalWeekly(true);
+    try {
+      const res = await triggerNirmalWeeklyReport(adminAuth, { force: false });
+      if (res.skipped && res.reason === 'already_sent') {
+        showToast(`Weekly report already sent for ${res.weekKey}.`, 'success');
+      } else if (res.skipped && res.reason === 'no_phone') {
+        showToast('Nirmal WhatsApp number not configured.', 'danger');
+      } else if (res.ok) {
+        showToast(`Nirmal weekly report sent (${res.weekKey}) ✅`, 'success');
+      } else {
+        showToast(res.reason || 'Could not send weekly report.', 'danger');
+      }
+      void refetchNirmalStatus();
+      void refetchReceiverSummary();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to send weekly report.',
+        'danger',
+      );
+    } finally {
+      setSendingNirmalWeekly(false);
+    }
+  };
 
   const { data: byPersonData, isLoading: byPersonLoading } = useQuery({
     queryKey: ['vine', 'admin', 'by-person', authKey],
@@ -3153,6 +3263,150 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
         {/* Receivers Management Tab */}
         {activeTab === 'RECEIVERS' && (
           <section aria-label="Manage Vine receivers" className="flex flex-col gap-4">
+            {/* Receiver Summary Counters */}
+            {(receiverSummaryData?.receiversSummary ?? []).length > 0 && (
+              <Card className="p-4 sm:p-5 flex flex-col gap-3">
+                <h2 className="sv-h2 text-ink m-0">Receiver Summary</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {(receiverSummaryData?.receiversSummary ?? []).map((rs) => (
+                    <div
+                      key={rs.key}
+                      className="p-3 rounded-[var(--r-md)] border border-line bg-canvas flex flex-col gap-1"
+                    >
+                      <span className="sv-label text-ink font-semibold truncate">
+                        {rs.name}
+                      </span>
+                      <span className="sv-micro text-ink-secondary tabular-nums">
+                        Total: {rs.total} · Received: {rs.received} · Sent: {rs.sent}
+                      </span>
+                      <span className="sv-micro text-ink-tertiary tabular-nums">
+                        Held: {rs.held} · Pending: {rs.pending}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+
+            {/* Download Receiver-wise Watermarked PDF */}
+            <Card className="p-4 sm:p-5 flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <Download className="w-5 h-5 text-accent" aria-hidden="true" />
+                <h2 className="sv-h2 text-ink m-0">Download Receiver PDF</h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                <div className="flex flex-col gap-1">
+                  <label className="sv-label text-ink-secondary font-medium">
+                    Receiver
+                  </label>
+                  <select
+                    value={receiverPdfFilter}
+                    onChange={(e) => setReceiverPdfFilter(e.target.value)}
+                    aria-label="Filter PDF by receiver"
+                    className="min-h-11 px-3 rounded-[var(--r-sm)] border border-line bg-surface text-ink sv-body"
+                  >
+                    <option value="all">All Receivers</option>
+                    <option value="NIRMAL_ADDRESS">Nirmal Address</option>
+                    {(receiversData?.receivers ?? []).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Input
+                  type="date"
+                  label="From Date (Optional)"
+                  value={receiverPdfFrom}
+                  onChange={(e) => setReceiverPdfFrom(e.target.value)}
+                />
+                <Input
+                  type="date"
+                  label="To Date (Optional)"
+                  value={receiverPdfTo}
+                  onChange={(e) => setReceiverPdfTo(e.target.value)}
+                />
+                <div className="flex flex-col gap-1">
+                  <label className="sv-label text-ink-secondary font-medium">
+                    Status
+                  </label>
+                  <select
+                    value={receiverPdfStatus}
+                    onChange={(e) => setReceiverPdfStatus(e.target.value)}
+                    aria-label="Filter PDF by status"
+                    className="min-h-11 px-3 rounded-[var(--r-sm)] border border-line bg-surface text-ink sv-body"
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="EXPECTED">Pending / Expected</option>
+                    <option value="RECEIVED">Received</option>
+                    <option value="SENT">Sent / Handed Over</option>
+                    <option value="COMPLETED">Completed</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="min-h-11"
+                  loading={downloadingReceiverPdf}
+                  leftIcon={<Download className="w-4 h-4" aria-hidden="true" />}
+                  onClick={() => void handleDownloadReceiverPdf()}
+                >
+                  Download Receiver PDF
+                </Button>
+              </div>
+            </Card>
+
+            {/* Nirmal WhatsApp Alerts & Weekly Report */}
+            <Card className="p-4 sm:p-5 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Send className="w-5 h-5 text-accent" aria-hidden="true" />
+                  <h2 className="sv-h2 text-ink m-0">Nirmal WhatsApp Reports</h2>
+                </div>
+                <Chip tone={nirmalStatusData?.configured ? 'success' : 'warning'}>
+                  {nirmalStatusData?.configured
+                    ? `WhatsApp: ${nirmalStatusData.phoneMasked || 'Configured'}`
+                    : 'Number missing'}
+                </Chip>
+              </div>
+              <p className="sv-label text-ink-secondary m-0 tabular-nums">
+                Total: {nirmalStatusData?.stats.totalAssigned ?? 0} · Received:{' '}
+                {nirmalStatusData?.stats.receivedCount ?? 0} · Sent:{' '}
+                {nirmalStatusData?.stats.sentCount ?? 0} · Held:{' '}
+                {nirmalStatusData?.stats.currentlyHeld ?? 0} · Pending:{' '}
+                {nirmalStatusData?.stats.pendingUnreceived ?? 0} · Overdue (10d+):{' '}
+                {nirmalStatusData?.pending10DayCount ?? 0}
+              </p>
+              <p className="sv-micro text-ink-tertiary m-0">
+                Last weekly report:{' '}
+                {nirmalStatusData?.lastWeeklyReport
+                  ? `${nirmalStatusData.lastWeeklyReport.weekKey} · ${formatDateTime(nirmalStatusData.lastWeeklyReport.sentAt)}`
+                  : 'Never sent'}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="min-h-11"
+                  loading={sendingNirmalReminder}
+                  onClick={() => void handleSendNirmalReminder()}
+                >
+                  Send Unreceived Reminder
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  className="min-h-11"
+                  loading={sendingNirmalWeekly}
+                  onClick={() => void handleSendNirmalWeeklyReport()}
+                >
+                  Send Nirmal Weekly Report Now
+                </Button>
+              </div>
+            </Card>
+
             <Card className="p-4 sm:p-5 flex flex-col gap-4">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-5 h-5 text-accent" aria-hidden="true" />

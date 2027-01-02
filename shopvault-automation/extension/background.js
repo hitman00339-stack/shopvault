@@ -18,7 +18,7 @@ const ORDER_ID_RE = /\b(\d{3}-\d{7}-\d{7})\b/;
 const ORDER_ID_EXACT_RE = /^\d{3}-\d{7}-\d{7}$/;
 const OUTGOING_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}(?:-P\d+)?$/;
 const ASIN_RE = /^[A-Z0-9]{10}$/;
-const PARSER_VERSION = '1.6.0';
+const PARSER_VERSION = '1.7.0';
 const ORDER_CUTOFF_UTC = Date.UTC(2026, 11, 23); // 23 December 2026 inclusive
 const FETCH_TIMEOUT_MS = 25000;
 const PUSH_TIMEOUT_MS = 30000;
@@ -338,6 +338,75 @@ function parseMoneyValue(raw) {
   const cleaned = String(raw || '').replace(/,/g, '').trim();
   const n = Number(cleaned);
   return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function extractShipToInfo(html) {
+  const source = stripRecommendationSections(html);
+  if (!source) return { shipToName: '', shipToAddress: '' };
+
+  let shipToName = '';
+  let shipToAddress = '';
+
+  const nameSelectors = [
+    /<li\b[^>]*class=["'][^"']*\bdisplayAddressFullName\b[^"']*["'][^>]*>([\s\S]{1,180}?)<\/li>/i,
+    /<span\b[^>]*class=["'][^"']*\bdisplayAddressFullName\b[^"']*["'][^>]*>([\s\S]{1,180}?)<\/span>/i,
+    /<div\b[^>]*data-testid=["']ship-to-name["'][^>]*>([\s\S]{1,180}?)<\/div>/i,
+  ];
+  for (const re of nameSelectors) {
+    const m = source.match(re);
+    if (m) {
+      const cleaned = stripTags(m[1]).replace(/\s+/g, ' ').trim();
+      if (cleaned && cleaned.length >= 2 && cleaned.length <= 80) {
+        shipToName = cleaned;
+        break;
+      }
+    }
+  }
+
+  if (!shipToName) {
+    const text = stripTags(source);
+    const labelMatch = text.match(
+      /\b(?:ship\s+to|shipping\s+address|deliver\s+to|delivered\s+to|dispatch\s+to)\s*[:\-]?\s*([A-Za-z][A-Za-z.\s]{1,60}?)(?=\s+(?:order\s+#|order\s+details|view\s+invoice|track\s+package|arriving|total|₹|rs\.?|\d{3}-\d{7}-\d{7}|\d{5,6}|india\b)|[,|\n]|$)/i,
+    );
+    if (labelMatch) {
+      const candidate = labelMatch[1].replace(/\s+/g, ' ').trim();
+      if (
+        candidate.length >= 2 &&
+        !/^(?:home|work|office|india|address|recipient|amazon)$/i.test(candidate)
+      ) {
+        shipToName = candidate.slice(0, 80);
+      }
+    }
+  }
+
+  const addrDivMatch = source.match(
+    /<(?:div|ul)\b[^>]*class=["'][^"']*\b(?:displayAddressDiv|displayAddressUL|recipient-address|shipping-address)\b[^"']*["'][^>]*>([\s\S]{1,800}?)<\/(?:div|ul)>/i,
+  );
+  if (addrDivMatch) {
+    const addrText = stripTags(addrDivMatch[1]).replace(/\s+/g, ' ').trim();
+    if (addrText) {
+      shipToAddress = addrText.slice(0, 240);
+    }
+  } else {
+    const addrParts = [];
+    for (const m of source.matchAll(
+      /<li\b[^>]*class=["'][^"']*\bdisplayAddress(?:AddressLine\d|CityStateOrRegionPostalCode|CountryName)\b[^"']*["'][^>]*>([\s\S]{1,200}?)<\/li>/gi,
+    )) {
+      const part = stripTags(m[1]).replace(/\s+/g, ' ').trim();
+      if (part) addrParts.push(part);
+    }
+    if (addrParts.length > 0) {
+      shipToAddress = addrParts.join(', ').slice(0, 240);
+    }
+  }
+
+  return { shipToName, shipToAddress };
+}
+
+function isNirmalShipTo(shipToName, shipToAddress) {
+  return /\b(?:nirmal|ritik\s+nirmal)\b/i.test(
+    `${String(shipToName || '')} ${String(shipToAddress || '')}`,
+  );
 }
 
 function extractOrderTotalAmount(html) {
@@ -1405,6 +1474,7 @@ function parseOrderList(html, domain) {
       const etaRaw = extractEtaFromHtml(chunk);
       const orderDate = extractOrderDate(chunk);
       const totalInfo = extractOrderTotalAmount(chunk);
+      const shipTo = extractShipToInfo(chunk);
       const isVine = detectVineOrZeroTotalOrder(chunk) || totalInfo.isZero;
       const items = extractItemsFromHtml(chunk, domain, orderId);
       const trackUrls = extractTrackPackageLinks(chunk, domain, orderId);
@@ -1414,6 +1484,8 @@ function parseOrderList(html, domain) {
         etaRaw,
         orderDate,
         orderTotalAmount: totalInfo.amount,
+        shipToName: shipTo.shipToName,
+        shipToAddress: shipTo.shipToAddress,
         isVine,
         items,
         trackUrls,
@@ -1625,10 +1697,13 @@ function parseOrderDetails(html, domain, fallbackOrder) {
         : fallbackOrder.etaRaw || pageEta || '';
     const orderDate = fallbackOrder.orderDate || extractOrderDate(html) || '';
     const detailTotal = extractOrderTotalAmount(html);
+    const detailShipTo = extractShipToInfo(html);
     const orderTotalAmount =
       fallbackOrder.orderTotalAmount !== null && fallbackOrder.orderTotalAmount !== undefined
         ? fallbackOrder.orderTotalAmount
         : detailTotal.amount;
+    const shipToName = fallbackOrder.shipToName || detailShipTo.shipToName || '';
+    const shipToAddress = fallbackOrder.shipToAddress || detailShipTo.shipToAddress || '';
 
     const cleanDetail = stripRecommendationSections(html);
     const scopedDetail = scopeHtmlForOrder(cleanDetail, fallbackOrder.orderId) || cleanDetail;
@@ -1655,6 +1730,8 @@ function parseOrderDetails(html, domain, fallbackOrder) {
       etaRaw,
       orderDate,
       orderTotalAmount,
+      shipToName,
+      shipToAddress,
       isVine: Boolean(fallbackOrder.isVine) || detectVineOrZeroTotalOrder(scopedDetail) || detailTotal.isZero,
       items,
       trackUrls,
@@ -1735,6 +1812,8 @@ function buildPreparedBatchItem({
   expectedIsoDate,
   isVine,
   orderTotalAmount,
+  shipToName,
+  shipToAddress,
   receiverLocation,
   syncedAt,
 }) {
@@ -1746,6 +1825,9 @@ function buildPreparedBatchItem({
   const asin = summary.asin || '';
   const itemUrl = summary.itemUrl || '';
   const quantity = Math.max(1, Math.floor(Number(summary.available) || 1));
+  const expectedDelivery = sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate);
+  const cleanShipToName = String(pkg.shipToName || shipToName || '').trim().slice(0, 120);
+  const cleanShipToAddress = String(pkg.shipToAddress || shipToAddress || '').trim().slice(0, 240);
 
   // Only attach order-level total when unambiguously single-item; never apply order total across multi-item orders!
   let resolvedAmount;
@@ -1756,6 +1838,7 @@ function buildPreparedBatchItem({
   } else if (
     quantity === 1 &&
     !pkg.isSplitShipment &&
+    !pkg.sharedBoxOrder &&
     typeof orderTotalAmount === 'number' &&
     Number.isFinite(orderTotalAmount)
   ) {
@@ -1772,11 +1855,17 @@ function buildPreparedBatchItem({
     trackingId,
     available: quantity,
     orderDate: bestOrderDate,
-    expectedDate: sanitizeExpectedDate(pkg.etaRaw || expectedIsoDate),
+    expectedDate: expectedDelivery,
+    expectedDelivery,
+    shipToName: cleanShipToName,
+    shipToAddress: cleanShipToAddress,
+    isNirmalAddress: isNirmalShipTo(cleanShipToName, cleanShipToAddress),
     isVine: Boolean(isVine),
     totalAmount: resolvedAmount,
     receiverLocation: receiverLocation || '',
     syncedAt,
+    sharedBoxOrder: Boolean(pkg.sharedBoxOrder),
+    ordersInPackage: pkg.ordersInPackage || 1,
     ambiguous: Boolean(summary.ambiguous || pkg.packageAmbiguous),
     ambiguityReason:
       summary.ambiguityReason ||
@@ -1812,6 +1901,10 @@ function buildPreparedBatchItem({
         ? { totalAmount: candidate.totalAmount }
         : {}),
     ...(candidate.receiverLocation ? { receiverLocation: candidate.receiverLocation } : {}),
+    ...(candidate.shipToName ? { shipToName: candidate.shipToName } : {}),
+    ...(candidate.shipToAddress ? { shipToAddress: candidate.shipToAddress } : {}),
+    ...(candidate.expectedDelivery ? { expectedDelivery: candidate.expectedDelivery } : {}),
+    ...(candidate.sharedBoxOrder ? { sharedBoxOrder: true, ordersInPackage: candidate.ordersInPackage } : {}),
   };
   if (candidate.trackingId) payload.trackingId = candidate.trackingId;
   if (candidate.productImageUrl) payload.productImageUrl = candidate.productImageUrl;
@@ -2023,7 +2116,10 @@ async function scanOrdersToBatch() {
             const pkgInfo = extractOrdersInPackageInfo(trackHtml, domain, orderNumber);
             const tItems = pkgInfo.items;
             const tOrderDate = extractOrderDate(trackHtml);
+            const tShipTo = extractShipToInfo(trackHtml);
 
+            if (tShipTo.shipToName && !enriched.shipToName) enriched.shipToName = tShipTo.shipToName;
+            if (tShipTo.shipToAddress && !enriched.shipToAddress) enriched.shipToAddress = tShipTo.shipToAddress;
             if (tOrderDate && !enriched.orderDate) enriched.orderDate = tOrderDate;
             if (tCarrier && !enriched.carrier) enriched.carrier = tCarrier;
             if (
@@ -2056,6 +2152,9 @@ async function scanOrdersToBatch() {
                   productTitle: bTitle.slice(0, 300),
                   productImageUrl: bi.imageUrl || null,
                   available: bi.quantity || 1,
+                  asin: bi.asin || '',
+                  itemUrl: bi.itemUrl || '',
+                  itemAmount: bi.itemAmount ?? null,
                   orderDate: bDate,
                 });
               }
@@ -2159,6 +2258,61 @@ async function scanOrdersToBatch() {
             ];
 
       for (const pkg of outgoingPackages) {
+        // Multi-order in one box: when every row carries its own orderId + valid title/ASIN,
+        // emit SEPARATE payloads sharing the same trackingId instead of collapsing into one row!
+        if (
+          pkg.explicitMultiPackage &&
+          Array.isArray(pkg.bundleItems) &&
+          pkg.bundleItems.length > 1
+        ) {
+          for (const bi of pkg.bundleItems) {
+            const subPrepared = buildPreparedBatchItem({
+              pkg: {
+                orderNumber: bi.orderNumber,
+                trackingId: pkg.trackingId,
+                etaRaw: pkg.etaRaw,
+                summary: {
+                  productTitle: bi.productTitle,
+                  productImageUrl: bi.productImageUrl || '',
+                  available: bi.available || 1,
+                  asin: bi.asin || '',
+                  itemUrl: bi.itemUrl || '',
+                  itemAmount: bi.itemAmount ?? null,
+                  ambiguous: false,
+                  ambiguityReason: '',
+                },
+                imageFallback: '',
+                isSplitShipment: false,
+                sharedBoxOrder: true,
+                explicitMultiPackage: true,
+                ordersInPackage: pkg.ordersInPackage || pkg.bundleItems.length,
+                packageOrderNumbers: pkg.packageOrderNumbers || [],
+                bundleItems: [],
+              },
+              orderNumber,
+              bestOrderDate: bi.orderDate || bestOrderDate,
+              expectedIsoDate,
+              isVine: enriched.isVine,
+              orderTotalAmount: null,
+              shipToName: enriched.shipToName,
+              shipToAddress: enriched.shipToAddress,
+              receiverLocation,
+              syncedAt: startedAt,
+            });
+            if (subPrepared.status === 'READY') {
+              detectedItems.push(subPrepared);
+            } else {
+              skipped.push({
+                orderNumber: subPrepared.orderNumber,
+                productTitle: subPrepared.productTitle || 'Unknown item',
+                status: subPrepared.status,
+                reason: subPrepared.reason || 'Skipped',
+              });
+            }
+          }
+          continue;
+        }
+
         const prepared = buildPreparedBatchItem({
           pkg,
           orderNumber,
@@ -2166,6 +2320,8 @@ async function scanOrdersToBatch() {
           expectedIsoDate,
           isVine: enriched.isVine,
           orderTotalAmount: enriched.orderTotalAmount,
+          shipToName: enriched.shipToName,
+          shipToAddress: enriched.shipToAddress,
           receiverLocation,
           syncedAt: startedAt,
         });
@@ -2613,6 +2769,8 @@ if (typeof module !== 'undefined' && module.exports) {
     extractSingleRowItem,
     extractItemsFromHtml,
     extractOrderTotalAmount,
+    extractShipToInfo,
+    isNirmalShipTo,
     extractAsinFromUrl,
     buildItemFingerprint,
     buildCanonicalPayloadHash,

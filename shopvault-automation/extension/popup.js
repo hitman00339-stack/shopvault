@@ -118,6 +118,8 @@ function initPopup() {
       metaParts.push(`₹${item.totalAmount}`);
     }
     if (item.receiverLocation) metaParts.push(item.receiverLocation);
+    if (item.shipToName) metaParts.push(`Ship to: ${item.shipToName}`);
+    if (item.isNirmalAddress) metaParts.push('Nirmal Address');
 
     const sub = document.createElement('div');
     sub.className = 'item-sub';
@@ -215,7 +217,32 @@ function initPopup() {
       if (combined.length > 0) {
         listTitle.textContent = 'Preview Batch';
         listCount.textContent = `${combined.length} item(s)`;
-        combined.slice(0, 60).forEach(({ it, kind }) => itemList.appendChild(createItemRow(it, kind)));
+        const byTracking = new Map();
+        const ungrouped = [];
+        for (const entry of combined.slice(0, 60)) {
+          const trk = String(entry.it?.trackingId || '').trim().toUpperCase();
+          if (trk && entry.kind === 'ready') {
+            if (!byTracking.has(trk)) byTracking.set(trk, []);
+            byTracking.get(trk).push(entry);
+          } else {
+            ungrouped.push(entry);
+          }
+        }
+        for (const [trk, groupEntries] of byTracking.entries()) {
+          if (groupEntries.length > 1) {
+            const box = document.createElement('div');
+            box.className = 'pkg-group';
+            const head = document.createElement('div');
+            head.className = 'pkg-group-head';
+            head.textContent = `Package ${trk} — ${groupEntries.length} orders`;
+            box.appendChild(head);
+            groupEntries.forEach(({ it, kind }) => box.appendChild(createItemRow(it, kind)));
+            itemList.appendChild(box);
+          } else {
+            itemList.appendChild(createItemRow(groupEntries[0].it, groupEntries[0].kind));
+          }
+        }
+        ungrouped.forEach(({ it, kind }) => itemList.appendChild(createItemRow(it, kind)));
         listSection.hidden = false;
       } else {
         listSection.hidden = true;

@@ -376,13 +376,20 @@ model VineExpected {
   description            String?
   linkedProductId        String?
   expectedDate           String?
+  expectedDelivery       String?
   orderDate              String?
   bundleCount            Int       @default(1)
   bundledItemsJson       String?
   linkedOrderNumbers     String?
   recipient              String?
+  shipToName             String?
+  shipToAddress          String?
+  isNirmalAddress        Boolean   @default(false)
+  nirmalNotifiedAt       DateTime?
+  nirmalReminderSentAt   DateTime?
+  lastWeeklyReportKey    String?
   shipmentId             String?
-  trackingId             String?   @unique
+  trackingId             String?
   amwb                   String?
   qrPayload              String?
   rawEmailSnippet        String?
@@ -411,11 +418,24 @@ model VineExpected {
 
   @@index([memberCode, status])
   @@index([status])
+  @@index([trackingId])
+  @@index([isNirmalAddress, status])
   @@index([amwb])
   @@index([shipmentId])
   @@index([linkedProductId])
   @@index([createdAt])
   @@map("vine_expected")
+}
+
+model VineWeeklyReportLog {
+  id          String   @id @default(uuid())
+  receiverKey String
+  weekKey     String
+  payload     Json
+  sentAt      DateTime @default(now())
+
+  @@unique([receiverKey, weekKey])
+  @@map("vine_weekly_report_logs")
 }
 
 model VineFixedSale {

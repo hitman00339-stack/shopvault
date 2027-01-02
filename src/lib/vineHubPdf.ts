@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { API_BASE_URL } from './apiClient';
 import { drawPdfDiagonalWatermark } from './pdfWatermark';
-import type { VineExpectedItem } from './vineHubApi';
+import type { VineExpectedItem, VineReceiverPdfResponse } from './vineHubApi';
 
 const ACCENT: [number, number, number] = [26, 127, 75];
 const NAVY: [number, number, number] = [14, 24, 36];
@@ -257,4 +257,202 @@ export async function exportVineHubPdf(
 
   const stamp = new Date().toISOString().slice(0, 10);
   doc.save(`shopvault-vine-hub-${stamp}.pdf`);
+}
+
+export async function exportVineReceiverPdf(
+  data: VineReceiverPdfResponse,
+): Promise<void> {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const generatedLabel = new Date(data.generatedAt || Date.now()).toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const uniqueUrls = Array.from(
+    new Set(
+      data.items
+        .map((i) => i.productImageUrl?.trim())
+        .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u))),
+    ),
+  ).slice(0, 60);
+
+  const imageMap = new Map<string, string | null>();
+  const batchSize = 6;
+  for (let i = 0; i < uniqueUrls.length; i += batchSize) {
+    const batch = uniqueUrls.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async (u) => [u, await fetchImageDataUrl(u)] as const),
+    );
+    for (const [u, dataUrl] of results) imageMap.set(u, dataUrl);
+  }
+
+  doc.setFillColor(...NAVY);
+  doc.rect(0, 0, pageWidth, 64, 'F');
+  doc.setFillColor(...ACCENT);
+  doc.rect(0, 64, pageWidth, 4, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text('ShopVault Vine Hub — Receiver Report', 36, 30);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    `Receiver: ${data.receiverLabel}  |  Dates: ${data.dateRangeLabel}  |  Status: ${data.statusFilter}  |  Generated: ${generatedLabel}`,
+    36,
+    48,
+  );
+
+  // Summary KPI strip
+  const kpis = [
+    { label: 'Total', value: data.summary.total },
+    { label: 'Received', value: data.summary.received },
+    { label: 'Sent', value: data.summary.sent },
+    { label: 'Held', value: data.summary.held },
+    { label: 'Pending', value: data.summary.pending },
+  ];
+  const boxGap = 10;
+  const startX = 36;
+  const boxW = (pageWidth - 72 - boxGap * (kpis.length - 1)) / kpis.length;
+  kpis.forEach((k, idx) => {
+    const x = startX + idx * (boxW + boxGap);
+    doc.setFillColor(...STRIPE);
+    doc.setDrawColor(...LINE);
+    doc.roundedRect(x, 78, boxW, 38, 6, 6, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...MUTED);
+    doc.text(k.label.toUpperCase(), x + 10, 92);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...INK);
+    doc.text(String(k.value), x + 10, 108);
+  });
+
+  const tableRows = data.items.map((item) => [
+    item.productTitle,
+    item.orderNumber || '—',
+    item.trackingId || item.amwb || '—',
+    item.expectedDelivery || item.expectedDate || '—',
+    statusLabel(item.status),
+    item.receivedAt
+      ? `${formatPdfDate(item.receivedAt)}${item.receivedByReceiverName ? `\nBy: ${item.receivedByReceiverName}` : ''}`
+      : '—',
+    item.sentAt
+      ? `${formatPdfDate(item.sentAt)}${item.sentByReceiverName || item.sentBy ? `\nBy: ${item.sentByReceiverName || item.sentBy}` : ''}`
+      : '—',
+    item.handedOverAt
+      ? formatPdfDate(item.handedOverAt)
+      : item.approvedAt
+        ? formatPdfDate(item.approvedAt)
+        : '—',
+  ]);
+
+  const drawFooterAndWatermark = (pageNum: number, totalPages: number) => {
+    drawPdfDiagonalWatermark(doc, {
+      text: 'ShopVault',
+      subtitle: `Receiver Report · ${data.receiverLabel}`,
+      opacity: 0.06,
+      angle: -35,
+    });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(...MUTED);
+    doc.text(`Generated ${generatedLabel}`, 36, pageHeight - 16);
+    doc.text(
+      `Page ${pageNum} of ${totalPages}`,
+      pageWidth - 36,
+      pageHeight - 16,
+      { align: 'right' },
+    );
+  };
+
+  autoTable(doc, {
+    startY: 128,
+    head: [
+      [
+        'Product',
+        'Order No',
+        'Tracking ID',
+        'Expected',
+        'Status',
+        'Received At / By',
+        'Sent At / By',
+        'Completed At',
+      ],
+    ],
+    body: tableRows,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.2,
+      textColor: INK,
+      lineColor: LINE,
+      lineWidth: 0.5,
+      cellPadding: { top: 6, right: 4, bottom: 6, left: 4 },
+      valign: 'middle',
+      overflow: 'linebreak',
+    },
+    headStyles: {
+      fillColor: ACCENT,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 7.2,
+      halign: 'left',
+    },
+    alternateRowStyles: { fillColor: STRIPE },
+    columnStyles: {
+      0: { cellWidth: 185, cellPadding: { top: 6, right: 4, bottom: 6, left: 30 } },
+      1: { cellWidth: 96 },
+      2: { cellWidth: 88 },
+      3: { cellWidth: 74 },
+      4: { cellWidth: 64 },
+      5: { cellWidth: 98 },
+      6: { cellWidth: 98 },
+      7: { cellWidth: 72 },
+    },
+    didDrawCell: (hookData) => {
+      if (hookData.section !== 'body' || hookData.column.index !== 0) return;
+      const item = data.items[hookData.row.index];
+      if (!item?.productImageUrl) return;
+      const dataUrl = imageMap.get(item.productImageUrl);
+      if (!dataUrl) return;
+      try {
+        const format = dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(
+          dataUrl,
+          format,
+          hookData.cell.x + 4,
+          hookData.cell.y + Math.max(4, (hookData.cell.height - 20) / 2),
+          20,
+          20,
+          undefined,
+          'FAST',
+        );
+      } catch {
+        // Ignore broken image formats
+      }
+    },
+    margin: { top: 36, right: 28, bottom: 32, left: 28 },
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    drawFooterAndWatermark(p, totalPages);
+  }
+
+  const safeSlug = data.receiverLabel
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'all';
+  const stamp = new Date().toISOString().slice(0, 10);
+  doc.save(`shopvault-receiver-${safeSlug}-${stamp}.pdf`);
 }

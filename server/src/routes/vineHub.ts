@@ -8,6 +8,13 @@ import {
   MAX_STORAGE_UPLOAD_BYTES,
   uploadImageToSupabase,
 } from '../utils/supabaseStorage';
+import {
+  getNirmalAdminStatus,
+  isNirmalRecipient,
+  notifyNirmalParcelOnce,
+  processNirmalUnreceivedReminders,
+  sendNirmalWeeklyReport,
+} from '../services/vineNirmal';
 
 const ALLOWED_VINE_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -339,11 +346,17 @@ const VINE_EXPECTED_SELECT = {
   description: true,
   linkedProductId: true,
   expectedDate: true,
+  expectedDelivery: true,
   orderDate: true,
   bundleCount: true,
   bundledItemsJson: true,
   linkedOrderNumbers: true,
   recipient: true,
+  shipToName: true,
+  shipToAddress: true,
+  isNirmalAddress: true,
+  nirmalNotifiedAt: true,
+  nirmalReminderSentAt: true,
   shipmentId: true,
   trackingId: true,
   amwb: true,
@@ -956,11 +969,17 @@ function serializeExpected(row: {
   description?: string | null;
   linkedProductId?: string | null;
   expectedDate: string | null;
+  expectedDelivery?: string | null;
   orderDate?: string | null;
   bundleCount?: number | null;
   bundledItemsJson?: string | null;
   linkedOrderNumbers?: string | null;
   recipient: string | null;
+  shipToName?: string | null;
+  shipToAddress?: string | null;
+  isNirmalAddress?: boolean;
+  nirmalNotifiedAt?: Date | null;
+  nirmalReminderSentAt?: Date | null;
   shipmentId: string | null;
   trackingId: string | null;
   amwb: string | null;
@@ -1010,11 +1029,17 @@ function serializeExpected(row: {
     description: row.description ?? null,
     linkedProductId: row.linkedProductId ?? null,
     expectedDate: row.expectedDate,
+    expectedDelivery: row.expectedDelivery ?? row.expectedDate ?? null,
     orderDate: row.orderDate ?? null,
     bundleCount: row.bundleCount && row.bundleCount > 0 ? row.bundleCount : 1,
     bundledItems: parseBundledItems(row.bundledItemsJson),
     linkedOrderNumbers: row.linkedOrderNumbers ?? null,
     recipient: row.recipient,
+    shipToName: row.shipToName ?? null,
+    shipToAddress: row.shipToAddress ?? null,
+    isNirmalAddress: Boolean(row.isNirmalAddress),
+    nirmalNotifiedAt: row.nirmalNotifiedAt?.toISOString() ?? null,
+    nirmalReminderSentAt: row.nirmalReminderSentAt?.toISOString() ?? null,
     shipmentId: row.shipmentId,
     trackingId: row.trackingId,
     amwb: row.amwb,
@@ -1750,9 +1775,17 @@ async function processInboundVineEmail(
     select: VINE_EXPECTED_SELECT,
   });
 
+  const inboundShipToName = recipient ? recipient.trim().slice(0, 120) : null;
+  const inboundIsNirmal = isNirmalRecipient(inboundShipToName, null, recipient);
+  let savedId: string;
+  let savedIsNirmal = inboundIsNirmal;
+  let savedStatus = 'EXPECTED';
+
   if (existing) {
+    savedIsNirmal = Boolean(existing.isNirmalAddress) || inboundIsNirmal;
+    savedStatus = existing.status;
     // Fill missing fields only; NEVER overwrite RECEIVED / HANDED_OVER status
-    await prisma.vineExpected.update({
+    const updatedRow = await prisma.vineExpected.update({
       where: { id: existing.id },
       data: {
         productTitle:
@@ -1761,23 +1794,31 @@ async function processInboundVineEmail(
             : productTitle,
         productImageUrl: existing.productImageUrl || productImageUrl,
         expectedDate: existing.expectedDate || expectedDate,
+        expectedDelivery: existing.expectedDelivery || expectedDate,
         recipient: existing.recipient || recipient,
+        shipToName: existing.shipToName || inboundShipToName,
+        isNirmalAddress: savedIsNirmal,
         shipmentId: existing.shipmentId || shipmentId,
         trackingId: existing.trackingId || trackingId,
         amwb: existing.amwb || amwb,
         qrPayload: ids.trackUrl || undefined,
         rawEmailSnippet: rawEmailSnippet || undefined,
       },
+      select: { id: true },
     });
+    savedId = updatedRow.id;
   } else {
-    await prisma.vineExpected.create({
+    const createdRow = await prisma.vineExpected.create({
       data: {
         memberCode,
         orderNumber,
         productTitle,
         productImageUrl,
         expectedDate,
+        expectedDelivery: expectedDate,
         recipient,
+        shipToName: inboundShipToName,
+        isNirmalAddress: inboundIsNirmal,
         shipmentId,
         trackingId,
         amwb,
@@ -1785,6 +1826,14 @@ async function processInboundVineEmail(
         rawEmailSnippet,
         status: 'EXPECTED',
       },
+      select: { id: true },
+    });
+    savedId = createdRow.id;
+  }
+
+  if (savedIsNirmal && savedStatus === 'EXPECTED') {
+    void notifyNirmalParcelOnce(savedId).catch((err) => {
+      console.warn('[vine-nirmal] inbound notify error:', err instanceof Error ? err.message : err);
     });
   }
 
@@ -2222,6 +2271,10 @@ router.post(
         available?: unknown;
         description?: unknown;
         expectedDate?: unknown;
+        expectedDelivery?: unknown;
+        shipToName?: unknown;
+        shipToAddress?: unknown;
+        sharedBoxOrder?: unknown;
         orderDate?: unknown;
         isVine?: unknown;
         totalAmount?: unknown;
@@ -2331,6 +2384,17 @@ router.post(
         productImageUrl = sanitizeImageUrl(uploadedUrl) ?? uploadedUrl;
       }
       const expectedDate = sanitizeExpectedDate(body.expectedDate);
+      const expectedDelivery =
+        sanitizeExpectedDate(body.expectedDelivery) ?? expectedDate;
+      const shipToName =
+        typeof body.shipToName === 'string' && body.shipToName.trim()
+          ? body.shipToName.trim().slice(0, 120)
+          : null;
+      const shipToAddress =
+        typeof body.shipToAddress === 'string' && body.shipToAddress.trim()
+          ? body.shipToAddress.trim().slice(0, 240)
+          : null;
+      const isSharedBoxPayload = body.sharedBoxOrder === true;
       const rawOrderDate =
         typeof body.orderDate === 'string' && body.orderDate.trim()
           ? body.orderDate.trim().slice(0, 64)
@@ -2358,6 +2422,7 @@ router.post(
         typeof body.note === 'string' && body.note.trim()
           ? body.note.trim().slice(0, 240)
           : null;
+      const incomingIsNirmal = isNirmalRecipient(shipToName, shipToAddress, note);
       const providedOrderNo = providedOrderNoRaw;
       const incomingBundleList = dedupeBundledItems(
         normalizeIncomingBundleItems(
@@ -2546,11 +2611,17 @@ router.post(
                 }
               }
 
-              // Never delete/merge RECEIVED / SENT / COMPLETED / HANDED_OVER rows
-              console.warn(
-                `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}" (status=${existingByOrder.status}).`,
-              );
-              trackingSkipped = true;
+              // Multi-order in one box: trackingId is now non-unique in DB, so distinct Amazon orders
+              // sharing a physical box keep the shared trackingId instead of dropping it or falsely merging.
+              if (isSharedBoxPayload || (isAmazonOrderNo && !ownerIsManual && !sameProduct)) {
+                nextTrackingId = trackingId;
+              } else {
+                // Never delete/merge RECEIVED / SENT / COMPLETED / HANDED_OVER rows
+                console.warn(
+                  `Vine manual-item upsert: trackingId "${trackingId}" already belongs to order "${owner.orderNumber}"; skipping trackingId update for "${providedOrderNo}" (status=${existingByOrder.status}).`,
+                );
+                trackingSkipped = true;
+              }
             } else {
               nextTrackingId = trackingId;
             }
@@ -2599,6 +2670,12 @@ router.post(
             expectedDate,
             existingByOrder.expectedDate,
           );
+          const nextExpectedDelivery =
+            expectedDelivery || existingByOrder.expectedDelivery || nextExpectedDate;
+          const nextShipToName = shipToName || existingByOrder.shipToName;
+          const nextShipToAddress = shipToAddress || existingByOrder.shipToAddress;
+          const nextIsNirmal =
+            Boolean(existingByOrder.isNirmalAddress) || incomingIsNirmal;
           const nextOrderDate = orderDate || existingByOrder.orderDate;
           const nextRecipient = note || existingByOrder.recipient;
 
@@ -2616,6 +2693,18 @@ router.post(
           }
           if ((nextExpectedDate ?? null) !== (existingByOrder.expectedDate ?? null)) {
             updateData.expectedDate = nextExpectedDate;
+          }
+          if ((nextExpectedDelivery ?? null) !== (existingByOrder.expectedDelivery ?? null)) {
+            updateData.expectedDelivery = nextExpectedDelivery;
+          }
+          if ((nextShipToName ?? null) !== (existingByOrder.shipToName ?? null)) {
+            updateData.shipToName = nextShipToName;
+          }
+          if ((nextShipToAddress ?? null) !== (existingByOrder.shipToAddress ?? null)) {
+            updateData.shipToAddress = nextShipToAddress;
+          }
+          if (nextIsNirmal !== Boolean(existingByOrder.isNirmalAddress)) {
+            updateData.isNirmalAddress = nextIsNirmal;
           }
           if (orderDate && (nextOrderDate ?? null) !== (existingByOrder.orderDate ?? null)) {
             updateData.orderDate = nextOrderDate;
@@ -2645,6 +2734,9 @@ router.post(
           }
 
           if (Object.keys(updateData).length === 0) {
+            if (nextIsNirmal && existingByOrder.status === 'EXPECTED' && !existingByOrder.nirmalNotifiedAt) {
+              void notifyNirmalParcelOnce(existingByOrder.id).catch(() => {});
+            }
             res.status(200).json({
               ok: true,
               updated: false,
@@ -2660,6 +2752,12 @@ router.post(
             data: updateData,
             select: VINE_EXPECTED_SELECT,
           });
+
+          if (updated.isNirmalAddress && updated.status === 'EXPECTED' && !updated.nirmalNotifiedAt) {
+            void notifyNirmalParcelOnce(updated.id).catch((err) => {
+              console.warn('[vine-nirmal] manual-item upsert notify error:', err instanceof Error ? err.message : err);
+            });
+          }
 
           res.status(200).json({
             ok: true,
@@ -2687,7 +2785,12 @@ router.post(
             const canCrossOrderBundle =
               hasPackageBundleEvidence && packageIncludesOrder(owner.orderNumber);
 
-            if (sameProduct || ownerIsManual || canCrossOrderBundle) {
+            // Multi-order in one box: allow distinct Amazon orders sharing one physical trackingId
+            // instead of falsely merging or clearing trackingId (trackingId is non-unique with @@index).
+            if (isSharedBoxPayload || (isAmazonOrderNo && !ownerIsManual && !sameProduct)) {
+              createTrackingId = trackingId;
+              createTrackingSkipped = false;
+            } else if (sameProduct || ownerIsManual || canCrossOrderBundle) {
               const incomingBundleItem: BundledParcelItem = {
                 orderNumber: providedOrderNo,
                 productTitle,
@@ -2732,16 +2835,15 @@ router.post(
                 item: serializeExpected(mergedOwner),
               });
               return;
+            } else {
+              // Fallback safety: keep as separate row with trackingId: null if neither shared-box nor bundle-merge matched.
+              console.warn(
+                `Vine manual-item create: trackingId "${trackingId}" already belongs to "${owner.orderNumber}" without package-bundle evidence; creating "${providedOrderNo}" separately with trackingId=null.`,
+              );
+              createTrackingId = null;
+              createTrackingSkipped = true;
+              collisionOwnerOrderNumber = owner.orderNumber;
             }
-
-            // Different unrelated products WITHOUT explicit package-bundle evidence:
-            // Keep as separate row with trackingId: null so cross-contamination never causes a false *2 bundle!
-            console.warn(
-              `Vine manual-item create: trackingId "${trackingId}" already belongs to "${owner.orderNumber}" without package-bundle evidence; creating "${providedOrderNo}" separately with trackingId=null.`,
-            );
-            createTrackingId = null;
-            createTrackingSkipped = true;
-            collisionOwnerOrderNumber = owner.orderNumber;
           } else {
             res.status(409).json({
               error: `Tracking ID "${trackingId}" already exists.`,
@@ -2790,16 +2892,26 @@ router.post(
           description,
           trackingId: createTrackingId,
           expectedDate,
+          expectedDelivery,
           orderDate,
           bundleCount: createBundlePatch?.bundleCount ?? 1,
           bundledItemsJson: createBundlePatch?.bundledItemsJson ?? null,
           linkedOrderNumbers: createBundlePatch?.linkedOrderNumbers ?? null,
           recipient: note,
+          shipToName,
+          shipToAddress,
+          isNirmalAddress: incomingIsNirmal,
           manualEntry: true,
           status: 'EXPECTED',
         },
         select: VINE_EXPECTED_SELECT,
       });
+
+      if (created.isNirmalAddress && created.status === 'EXPECTED' && !created.nirmalNotifiedAt) {
+        void notifyNirmalParcelOnce(created.id).catch((err) => {
+          console.warn('[vine-nirmal] manual-item create notify error:', err instanceof Error ? err.message : err);
+        });
+      }
 
       res.status(201).json({
         ok: true,
@@ -4788,6 +4900,9 @@ router.post(
         productId?: unknown;
         trackingId?: unknown;
         expectedDate?: unknown;
+        expectedDelivery?: unknown;
+        shipToName?: unknown;
+        shipToAddress?: unknown;
       };
       const productId =
         typeof body.productId === 'string' ? body.productId.trim() : '';
@@ -4796,6 +4911,17 @@ router.post(
           ? body.trackingId.trim().toUpperCase().slice(0, 80)
           : '';
       const expectedDate = sanitizeExpectedDate(body.expectedDate);
+      const expectedDelivery =
+        sanitizeExpectedDate(body.expectedDelivery) ?? expectedDate;
+      const shipToName =
+        typeof body.shipToName === 'string' && body.shipToName.trim()
+          ? body.shipToName.trim().slice(0, 120)
+          : null;
+      const shipToAddress =
+        typeof body.shipToAddress === 'string' && body.shipToAddress.trim()
+          ? body.shipToAddress.trim().slice(0, 240)
+          : null;
+      const linkIsNirmal = isNirmalRecipient(shipToName, shipToAddress, null);
 
       if (!productId) {
         res.status(400).json({ error: 'productId is required.' });
@@ -4827,12 +4953,15 @@ router.post(
       }
 
       const existing = await prisma.vineExpected.findFirst({
-        where: { trackingId: { equals: trackingId, mode: 'insensitive' } },
+        where: {
+          trackingId: { equals: trackingId, mode: 'insensitive' },
+          linkedProductId: product.id,
+        },
         select: { id: true, trackingId: true },
       });
       if (existing) {
         res.status(409).json({
-          error: `Tracking ID "${trackingId}" is already linked.`,
+          error: `Tracking ID "${trackingId}" is already linked to this product.`,
         });
         return;
       }
@@ -4854,11 +4983,21 @@ router.post(
           available: product.available || 1,
           description: product.description || null,
           expectedDate,
+          expectedDelivery,
+          shipToName,
+          shipToAddress,
+          isNirmalAddress: linkIsNirmal,
           manualEntry: true,
           status: 'EXPECTED',
         },
         select: VINE_EXPECTED_SELECT,
       });
+
+      if (created.isNirmalAddress && created.status === 'EXPECTED') {
+        void notifyNirmalParcelOnce(created.id).catch((err) => {
+          console.warn('[vine-nirmal] link-tracking notify error:', err instanceof Error ? err.message : err);
+        });
+      }
 
       res.status(201).json({ ok: true, item: serializeExpected(created) });
     } catch (err) {
@@ -5154,6 +5293,10 @@ router.patch(
         productImageUrl?: unknown;
         trackingId?: unknown;
         expectedDate?: unknown;
+        expectedDelivery?: unknown;
+        shipToName?: unknown;
+        shipToAddress?: unknown;
+        sharedBoxOrder?: unknown;
         orderDate?: unknown;
         available?: unknown;
         category?: unknown;
@@ -5469,6 +5612,213 @@ router.use(
         ? err.message
         : 'Invalid request body';
     res.status(status).json({ error: msg });
+  },
+);
+
+// ---------------------------------------------------------------------
+// 16. Receiver-wise PDF JSON Data & Nirmal WhatsApp Alert/Report APIs
+// ---------------------------------------------------------------------
+
+router.get(
+  '/receiver-pdf',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      await ensureDefaultVineReceivers();
+      const rawReceiver =
+        typeof req.query.receiver === 'string' ? req.query.receiver.trim() : 'all';
+      const rawStatus =
+        typeof req.query.status === 'string'
+          ? req.query.status.trim().toUpperCase()
+          : 'ALL';
+      const rawFrom =
+        typeof req.query.from === 'string' ? req.query.from.trim() : '';
+      const rawTo =
+        typeof req.query.to === 'string' ? req.query.to.trim() : '';
+
+      const where: Record<string, unknown> = {};
+      if (rawStatus && rawStatus !== 'ALL') {
+        if (rawStatus === 'COMPLETED') {
+          where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
+        } else if (['EXPECTED', 'RECEIVED', 'SENT'].includes(rawStatus)) {
+          where.status = rawStatus;
+        }
+      }
+
+      const createdFilter: Record<string, Date> = {};
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawFrom)) {
+        createdFilter.gte = new Date(`${rawFrom}T00:00:00.000Z`);
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawTo)) {
+        createdFilter.lte = new Date(`${rawTo}T23:59:59.999Z`);
+      }
+      if (Object.keys(createdFilter).length > 0) {
+        where.createdAt = createdFilter;
+      }
+
+      let receiverLabel = 'All Receivers';
+      const receivers = await prisma.vineReceiver.findMany({
+        where: { isActive: true },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      });
+
+      if (rawReceiver.toUpperCase() === 'NIRMAL_ADDRESS') {
+        where.isNirmalAddress = true;
+        receiverLabel = 'Nirmal Address';
+      } else if (rawReceiver && rawReceiver.toLowerCase() !== 'all') {
+        const matched = receivers.find(
+          (r) =>
+            r.id === rawReceiver ||
+            r.name.toLowerCase() === rawReceiver.toLowerCase(),
+        );
+        const matchName = matched?.name || rawReceiver;
+        receiverLabel = matchName;
+        const orConds: Array<Record<string, unknown>> = [
+          ...(matched ? [{ receivedByReceiverId: matched.id }, { sentByReceiverId: matched.id }] : []),
+          { receivedByReceiverName: { equals: matchName, mode: 'insensitive' } },
+          { sentByReceiverName: { equals: matchName, mode: 'insensitive' } },
+          { assignedToName: { equals: matchName, mode: 'insensitive' } },
+        ];
+        if (/nirmal/i.test(matchName)) {
+          orConds.push({ isNirmalAddress: true });
+        }
+        where.OR = orConds;
+      }
+
+      const [rows, allForSummary] = await Promise.all([
+        prisma.vineExpected.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }],
+          select: VINE_EXPECTED_SELECT,
+          take: 500,
+        }),
+        prisma.vineExpected.findMany({
+          select: {
+            status: true,
+            isNirmalAddress: true,
+            receivedByReceiverId: true,
+            receivedByReceiverName: true,
+            sentByReceiverId: true,
+            sentByReceiverName: true,
+            assignedToName: true,
+          },
+          take: 2000,
+        }),
+      ]);
+
+      const countStats = (subset: typeof allForSummary) => {
+        let received = 0;
+        let sent = 0;
+        let held = 0;
+        let pending = 0;
+        for (const r of subset) {
+          const st = String(r.status || '').toUpperCase();
+          if (st === 'EXPECTED') pending += 1;
+          else if (st === 'RECEIVED') {
+            received += 1;
+            held += 1;
+          } else if (st === 'SENT' || st === 'COMPLETED' || st === 'HANDED_OVER') {
+            received += 1;
+            sent += 1;
+          }
+        }
+        return { total: subset.length, received, sent, held, pending };
+      };
+
+      const nirmalSummary = {
+        key: 'NIRMAL_ADDRESS',
+        name: 'Nirmal Address',
+        ...countStats(allForSummary.filter((r) => r.isNirmalAddress)),
+      };
+      const receiversSummary = [
+        nirmalSummary,
+        ...receivers.map((rcv) => {
+          const lower = rcv.name.toLowerCase();
+          const subset = allForSummary.filter(
+            (r) =>
+              r.receivedByReceiverId === rcv.id ||
+              r.sentByReceiverId === rcv.id ||
+              (r.receivedByReceiverName || '').toLowerCase() === lower ||
+              (r.sentByReceiverName || '').toLowerCase() === lower ||
+              (r.assignedToName || '').toLowerCase() === lower ||
+              (/nirmal/i.test(rcv.name) && r.isNirmalAddress),
+          );
+          return { key: rcv.id, name: rcv.name, ...countStats(subset) };
+        }),
+      ];
+
+      const summary = countStats(
+        rows.map((r) => ({
+          status: r.status,
+          isNirmalAddress: Boolean(r.isNirmalAddress),
+          receivedByReceiverId: r.receivedByReceiverId,
+          receivedByReceiverName: r.receivedByReceiverName,
+          sentByReceiverId: r.sentByReceiverId,
+          sentByReceiverName: r.sentByReceiverName,
+          assignedToName: r.assignedToName,
+        })),
+      );
+
+      res.json({
+        ok: true,
+        receiverLabel,
+        dateRangeLabel:
+          rawFrom || rawTo ? `${rawFrom || 'Start'} to ${rawTo || 'Today'}` : 'All Dates',
+        statusFilter: rawStatus,
+        generatedAt: new Date().toISOString(),
+        summary,
+        receiversSummary,
+        items: rows.map(serializeExpected),
+      });
+    } catch (err) {
+      console.error('Vine receiver-pdf error:', err);
+      res.status(500).json({ error: 'Failed to load receiver report data.' });
+    }
+  },
+);
+
+router.get(
+  '/nirmal/status',
+  requireVineAdminOrAdminJwt,
+  async (_req: Request, res: Response): Promise<void> => {
+    try {
+      const status = await getNirmalAdminStatus();
+      res.json({ ok: true, ...status });
+    } catch (err) {
+      console.error('Vine nirmal status error:', err);
+      res.status(500).json({ error: 'Failed to load Nirmal report status.' });
+    }
+  },
+);
+
+router.post(
+  '/nirmal/send-unreceived-reminder',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const force = (req.body as { force?: boolean } | undefined)?.force === true;
+      const result = await processNirmalUnreceivedReminders({ force });
+      res.json(result);
+    } catch (err) {
+      console.error('Vine nirmal 10d reminder error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to send unreceived reminder.' });
+    }
+  },
+);
+
+router.post(
+  '/nirmal/send-weekly-report',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const force = (req.body as { force?: boolean } | undefined)?.force === true;
+      const result = await sendNirmalWeeklyReport({ force });
+      res.json(result);
+    } catch (err) {
+      console.error('Vine nirmal weekly report error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to send Nirmal weekly report.' });
+    }
   },
 );
 

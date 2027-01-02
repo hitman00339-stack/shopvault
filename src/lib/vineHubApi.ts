@@ -47,11 +47,17 @@ export interface VineExpectedItem {
   description?: string | null;
   linkedProductId?: string | null;
   expectedDate: string | null;
+  expectedDelivery?: string | null;
   orderDate?: string | null;
   bundleCount?: number;
   bundledItems?: VineBundledItem[];
   linkedOrderNumbers?: string | null;
   recipient: string | null;
+  shipToName?: string | null;
+  shipToAddress?: string | null;
+  isNirmalAddress?: boolean;
+  nirmalNotifiedAt?: string | null;
+  nirmalReminderSentAt?: string | null;
   shipmentId: string | null;
   trackingId: string | null;
   amwb: string | null;
@@ -553,6 +559,115 @@ export function reportVineUnknownParcel(
     pin,
     headers: getReceiverAttributionHeaders(),
     body: JSON.stringify(payload),
+  });
+}
+
+export interface VineReceiverSummaryRow {
+  key: string;
+  name: string;
+  total: number;
+  received: number;
+  sent: number;
+  held: number;
+  pending: number;
+}
+
+export interface VineReceiverPdfResponse {
+  ok: boolean;
+  receiverLabel: string;
+  dateRangeLabel: string;
+  statusFilter: string;
+  generatedAt: string;
+  summary: {
+    total: number;
+    received: number;
+    sent: number;
+    held: number;
+    pending: number;
+  };
+  receiversSummary: VineReceiverSummaryRow[];
+  items: VineExpectedItem[];
+}
+
+export interface VineNirmalStatusResponse {
+  ok: boolean;
+  configured: boolean;
+  phoneMasked: string | null;
+  lastWeeklyReport: {
+    weekKey: string;
+    sentAt: string;
+    payload: Record<string, unknown>;
+  } | null;
+  pending10DayCount: number;
+  stats: {
+    weekKey: string;
+    totalAssigned: number;
+    receivedCount: number;
+    sentCount: number;
+    currentlyHeld: number;
+    pendingUnreceived: number;
+    weekAdded: number;
+  };
+}
+
+export function fetchVineReceiverPdfData(
+  adminAuth: VineAdminAuth,
+  params?: { receiver?: string; from?: string; to?: string; status?: string },
+): Promise<VineReceiverPdfResponse> {
+  const qs = new URLSearchParams();
+  if (params?.receiver) qs.set('receiver', params.receiver);
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.status) qs.set('status', params.status);
+  return vineFetch<VineReceiverPdfResponse>(
+    `/api/vine-hub/receiver-pdf?${qs.toString()}`,
+    {
+      method: 'GET',
+      ...resolveAdminFetchAuth(adminAuth),
+    },
+  );
+}
+
+export function fetchVineNirmalStatus(
+  adminAuth: VineAdminAuth,
+): Promise<VineNirmalStatusResponse> {
+  return vineFetch<VineNirmalStatusResponse>('/api/vine-hub/nirmal/status', {
+    method: 'GET',
+    ...resolveAdminFetchAuth(adminAuth),
+  });
+}
+
+export function triggerNirmalUnreceivedReminder(
+  adminAuth: VineAdminAuth,
+  options?: { force?: boolean },
+): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  count: number;
+  sentTo?: string;
+}> {
+  return vineFetch('/api/vine-hub/nirmal/send-unreceived-reminder', {
+    method: 'POST',
+    ...resolveAdminFetchAuth(adminAuth),
+    body: JSON.stringify({ force: Boolean(options?.force) }),
+  });
+}
+
+export function triggerNirmalWeeklyReport(
+  adminAuth: VineAdminAuth,
+  options?: { force?: boolean },
+): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  weekKey: string;
+  sentTo?: string;
+}> {
+  return vineFetch('/api/vine-hub/nirmal/send-weekly-report', {
+    method: 'POST',
+    ...resolveAdminFetchAuth(adminAuth),
+    body: JSON.stringify({ force: Boolean(options?.force) }),
   });
 }
 
