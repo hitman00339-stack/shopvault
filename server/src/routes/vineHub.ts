@@ -11,9 +11,11 @@ import {
 import {
   getNirmalAdminStatus,
   isNirmalRecipient,
+  notifyNirmalBoxOrParcels,
   notifyNirmalParcelOnce,
   processNirmalUnreceivedReminders,
   sendNirmalWeeklyReport,
+  setNirmalWhatsappNumber,
 } from '../services/vineNirmal';
 
 const ALLOWED_VINE_IMAGE_MIMES = new Set([
@@ -2734,9 +2736,6 @@ router.post(
           }
 
           if (Object.keys(updateData).length === 0) {
-            if (nextIsNirmal && existingByOrder.status === 'EXPECTED' && !existingByOrder.nirmalNotifiedAt) {
-              void notifyNirmalParcelOnce(existingByOrder.id).catch(() => {});
-            }
             res.status(200).json({
               ok: true,
               updated: false,
@@ -2753,8 +2752,10 @@ router.post(
             select: VINE_EXPECTED_SELECT,
           });
 
-          if (updated.isNirmalAddress && updated.status === 'EXPECTED' && !updated.nirmalNotifiedAt) {
-            void notifyNirmalParcelOnce(updated.id).catch((err) => {
+          // Never re-alert an already-flagged Nirmal order on resync/metadata refresh;
+          // only fire when a previously unflagged order newly becomes isNirmalAddress=true.
+          if (!existingByOrder.isNirmalAddress && updated.isNirmalAddress && updated.status === 'EXPECTED' && !updated.nirmalNotifiedAt) {
+            void notifyNirmalBoxOrParcels([updated.id]).catch((err) => {
               console.warn('[vine-nirmal] manual-item upsert notify error:', err instanceof Error ? err.message : err);
             });
           }
@@ -3088,7 +3089,9 @@ router.get(
           : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
 
-      const where: Record<string, unknown> = {};
+      const where: Record<string, unknown> = {
+        status: { not: 'MERGED_DUPLICATE' },
+      };
       if (validStatus === 'EXPECTED') {
         // Shared pool: ALL unclaimed EXPECTED parcels visible to every receiver
         where.status = 'EXPECTED';
@@ -4158,7 +4161,9 @@ router.get(
           : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
 
-      const where: Record<string, unknown> = {};
+      const where: Record<string, unknown> = {
+        status: { not: 'MERGED_DUPLICATE' },
+      };
       if (holderFilter) {
         where.receivedByReceiverName = { equals: holderFilter, mode: 'insensitive' };
       }
@@ -5636,7 +5641,9 @@ router.get(
       const rawTo =
         typeof req.query.to === 'string' ? req.query.to.trim() : '';
 
-      const where: Record<string, unknown> = {};
+      const where: Record<string, unknown> = {
+        status: { not: 'MERGED_DUPLICATE' },
+      };
       if (rawStatus && rawStatus !== 'ALL') {
         if (rawStatus === 'COMPLETED') {
           where.status = { in: ['COMPLETED', 'HANDED_OVER'] };
@@ -5694,6 +5701,7 @@ router.get(
           take: 500,
         }),
         prisma.vineExpected.findMany({
+          where: { status: { not: 'MERGED_DUPLICATE' } },
           select: {
             status: true,
             isNirmalAddress: true,
@@ -5803,6 +5811,28 @@ router.post(
     } catch (err) {
       console.error('Vine nirmal 10d reminder error:', err);
       res.status(500).json({ ok: false, error: 'Failed to send unreceived reminder.' });
+    }
+  },
+);
+
+router.post(
+  '/nirmal/set-number',
+  requireVineAdminOrAdminJwt,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const rawPhone =
+        typeof (req.body as { phone?: unknown })?.phone === 'string'
+          ? (req.body as { phone: string }).phone
+          : '';
+      const result = await setNirmalWhatsappNumber(rawPhone);
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('Vine nirmal set-number error:', err);
+      res.status(500).json({ ok: false, error: 'Failed to save Nirmal WhatsApp number.' });
     }
   },
 );

@@ -14,6 +14,7 @@ Set these in your backend host (Render / `server/.env`):
 VINE_INBOUND_SECRET="random-long-secret-for-generic-inbound-webhook"
 VINE_RECEIVER_PIN="pin-for-hub-receiver-phone"
 VINE_ADMIN_PIN="separate-pin-for-vine-admin"
+NIRMAL_WHATSAPP_NUMBER="918175044956" # Accepts 8175044956, +918175044956, or 918175044956
 RESEND_API_KEY="re_..."
 RESEND_WEBHOOK_SECRET="whsec_..."
 ```

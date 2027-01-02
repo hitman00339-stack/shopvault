@@ -72,6 +72,7 @@ import {
   rejectVineSent,
   resetVineReceiverPin,
   saveVinePin,
+  setNirmalWhatsappNumberApi,
   triggerNirmalUnreceivedReminder,
   triggerNirmalWeeklyReport,
   unpublishVineParcelFromFixedStore,
@@ -431,6 +432,8 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
   const [downloadingReceiverPdf, setDownloadingReceiverPdf] = useState(false);
   const [sendingNirmalReminder, setSendingNirmalReminder] = useState(false);
   const [sendingNirmalWeekly, setSendingNirmalWeekly] = useState(false);
+  const [nirmalPhoneInput, setNirmalPhoneInput] = useState('');
+  const [savingNirmalPhone, setSavingNirmalPhone] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<'success' | 'danger'>('success');
@@ -582,6 +585,39 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
       );
     } finally {
       setSendingNirmalReminder(false);
+    }
+  };
+
+  const handleSaveNirmalPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminAuth || savingNirmalPhone) return;
+    const cleaned = nirmalPhoneInput.trim();
+    if (!cleaned) {
+      showToast('Enter Nirmal WhatsApp number.', 'danger');
+      return;
+    }
+    setSavingNirmalPhone(true);
+    try {
+      const res = await setNirmalWhatsappNumberApi(adminAuth, cleaned);
+      if (!res.ok) {
+        showToast(res.error || 'Could not save Nirmal WhatsApp number.', 'danger');
+        return;
+      }
+      setNirmalPhoneInput('');
+      showToast(
+        res.envOverrides
+          ? `Saved ${res.phoneMasked} (note: NIRMAL_WHATSAPP_NUMBER env overrides it)`
+          : `Nirmal WhatsApp saved: ${res.phoneMasked} ✅`,
+        'success',
+      );
+      void refetchNirmalStatus();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to save Nirmal WhatsApp number.',
+        'danger',
+      );
+    } finally {
+      setSavingNirmalPhone(false);
     }
   };
 
@@ -3367,10 +3403,32 @@ export function VineAdminPage({ embeddedInAdminShell = false }: VineAdminPagePro
                 </div>
                 <Chip tone={nirmalStatusData?.configured ? 'success' : 'warning'}>
                   {nirmalStatusData?.configured
-                    ? `WhatsApp: ${nirmalStatusData.phoneMasked || 'Configured'}`
+                    ? `WhatsApp: ${nirmalStatusData.phoneDigits || nirmalStatusData.phoneMasked || 'Configured'}`
                     : 'Number missing'}
                 </Chip>
               </div>
+              <form
+                onSubmit={(e) => void handleSaveNirmalPhone(e)}
+                className="flex flex-col sm:flex-row sm:items-end gap-2"
+              >
+                <div className="flex-1 min-w-0">
+                  <Input
+                    type="tel"
+                    label={`Nirmal WhatsApp Number${nirmalStatusData?.phoneSource && nirmalStatusData.phoneSource !== 'none' ? ` (${nirmalStatusData.phoneSource})` : ''}`}
+                    value={nirmalPhoneInput}
+                    onChange={(e) => setNirmalPhoneInput(e.target.value)}
+                    placeholder={nirmalStatusData?.phoneDigits || '8175044956'}
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  className="min-h-11 shrink-0"
+                  loading={savingNirmalPhone}
+                >
+                  Save Number
+                </Button>
+              </form>
               <p className="sv-label text-ink-secondary m-0 tabular-nums">
                 Total: {nirmalStatusData?.stats.totalAssigned ?? 0} · Received:{' '}
                 {nirmalStatusData?.stats.receivedCount ?? 0} · Sent:{' '}

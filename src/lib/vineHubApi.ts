@@ -593,6 +593,8 @@ export interface VineNirmalStatusResponse {
   ok: boolean;
   configured: boolean;
   phoneMasked: string | null;
+  phoneDigits?: string | null;
+  phoneSource?: 'env' | 'receiver' | 'linked_user' | 'user_name' | 'none';
   lastWeeklyReport: {
     weekKey: string;
     sentAt: string;
@@ -651,6 +653,23 @@ export function triggerNirmalUnreceivedReminder(
     method: 'POST',
     ...resolveAdminFetchAuth(adminAuth),
     body: JSON.stringify({ force: Boolean(options?.force) }),
+  });
+}
+
+export function setNirmalWhatsappNumberApi(
+  adminAuth: VineAdminAuth,
+  phone: string,
+): Promise<{
+  ok: boolean;
+  phone?: string;
+  phoneMasked?: string;
+  envOverrides?: boolean;
+  error?: string;
+}> {
+  return vineFetch('/api/vine-hub/nirmal/set-number', {
+    method: 'POST',
+    ...resolveAdminFetchAuth(adminAuth),
+    body: JSON.stringify({ phone }),
   });
 }
 

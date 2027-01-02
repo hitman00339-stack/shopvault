@@ -12,6 +12,26 @@ const NIRMAL_MATCH_RE = /\b(?:nirmal|ritik\s+nirmal)\b/i;
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const SAME_BOX_GROUP_WINDOW_MS = 90 * 1000;
+
+export function normalizeNirmalWhatsappPhone(raw: string | null | undefined): string | null {
+  const norm = normalizePhone(raw);
+  if (norm) return norm.replace(/^\+/, '');
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return `91${digits}`;
+  }
+  if (digits.length === 11 && digits.startsWith('0') && /^[6-9]\d{9}$/.test(digits.slice(1))) {
+    return `91${digits.slice(1)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91') && /^[6-9]\d{9}$/.test(digits.slice(2))) {
+    return digits;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return digits;
+  }
+  return null;
+}
 
 export function isNirmalRecipient(
   shipToName?: string | null,
@@ -28,37 +48,49 @@ export function isNirmalRecipient(
   return false;
 }
 
-function normalizeWhatsappTarget(raw: string | null | undefined): string | null {
-  const norm = normalizePhone(raw);
-  if (norm) return norm.replace(/^\+/, '');
-  const digits = String(raw ?? '').replace(/\D/g, '');
-  if (digits.length >= 10) {
-    return digits.length === 10 ? `91${digits}` : digits;
-  }
-  return null;
-}
+export type NirmalPhoneResolution = {
+  phone: string | null;
+  source: 'env' | 'receiver' | 'linked_user' | 'user_name' | 'none';
+};
 
-export async function getNirmalWhatsappNumber(): Promise<string | null> {
+export async function resolveNirmalWhatsappNumber(): Promise<NirmalPhoneResolution> {
+  // 1. Highest priority: env NIRMAL_WHATSAPP_NUMBER
+  const envPhone = normalizeNirmalWhatsappPhone(process.env.NIRMAL_WHATSAPP_NUMBER);
+  if (envPhone) {
+    return { phone: envPhone, source: 'env' };
+  }
+
   try {
+    // 2. VineReceiver row matching '%nirmal%' (whatsappPhone, then linkedMediatorId -> User.phone)
     const receivers = await prisma.vineReceiver.findMany({
       where: {
         name: { contains: 'nirmal', mode: 'insensitive' },
         isActive: true,
       },
-      select: { linkedMediatorId: true, linkedMediatorName: true },
+      select: {
+        whatsappPhone: true,
+        linkedMediatorId: true,
+      },
       take: 5,
     });
     for (const r of receivers) {
+      const rcvPhone = normalizeNirmalWhatsappPhone(r.whatsappPhone);
+      if (rcvPhone) {
+        return { phone: rcvPhone, source: 'receiver' };
+      }
       if (r.linkedMediatorId) {
         const linkedUser = await prisma.user.findUnique({
           where: { id: r.linkedMediatorId },
           select: { phone: true },
         });
-        const phone = normalizeWhatsappTarget(linkedUser?.phone);
-        if (phone) return phone;
+        const linkedPhone = normalizeNirmalWhatsappPhone(linkedUser?.phone);
+        if (linkedPhone) {
+          return { phone: linkedPhone, source: 'linked_user' };
+        }
       }
     }
 
+    // 3. User table fallback where name matches Nirmal / Ritik Nirmal with phone
     const userMatch = await prisma.user.findFirst({
       where: {
         name: { contains: 'nirmal', mode: 'insensitive' },
@@ -66,17 +98,66 @@ export async function getNirmalWhatsappNumber(): Promise<string | null> {
       },
       select: { phone: true },
     });
-    const userPhone = normalizeWhatsappTarget(userMatch?.phone);
-    if (userPhone) return userPhone;
+    const userPhone = normalizeNirmalWhatsappPhone(userMatch?.phone);
+    if (userPhone) {
+      return { phone: userPhone, source: 'user_name' };
+    }
   } catch (err) {
     console.warn('[vine-nirmal] lookup phone failed:', err instanceof Error ? err.message : err);
   }
 
-  return normalizeWhatsappTarget(process.env.NIRMAL_WHATSAPP_NUMBER);
+  return { phone: null, source: 'none' };
+}
+
+export async function getNirmalWhatsappNumber(): Promise<string | null> {
+  const res = await resolveNirmalWhatsappNumber();
+  return res.phone;
+}
+
+export async function setNirmalWhatsappNumber(rawPhone: string): Promise<{
+  ok: boolean;
+  phone?: string;
+  phoneMasked?: string;
+  receiverId?: string;
+  envOverrides?: boolean;
+  error?: string;
+}> {
+  const normalized = normalizeNirmalWhatsappPhone(rawPhone);
+  if (!normalized) {
+    return {
+      ok: false,
+      error: 'Enter a valid 10-digit Indian mobile number or E.164 WhatsApp number.',
+    };
+  }
+
+  const receiver = await prisma.vineReceiver.findFirst({
+    where: { name: { contains: 'nirmal', mode: 'insensitive' } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, name: true },
+  });
+  if (!receiver) {
+    return {
+      ok: false,
+      error: 'No Nirmal receiver record found. Create a receiver named "Nirmal" first.',
+    };
+  }
+
+  await prisma.vineReceiver.update({
+    where: { id: receiver.id },
+    data: { whatsappPhone: normalized },
+  });
+
+  const envPhone = normalizeNirmalWhatsappPhone(process.env.NIRMAL_WHATSAPP_NUMBER);
+  return {
+    ok: true,
+    phone: normalized,
+    phoneMasked: maskPhone(`+${normalized}`),
+    receiverId: receiver.id,
+    envOverrides: Boolean(envPhone && envPhone !== normalized),
+  };
 }
 
 export function getIsoWeekKey(date = new Date()): string {
-  // Shift to IST calendar date before computing ISO 8601 week key
   const ist = new Date(date.getTime() + IST_OFFSET_MS);
   const utc = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()));
   const dayNum = utc.getUTCDay() || 7;
@@ -89,7 +170,7 @@ export function getIsoWeekKey(date = new Date()): string {
 export function isNirmalWeeklyWindowIST(date = new Date()): boolean {
   const ist = new Date(date.getTime() + IST_OFFSET_MS);
   const day = ist.getUTCDay(); // 1 = Monday
-  const hour = ist.getUTCHours(); // 10..11 AM IST window
+  const hour = ist.getUTCHours(); // 10..11 AM IST
   return day === 1 && hour >= 10 && hour <= 11;
 }
 
@@ -101,93 +182,232 @@ function sanitizeWaLine(value: string | null | undefined, maxLen = 80): string {
     .slice(0, maxLen);
 }
 
-export async function notifyNirmalParcelOnce(expectedId: string): Promise<{
+type NirmalAlertRow = {
+  id: string;
+  orderNumber: string | null;
+  productTitle: string;
+  productImageUrl: string | null;
+  available: number | null;
+  trackingId: string | null;
+  expectedDelivery: string | null;
+  expectedDate: string | null;
+  status: string;
+  isNirmalAddress: boolean;
+  nirmalNotifiedAt: Date | null;
+  createdAt: Date;
+};
+
+const NIRMAL_ALERT_SELECT = {
+  id: true,
+  orderNumber: true,
+  productTitle: true,
+  productImageUrl: true,
+  available: true,
+  trackingId: true,
+  expectedDelivery: true,
+  expectedDate: true,
+  status: true,
+  isNirmalAddress: true,
+  nirmalNotifiedAt: true,
+  createdAt: true,
+} as const;
+
+/**
+ * Atomic single-or-grouped Nirmal WhatsApp notification.
+ * - If multiple unnotified EXPECTED Nirmal orders share the same trackingId (either passed together
+ *   or created within the 90s box-sync window), sends ONE grouped message listing every item.
+ * - Claims nirmalNotifiedAt atomically via updateMany before sending so concurrent requests never double-send.
+ * - Reverts nirmalNotifiedAt to null if WhatsApp send fails (timelock/network) so a later retry can send once.
+ */
+export async function notifyNirmalBoxOrParcels(expectedIds: string[]): Promise<{
   ok: boolean;
   skipped?: boolean;
   reason?: string;
+  count?: number;
   sentTo?: string;
 }> {
-  if (!expectedId) return { ok: false, reason: 'missing_id' };
-  const row = await prisma.vineExpected.findUnique({
-    where: { id: expectedId },
-    select: {
-      id: true,
-      orderNumber: true,
-      productTitle: true,
-      productImageUrl: true,
-      trackingId: true,
-      expectedDelivery: true,
-      expectedDate: true,
-      status: true,
+  const uniqueIds = Array.from(new Set(expectedIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return { ok: true, skipped: true, reason: 'empty' };
+
+  const initialRows = await prisma.vineExpected.findMany({
+    where: {
+      id: { in: uniqueIds },
       isNirmalAddress: true,
-      nirmalNotifiedAt: true,
+      status: 'EXPECTED',
+      nirmalNotifiedAt: null,
     },
+    select: NIRMAL_ALERT_SELECT,
+    orderBy: { createdAt: 'asc' },
   });
-  if (!row) return { ok: false, reason: 'not_found' };
-  if (!row.isNirmalAddress || row.status !== 'EXPECTED') {
-    return { ok: true, skipped: true, reason: 'not_eligible' };
-  }
-  if (row.nirmalNotifiedAt) {
+
+  if (initialRows.length === 0) {
     return { ok: true, skipped: true, reason: 'already_notified' };
   }
 
-  const phone = await getNirmalWhatsappNumber();
-  if (!phone) {
-    console.info(`[vine-nirmal] notify skipped order=${row.orderNumber || row.id} (no_phone)`);
-    return { ok: false, skipped: true, reason: 'no_phone' };
-  }
-
-  const claimAt = new Date();
-  const claim = await prisma.vineExpected.updateMany({
-    where: { id: row.id, nirmalNotifiedAt: null },
-    data: { nirmalNotifiedAt: claimAt },
-  });
-  if (claim.count === 0) {
-    return { ok: true, skipped: true, reason: 'already_notified' };
-  }
-
-  const expectedLabel =
-    sanitizeWaLine(row.expectedDelivery || row.expectedDate, 48) || 'Not available';
-  const caption = [
-    '📦 *New Parcel for Nirmal Address — ShopVault*',
-    '',
-    `• *Product:* ${sanitizeWaLine(row.productTitle, 100) || 'Vine Parcel'}`,
-    `• *Order No:* ${sanitizeWaLine(row.orderNumber, 40) || '—'}`,
-    `• *Tracking ID:* ${sanitizeWaLine(row.trackingId, 40) || 'Pending'}`,
-    `• *Expected Delivery:* ${expectedLabel}`,
-    '• *Status:* In Delivery — awaiting receipt',
-    '',
-    'Please receive/hold this parcel and mark it in Vine Receiver.',
-    `${getPublicAppUrl()}/vine-scan-receiver`,
-  ].join('\n');
-
-  const absImage = row.productImageUrl
-    ? resolveAbsoluteAssetUrl(row.productImageUrl)
-    : '';
-  const sendRes = await sendWhatsAppImageOrText(
-    phone,
-    /^https:\/\//i.test(absImage) ? absImage : null,
-    caption,
+  // Pull any sibling unnotified Nirmal orders sharing the same trackingId within the 90s window
+  const trackingIds = Array.from(
+    new Set(
+      initialRows
+        .map((r) => String(r.trackingId ?? '').trim())
+        .filter((t) => t.length > 0),
+    ),
   );
+  const allRowsMap = new Map<string, NirmalAlertRow>();
+  for (const r of initialRows) allRowsMap.set(r.id, r);
 
-  if (!sendRes.ok) {
-    if (sendRes.timelocked) {
+  if (trackingIds.length > 0) {
+    const oldestTime = Math.min(...initialRows.map((r) => r.createdAt.getTime()));
+    const windowStart = new Date(oldestTime - SAME_BOX_GROUP_WINDOW_MS);
+    const siblings = await prisma.vineExpected.findMany({
+      where: {
+        trackingId: { in: trackingIds },
+        isNirmalAddress: true,
+        status: 'EXPECTED',
+        nirmalNotifiedAt: null,
+        createdAt: { gte: windowStart },
+      },
+      select: NIRMAL_ALERT_SELECT,
+      orderBy: { createdAt: 'asc' },
+    });
+    for (const s of siblings) allRowsMap.set(s.id, s);
+  }
+
+  const candidateRows = Array.from(allRowsMap.values());
+  const { phone } = await resolveNirmalWhatsappNumber();
+  if (!phone) {
+    console.info(
+      `[vine-nirmal] notify skipped count=${candidateRows.length} (no_phone)`,
+    );
+    return { ok: false, skipped: true, reason: 'no_phone', count: 0 };
+  }
+
+  // Group strictly by trackingId (orders without trackingId are sent singly)
+  const groups = new Map<string, NirmalAlertRow[]>();
+  for (const row of candidateRows) {
+    const trkKey = row.trackingId ? `TRK:${row.trackingId.toUpperCase()}` : `ID:${row.id}`;
+    if (!groups.has(trkKey)) groups.set(trkKey, []);
+    groups.get(trkKey)!.push(row);
+  }
+
+  let totalSent = 0;
+  let lastError: string | undefined;
+  const masked = maskPhone(`+${phone}`);
+
+  for (const groupRows of groups.values()) {
+    const claimAt = new Date();
+    const groupIds = groupRows.map((r) => r.id);
+
+    // Atomic claim: ONLY proceed for rows we actually flipped from null -> claimAt
+    const claimedIds: string[] = [];
+    if (groupRows.length === 1) {
+      const claim = await prisma.vineExpected.updateMany({
+        where: {
+          id: groupIds[0],
+          nirmalNotifiedAt: null,
+          isNirmalAddress: true,
+          status: 'EXPECTED',
+        },
+        data: { nirmalNotifiedAt: claimAt },
+      });
+      if (claim.count === 1) claimedIds.push(groupIds[0]);
+    } else {
+      const claim = await prisma.vineExpected.updateMany({
+        where: {
+          id: { in: groupIds },
+          nirmalNotifiedAt: null,
+          isNirmalAddress: true,
+          status: 'EXPECTED',
+        },
+        data: { nirmalNotifiedAt: claimAt },
+      });
+      if (claim.count === 0) continue;
+      // Read back the exact rows stamped with our claimAt timestamp (prevents concurrent race overlap!)
+      const mine = await prisma.vineExpected.findMany({
+        where: { id: { in: groupIds }, nirmalNotifiedAt: claimAt },
+        select: { id: true },
+      });
+      for (const m of mine) claimedIds.push(m.id);
+    }
+
+    if (claimedIds.length === 0) continue;
+
+    const claimedSet = new Set(claimedIds);
+    const itemsToSend = groupRows.filter((r) => claimedSet.has(r.id));
+    const first = itemsToSend[0];
+    const expectedLabel =
+      sanitizeWaLine(first.expectedDelivery || first.expectedDate, 48) ||
+      'Not available';
+    const trackingLabel = sanitizeWaLine(first.trackingId, 40) || 'Pending';
+
+    let caption: string;
+    if (itemsToSend.length === 1) {
+      caption = [
+        '📦 *New Parcel for Nirmal Address — ShopVault*',
+        '',
+        `• *Product:* ${sanitizeWaLine(first.productTitle, 100) || 'Vine Parcel'}`,
+        `• *Order No:* ${sanitizeWaLine(first.orderNumber, 40) || '—'}`,
+        `• *Tracking ID:* ${trackingLabel}`,
+        `• *Expected Delivery:* ${expectedLabel}`,
+        '• *Status:* In Delivery — awaiting receipt',
+        '',
+        'Please receive/hold this parcel and mark it in Vine Receiver.',
+        `${getPublicAppUrl()}/vine-scan-receiver`,
+      ].join('\n');
+    } else {
+      const itemLines = itemsToSend.slice(0, 12).map((it) => {
+        const qty = Math.max(1, Math.floor(Number(it.available) || 1));
+        return `• ${sanitizeWaLine(it.productTitle, 64) || 'Vine Parcel'} — Order #${sanitizeWaLine(it.orderNumber, 28) || '—'} — Qty ${qty}`;
+      });
+      const extra = itemsToSend.length - itemLines.length;
+      caption = [
+        '📦 *New Parcel Box for Nirmal Address — ShopVault*',
+        `• *Tracking ID:* ${trackingLabel}`,
+        `• *Expected Delivery:* ${expectedLabel}`,
+        '',
+        '📦 *Items in this box:*',
+        ...itemLines,
+        ...(extra > 0 ? [`• ...and ${extra} more item(s)`] : []),
+        '',
+        'Please receive/hold this parcel box and mark all items in Vine Receiver.',
+        `${getPublicAppUrl()}/vine-scan-receiver`,
+      ].join('\n');
+    }
+
+    const firstImg = itemsToSend.find((it) => it.productImageUrl)?.productImageUrl;
+    const absImage = firstImg ? resolveAbsoluteAssetUrl(firstImg) : '';
+    const sendRes = await sendWhatsAppImageOrText(
+      phone,
+      /^https:\/\//i.test(absImage) ? absImage : null,
+      caption,
+    );
+
+    if (!sendRes.ok) {
+      // Revert atomic claim on ANY send failure (timelock/network) so a later retry can send once
       await prisma.vineExpected.updateMany({
-        where: { id: row.id, nirmalNotifiedAt: claimAt },
+        where: { id: { in: claimedIds }, nirmalNotifiedAt: claimAt },
         data: { nirmalNotifiedAt: null },
       });
+      lastError = sendRes.timelocked ? 'timelocked' : sendRes.error || 'send_failed';
+      console.warn(
+        `[vine-nirmal] alert failed ids=${claimedIds.join(',')}: ${lastError}`,
+      );
+      continue;
     }
-    console.warn(
-      `[vine-nirmal] notify failed order=${row.orderNumber || row.id}: ${sendRes.error || 'send_failed'}`,
-    );
-    return {
-      ok: false,
-      reason: sendRes.timelocked ? 'timelocked' : 'send_failed',
-      sentTo: maskPhone(`+${phone}`),
-    };
+
+    totalSent += claimedIds.length;
   }
 
-  return { ok: true, sentTo: maskPhone(`+${phone}`) };
+  if (totalSent === 0 && lastError) {
+    return { ok: false, reason: lastError, count: 0, sentTo: masked };
+  }
+  if (totalSent === 0) {
+    return { ok: true, skipped: true, reason: 'already_notified', count: 0 };
+  }
+  return { ok: true, count: totalSent, sentTo: masked };
+}
+
+export async function notifyNirmalParcelOnce(expectedId: string) {
+  return notifyNirmalBoxOrParcels([expectedId]);
 }
 
 export async function processNirmalUnreceivedReminders(options?: {
@@ -225,20 +445,48 @@ export async function processNirmalUnreceivedReminders(options?: {
     return { ok: true, skipped: true, reason: 'none_overdue', count: 0 };
   }
 
-  const phone = await getNirmalWhatsappNumber();
+  const { phone } = await resolveNirmalWhatsappNumber();
   if (!phone) {
     console.info(`[vine-nirmal] 10d reminder skipped count=${rows.length} (no_phone)`);
     return { ok: false, skipped: true, reason: 'no_phone', count: rows.length };
   }
 
-  const lines = rows.slice(0, 12).map((r) => {
+  // Atomic claim before send (unless force=true) to guarantee zero duplicate reminders under concurrent cron ticks
+  const claimAt = now;
+  const candidateIds = rows.map((r) => r.id);
+  let claimedRows = rows;
+  if (!options?.force) {
+    const claim = await prisma.vineExpected.updateMany({
+      where: {
+        id: { in: candidateIds },
+        isNirmalAddress: true,
+        status: 'EXPECTED',
+        nirmalReminderSentAt: null,
+      },
+      data: { nirmalReminderSentAt: claimAt },
+    });
+    if (claim.count === 0) {
+      return { ok: true, skipped: true, reason: 'already_reminded', count: 0 };
+    }
+    const mine = await prisma.vineExpected.findMany({
+      where: { id: { in: candidateIds }, nirmalReminderSentAt: claimAt },
+      select: { id: true },
+    });
+    const mineSet = new Set(mine.map((m) => m.id));
+    claimedRows = rows.filter((r) => mineSet.has(r.id));
+    if (claimedRows.length === 0) {
+      return { ok: true, skipped: true, reason: 'already_reminded', count: 0 };
+    }
+  }
+
+  const lines = claimedRows.slice(0, 12).map((r) => {
     const title = sanitizeWaLine(r.productTitle, 44) || 'Parcel';
     const orderNo = sanitizeWaLine(r.orderNumber, 28) || '—';
     const trk = sanitizeWaLine(r.trackingId, 28) || 'Pending';
     const eta = sanitizeWaLine(r.expectedDelivery || r.expectedDate, 24) || '—';
     return `• ${title} | Order #${orderNo} | Tracking: ${trk} | Expected: ${eta}`;
   });
-  const extraCount = rows.length - lines.length;
+  const extraCount = claimedRows.length - lines.length;
   const message = [
     '⚠️ *निर्मल जी, ये पार्सल्स अभी तक रिसीव नहीं हुए हैं (10 दिन से ज़्यादा):*',
     '',
@@ -251,20 +499,29 @@ export async function processNirmalUnreceivedReminders(options?: {
 
   const sendRes = await sendWhatsAppText(phone, message);
   if (!sendRes.ok) {
+    // Revert atomic claim so a later run retries cleanly
+    if (!options?.force) {
+      await prisma.vineExpected.updateMany({
+        where: { id: { in: claimedRows.map((r) => r.id) }, nirmalReminderSentAt: claimAt },
+        data: { nirmalReminderSentAt: null },
+      });
+    }
     return {
       ok: false,
       reason: sendRes.timelocked ? 'timelocked' : sendRes.error || 'send_failed',
-      count: rows.length,
+      count: claimedRows.length,
       sentTo: maskPhone(`+${phone}`),
     };
   }
 
-  await prisma.vineExpected.updateMany({
-    where: { id: { in: rows.map((r) => r.id) } },
-    data: { nirmalReminderSentAt: now },
-  });
+  if (options?.force) {
+    await prisma.vineExpected.updateMany({
+      where: { id: { in: claimedRows.map((r) => r.id) } },
+      data: { nirmalReminderSentAt: claimAt },
+    });
+  }
 
-  return { ok: true, count: rows.length, sentTo: maskPhone(`+${phone}`) };
+  return { ok: true, count: claimedRows.length, sentTo: maskPhone(`+${phone}`) };
 }
 
 export interface NirmalWeeklyStats {
@@ -280,7 +537,10 @@ export interface NirmalWeeklyStats {
 export async function computeNirmalWeeklyStats(now = new Date()): Promise<NirmalWeeklyStats> {
   const weekAgo = new Date(now.getTime() - SEVEN_DAYS_MS);
   const rows = await prisma.vineExpected.findMany({
-    where: { isNirmalAddress: true },
+    where: {
+      isNirmalAddress: true,
+      status: { not: 'MERGED_DUPLICATE' },
+    },
     select: { status: true, createdAt: true },
   });
 
@@ -348,7 +608,7 @@ export async function sendNirmalWeeklyReport(options?: {
   }
 
   const stats = await computeNirmalWeeklyStats(now);
-  const phone = await getNirmalWhatsappNumber();
+  const { phone } = await resolveNirmalWhatsappNumber();
   if (!phone) {
     return { ok: false, skipped: true, reason: 'no_phone', weekKey, stats };
   }
@@ -403,8 +663,8 @@ export async function sendNirmalWeeklyReport(options?: {
 export async function getNirmalAdminStatus() {
   const now = new Date();
   const cutoff = new Date(now.getTime() - TEN_DAYS_MS);
-  const [phone, lastLog, pending10DayCount, stats] = await Promise.all([
-    getNirmalWhatsappNumber(),
+  const [resolved, lastLog, pending10DayCount, stats] = await Promise.all([
+    resolveNirmalWhatsappNumber(),
     prisma.vineWeeklyReportLog.findFirst({
       where: { receiverKey: NIRMAL_WEEKLY_RECEIVER_KEY },
       orderBy: { sentAt: 'desc' },
@@ -420,8 +680,10 @@ export async function getNirmalAdminStatus() {
   ]);
 
   return {
-    configured: Boolean(phone),
-    phoneMasked: phone ? maskPhone(`+${phone}`) : null,
+    configured: Boolean(resolved.phone),
+    phoneMasked: resolved.phone ? maskPhone(`+${resolved.phone}`) : null,
+    phoneDigits: resolved.phone || null,
+    phoneSource: resolved.source,
     lastWeeklyReport: lastLog
       ? {
           weekKey: lastLog.weekKey,
